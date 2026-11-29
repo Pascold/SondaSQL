@@ -1,0 +1,63 @@
+# ---------------------------------------------------------------------------
+# Rust
+# ---------------------------------------------------------------------------
+# Build output
+/target/
+# rustfmt backups
+**/*.rs.bk
+# MSVC debug symbols
+*.pdb
+# Pending insta snapshots (accepted snapshots are committed)
+*.snap.new
+*.pending-snap
+# Coverage and profiling output
+*.profraw
+*.profdata
+/lcov.info
+# Cargo.lock is committed on purpose: SondaSQL is an application.
+
+# ---------------------------------------------------------------------------
+# IDEs and editors
+# ---------------------------------------------------------------------------
+.idea/
+.vscode/*
+!.vscode/extensions.json
+.fleet/
+.zed/
+*.iml
+*.swp
+*.swo
+*~
+
+# ---------------------------------------------------------------------------
+# Operating systems
+# ---------------------------------------------------------------------------
+.DS_Store
+Thumbs.db
+ehthumbs.db
+desktop.ini
+$RECYCLE.BIN/
+
+# ---------------------------------------------------------------------------
+# Secrets
+# ---------------------------------------------------------------------------
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+
+# ---------------------------------------------------------------------------
+# Local files
+# ---------------------------------------------------------------------------
+*.log
+/dist/
+
+# Local test databases and dumps (fixtures under assets/ are allowed)
+*.db
+*.sqlite
+*.sql.gz
+!/assets/**/*.db
+!/assets/**/*.sqlite
