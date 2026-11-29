@@ -1,0 +1,49 @@
+# SondaSQL UI texts – English.
+# Keys must match pl.toml exactly (checked by `cargo test`).
+# Placeholders in braces, e.g. {path}, are filled in by the app.
+
+[common]
+close = "Close"
+
+[menu]
+file = "File"
+settings = "Settings…"
+quit = "Quit"
+view = "View"
+theme = "Theme"
+language = "Language"
+help = "Help"
+repository = "Project page on GitHub"
+report_bug = "Report a bug"
+about = "About SondaSQL"
+
+[theme]
+dark = "Dark"
+light = "Light"
+system = "Same as the system"
+
+[language]
+system = "Same as the system"
+
+[settings]
+title = "Settings"
+appearance = "Appearance"
+language = "Language"
+theme = "Theme"
+saved_in = "Settings are saved in {path}"
+no_folder = "No settings folder was found, so changes are not saved."
+
+[status]
+not_connected = "Not connected"
+config_unreadable = "Could not read the settings ({error}). Defaults are used."
+config_backup = "Could not read the settings ({error}). Defaults are used; the old file is kept as {backup}."
+config_save_failed = "Could not save the settings: {error}"
+
+[welcome]
+tagline = "A lightweight, fast database client for MariaDB and MySQL."
+hint = "Language and theme: File > Settings (Ctrl+,)."
+
+[about]
+version = "Version {version}"
+by = "by {author}"
+license = "Licensed under MIT OR Apache-2.0."

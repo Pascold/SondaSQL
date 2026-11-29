@@ -3,6 +3,7 @@
 //! The binary in `main.rs` is a thin wrapper around this library.
 
 pub mod config;
+pub mod i18n;
 pub mod paths;
 
 /// Name of the application shown in the window title, menus and dialogs.

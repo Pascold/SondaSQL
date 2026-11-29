@@ -1,0 +1,49 @@
+# Teksty interfejsu SondaSQL – polski.
+# Klucze muszą zgadzać się z en.toml (sprawdza to `cargo test`).
+# Pola w nawiasach klamrowych, np. {path}, wypełnia aplikacja.
+
+[common]
+close = "Zamknij"
+
+[menu]
+file = "Plik"
+settings = "Ustawienia…"
+quit = "Zakończ"
+view = "Widok"
+theme = "Motyw"
+language = "Język"
+help = "Pomoc"
+repository = "Strona projektu na GitHubie"
+report_bug = "Zgłoś błąd"
+about = "O programie SondaSQL"
+
+[theme]
+dark = "Ciemny"
+light = "Jasny"
+system = "Jak w systemie"
+
+[language]
+system = "Jak w systemie"
+
+[settings]
+title = "Ustawienia"
+appearance = "Wygląd"
+language = "Język"
+theme = "Motyw"
+saved_in = "Ustawienia są zapisywane w {path}"
+no_folder = "Nie znaleziono folderu ustawień, więc zmiany nie są zapisywane."
+
+[status]
+not_connected = "Brak połączenia"
+config_unreadable = "Nie udało się odczytać ustawień ({error}). Użyto domyślnych."
+config_backup = "Nie udało się odczytać ustawień ({error}). Użyto domyślnych; stary plik zachowano jako {backup}."
+config_save_failed = "Nie udało się zapisać ustawień: {error}"
+
+[welcome]
+tagline = "Lekki, szybki klient baz danych MariaDB i MySQL."
+hint = "Język i motyw: Plik > Ustawienia (Ctrl+,)."
+
+[about]
+version = "Wersja {version}"
+by = "autor: {author}"
+license = "Licencja MIT OR Apache-2.0."
