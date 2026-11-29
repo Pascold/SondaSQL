@@ -1,0 +1,89 @@
+name: Commits
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: commits-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  messages:
+    name: Commit messages
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Check commit messages
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.event.after }}
+        run: |
+          # Conventional Commits: type(scope): subject, at most 72 characters,
+          # no final period. Reverts made by git are accepted as they are.
+          types='feat|fix|refactor|perf|test|docs|style|build|ci|chore'
+          pattern="^(${types})(\([a-z0-9][a-z0-9-]*\))?!?: [^ ].*[^.]$"
+          revert='^Revert ".+"$'
+          status=0
+
+          check_subject() {
+            local subject="$1" what="$2"
+            if [[ ${#subject} -gt 72 ]]; then
+              echo "::error::$what is longer than 72 characters: $subject"
+              return 1
+            fi
+            if ! [[ $subject =~ $pattern || $subject =~ $revert ]]; then
+              echo "::error::$what does not follow 'type(scope): subject': $subject"
+              return 1
+            fi
+          }
+
+          if [[ $EVENT == pull_request ]]; then
+            check_subject "$PR_TITLE" "Pull request title" || status=1
+            range="$PR_BASE..$PR_HEAD"
+          elif [[ $PUSH_BEFORE =~ ^0+$ ]]; then
+            range="$PUSH_AFTER"
+          else
+            range="$PUSH_BEFORE..$PUSH_AFTER"
+          fi
+
+          for sha in $(git rev-list --no-merges "$range"); do
+            subject=$(git log -1 --format=%s "$sha")
+            author=$(git log -1 --format=%an "$sha")
+            parents=$(git log -1 --format=%p "$sha")
+
+            # The repository's first commit was created by GitHub.
+            if [[ -z $parents && $subject == "Initial commit" ]]; then
+              continue
+            fi
+
+            # Dependency updates are written by Dependabot with its own
+            # prefixes and trailers.
+            if [[ $author == "dependabot[bot]" && $subject =~ ^(chore|ci)\(deps\): ]]; then
+              continue
+            fi
+
+            check_subject "$subject" "Commit ${sha:0:7}" || status=1
+
+            # Single-author commits only: no co-author or session trailers.
+            trailers=$(git log -1 --format=%B "$sha" \
+              | grep -iE '^(co-authored-by:|[a-z0-9-]+-session:)' || true)
+            if [[ -n $trailers ]]; then
+              echo "::error::Commit ${sha:0:7} has trailers that are not allowed (single-author commits only): $trailers"
+              status=1
+            fi
+          done
+
+          exit $status
