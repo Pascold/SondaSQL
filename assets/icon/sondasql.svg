@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <!-- SondaSQL icon: a database cylinder read by a probe signal. -->
+  <defs>
+    <linearGradient id="background" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0F766E"/>
+      <stop offset="1" stop-color="#1E3A8A"/>
+    </linearGradient>
+    <linearGradient id="cylinder" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#E6FFFA"/>
+      <stop offset="1" stop-color="#FFFFFF"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="52" fill="url(#background)"/>
+  <path d="M68 72 v108 c0 15 27 26 60 26 s60 -11 60 -26 v-108 z" fill="url(#cylinder)"/>
+  <ellipse cx="128" cy="72" rx="60" ry="22" fill="#FFFFFF"/>
+  <ellipse cx="128" cy="72" rx="44" ry="13" fill="#99F6E4"/>
+  <polyline points="34,142 88,142 104,142 116,108 134,178 148,124 158,142 222,142" fill="none" stroke="#F59E0B" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
