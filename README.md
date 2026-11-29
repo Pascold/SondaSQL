@@ -1,2 +1,239 @@
+<div align="center">
+
+<a href="assets/icon/sondasql-512.png"><img src="assets/icon/sondasql-512.png" alt="SondaSQL logo" width="128"></a>
+
 # SondaSQL
 
+**A lightweight, fast database client for MariaDB and MySQL.**
+
+[![CI](https://github.com/Pascold/SondaSQL/actions/workflows/ci.yml/badge.svg)](https://github.com/Pascold/SondaSQL/actions/workflows/ci.yml)
+[![Latest release](https://img.shields.io/github/v/release/Pascold/SondaSQL?sort=semver)](https://github.com/Pascold/SondaSQL/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/Pascold/SondaSQL/total)](https://github.com/Pascold/SondaSQL/releases)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](#license)
+[![Rust 1.95+](https://img.shields.io/badge/rust-1.95%2B-orange?logo=rust)](https://www.rust-lang.org)
+[![Platforms](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey)](#installation)
+[![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen)](CONTRIBUTING.md)
+
+<a href="docs/screenshot.png"><img src="docs/screenshot.png" alt="SondaSQL main window" width="820"></a>
+
+</div>
+
+SondaSQL is a small, single-file desktop app for browsing and querying
+databases, in the spirit of HeidiSQL. It starts fast, never freezes while a
+query runs and needs no installer or runtime. You connect, pick a table and
+look at its data, or write SQL and run it.
+
+> **SondaSQL is in early development.** There is no release yet. This README
+> describes version 0.1.0; the [Roadmap](#roadmap) shows which parts are done.
+
+## Features
+
+- **Session manager**: save connections with host, port, user, default
+  database and TLS. Passwords go to the system password store (Windows
+  Credential Manager, macOS Keychain, Secret Service on Linux), never to a
+  file. **Test connection** checks a session before you save it.
+- **Object tree**: server, databases, tables and views, loaded on demand.
+  **F5** refreshes it. The server version and variant (MariaDB or MySQL) are
+  shown on connect.
+- **Data tab**: browse a table page by page (1000 rows by default), sort by
+  clicking a column header, filter with a `WHERE` clause and copy cells or
+  rows. `NULL` is shown in grey, so it never looks like the text "NULL".
+- **Query tab**: SQL editor with syntax highlighting and line numbers. Run
+  everything, the selection or the statement under the cursor. Several result
+  sets open in their own tabs, with row count and time. Errors point to the
+  line. A running query can be cancelled.
+- **Structure tab**: columns, indexes, foreign keys and the `SHOW CREATE
+  TABLE` statement.
+- **Data editing**: edit cells, add and delete rows. SondaSQL generates the
+  `UPDATE`, `INSERT` and `DELETE` statements by primary key and shows them
+  before saving. Tables without a primary key are read-only.
+- **Export**: results to CSV, SQL `INSERT` statements or the clipboard.
+- **Query history** and basic autocompletion of table and column names.
+- **Large tables** stay smooth: only the visible rows of the grid are drawn.
+- English and Polish UI, light and dark theme, one executable, no installer.
+
+## Supported databases
+
+| Database | Versions | Status |
+|---|---|---|
+| MariaDB | 10.6 and newer | In development (0.1.0) |
+| MySQL | 8.0 and newer | In development (0.1.0) |
+| PostgreSQL | — | Planned |
+| SQLite | — | Planned |
+| MS SQL Server | — | Planned |
+| Firebird / InterBase | — | Planned |
+
+SondaSQL tells MariaDB and MySQL apart by the server version and uses the
+right statements for each. TLS connections use rustls, so no OpenSSL is
+needed.
+
+## Requirements
+
+- Windows 10 or newer, macOS 11 or newer, or Linux with X11 or Wayland.
+- A graphics driver with OpenGL 2.0 or newer.
+- A MariaDB or MySQL server you can reach over the network.
+
+## Installation
+
+Download the file for your system from the
+[latest release](https://github.com/Pascold/SondaSQL/releases/latest):
+
+| System | File |
+|---|---|
+| Windows x86_64 | `sondasql-vX.Y.Z-windows-x86_64.exe` |
+| Linux x86_64 | `sondasql-vX.Y.Z-linux-x86_64.tar.gz` |
+| macOS Apple Silicon | `sondasql-vX.Y.Z-macos-aarch64.tar.gz` |
+| macOS Intel | `sondasql-vX.Y.Z-macos-x86_64.tar.gz` |
+
+There is no installer: put the executable anywhere and run it. Checksums are
+in `SHA256SUMS.txt`. Every release file also has a signed build provenance
+attestation, which proves it was built by this repository's release workflow.
+To check a download with the [GitHub CLI](https://cli.github.com/):
+
+```sh
+gh attestation verify sondasql-vX.Y.Z-windows-x86_64.exe --repo Pascold/SondaSQL
+```
+
+- **Windows**: the binary is not code-signed yet, so SmartScreen may warn on
+  the first start (*More info → Run anyway*).
+- **macOS**: the binary is not notarized. After unpacking, remove the
+  quarantine flag once: `xattr -d com.apple.quarantine ./sondasql`.
+- **Linux**: `tar xzf sondasql-*.tar.gz && ./sondasql-*/sondasql`.
+
+## Usage
+
+1. Start SondaSQL. The session manager opens.
+2. Click **New**, enter host, port, user and password, then **Test
+   connection**. Save the session.
+3. Click **Open**. The tree on the left lists the databases of the server.
+4. Expand a database and click a table. **Data** shows its rows,
+   **Structure** its columns, indexes and foreign keys.
+5. Open a **Query** tab, write SQL and press **F9** to run it.
+
+> **Never use production credentials while you try SondaSQL.** Point it at a
+> test database first, for example one started with
+> [DBDock](https://github.com/Pascold/DBDock). Data editing writes to the
+> server as soon as you confirm the generated SQL.
+
+### Where are my files?
+
+| System | Data folder |
+|---|---|
+| Windows | `%APPDATA%\SondaSQL\config` |
+| macOS | `~/Library/Application Support/SondaSQL` |
+| Linux | `~/.config/sondasql` |
+
+It contains `config.toml` with the settings and the sessions. Passwords are
+not stored there; they are in the system password store under the service
+name `SondaSQL`.
+
+## Keyboard shortcuts
+
+| Shortcut | Action |
+|---|---|
+| **F9** | Run all statements of the query tab |
+| **Ctrl+F9** | Run the selection |
+| **Ctrl+Enter** | Run the statement under the cursor |
+| **Esc** (while running) | Cancel the running query |
+| **F5** | Refresh the object tree or the data tab |
+| **Ctrl+T** | New query tab |
+| **Ctrl+W** | Close the current tab |
+| **Ctrl+C** | Copy the selected cells |
+
+On macOS, use **Cmd** instead of **Ctrl**.
+
+## FAQ / Troubleshooting
+
+**"Access denied for user"** — check the user name, the password and the
+host the user is allowed to connect from (`'tester'@'%'` or
+`'tester'@'localhost'`). MySQL treats `localhost` and `127.0.0.1` as
+different hosts.
+
+**"Authentication plugin is not supported"** — SondaSQL supports
+`mysql_native_password` and `caching_sha2_password`. For
+`caching_sha2_password` on MySQL 8, turn on TLS for the session or use a
+user with `mysql_native_password`.
+
+**The connection hangs or times out** — the server is not reachable on that
+host and port. Check that it runs, that it listens on the network
+(`bind-address`) and that no firewall blocks the port.
+
+**A long query does not stop** — **Cancel** sends `KILL QUERY` over a
+second connection. The user needs the right to kill its own queries, which
+every user has; the query stops at the next point where the server checks
+for it.
+
+**Why can I not edit this table?** — SondaSQL edits rows by their primary
+key. Tables without one are shown read-only, so an edit never changes more
+rows than you see.
+
+**Linux: the window does not open** — install the OpenGL and xkbcommon
+libraries of your distribution, for example `libgl1` and `libxkbcommon0` on
+Debian and Ubuntu.
+
+## Building from source
+
+```sh
+git clone https://github.com/Pascold/SondaSQL.git
+cd SondaSQL
+cargo build --release
+```
+
+The binary is `target/release/sondasql` (`sondasql.exe` on Windows). On
+Linux, install `libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev
+libxkbcommon-dev` first. Rust 1.95 or newer is required.
+
+The workspace has three crates:
+
+| Crate | Purpose |
+|---|---|
+| `sondasql-core` | Shared types and the `Driver` interface |
+| `sondasql-mysql` | MariaDB and MySQL driver |
+| `sondasql` | The desktop application |
+
+The application only knows `sondasql-core`. A new database is a new crate
+`sondasql-<database>` that implements `Driver`.
+
+## Development
+
+Test databases come from [DBDock](https://github.com/Pascold/DBDock), which
+starts MariaDB and MySQL in Docker with one click. With its default settings:
+
+| Database | Port | Database | User / password |
+|---|---|---|---|
+| MariaDB | 3306 | `testdb` | `tester` / `tester123` |
+| MySQL | 3307 | `testdb` | `tester` / `tester123` |
+
+Unit tests run without a database: `cargo test`. The integration tests of
+`sondasql-mysql` need both DBDock databases running and are started with
+`cargo test -- --ignored`. See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Roadmap
+
+- [x] Repository, CI and release workflow
+- [ ] Main window, settings (language, theme)
+- [ ] Session manager with passwords in the system password store
+- [ ] Connection and object tree
+- [ ] Data tab with paging, sorting and filter
+- [ ] Query tab with highlighting, several result sets and cancel
+- [ ] Structure tab
+- [ ] Data editing by primary key
+- [ ] Export to CSV and SQL
+- [ ] History, autocompletion, first release `v0.1.0`
+
+Later: PostgreSQL, SQLite, MS SQL Server, Firebird / InterBase, SSH tunnel,
+database dump and import.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) and the
+[Code of Conduct](CODE_OF_CONDUCT.md). Security issues: [SECURITY.md](SECURITY.md).
+
+## License
+
+Licensed under either of
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
+- MIT license ([LICENSE-MIT](LICENSE-MIT))
+
+at your option.
