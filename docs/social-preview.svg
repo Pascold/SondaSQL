@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640">
+  <!-- Source of docs/social-preview.png (1280x640), rendered by scripts/render-assets.sh. -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0B1220"/>
+      <stop offset="1" stop-color="#0F2A3D"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.22" cy="0.5" r="0.45">
+      <stop offset="0" stop-color="#0F766E" stop-opacity="0.45"/>
+      <stop offset="1" stop-color="#0F766E" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="background" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0F766E"/>
+      <stop offset="1" stop-color="#1E3A8A"/>
+    </linearGradient>
+    <linearGradient id="cylinder" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#E6FFFA"/>
+      <stop offset="1" stop-color="#FFFFFF"/>
+    </linearGradient>
+  </defs>
+  <rect width="1280" height="640" fill="url(#bg)"/>
+  <rect width="1280" height="640" fill="url(#glow)"/>
+  <g transform="translate(110 170) scale(1.17)">
+    <rect x="8" y="8" width="240" height="240" rx="52" fill="url(#background)"/>
+    <path d="M68 72 v108 c0 15 27 26 60 26 s60 -11 60 -26 v-108 z" fill="url(#cylinder)"/>
+    <ellipse cx="128" cy="72" rx="60" ry="22" fill="#FFFFFF"/>
+    <ellipse cx="128" cy="72" rx="44" ry="13" fill="#99F6E4"/>
+    <polyline points="34,142 88,142 104,142 116,108 134,178 148,124 158,142 222,142" fill="none" stroke="#F59E0B" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <g font-family="Segoe UI, Arial, sans-serif">
+    <text x="470" y="275" font-size="112" font-weight="700" fill="#FFFFFF">SondaSQL</text>
+    <text x="474" y="345" font-size="38" fill="#99F6E4">A lightweight, fast database client</text>
+    <text x="474" y="395" font-size="28" fill="#5EEAD4" fill-opacity="0.8">Desktop app for Windows, macOS and Linux · one executable</text>
+    <text x="474" y="470" font-size="26" font-weight="600" fill="#F59E0B" letter-spacing="1">MariaDB · MySQL · Rust</text>
+  </g>
+</svg>

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Renders the PNG and ICO files from their SVG sources.
 #
-# Requires resvg (`cargo install resvg`).
+# Requires resvg (`cargo install resvg`). The social preview uses the
+# Segoe UI font when it is installed and falls back to Arial.
 #
 # Usage: scripts/render-assets.sh   (from any directory)
 set -euo pipefail
@@ -12,6 +13,7 @@ icon=assets/icon
 for size in 16 32 48 64 128 256 512; do
   resvg --width "$size" --height "$size" "$icon/sondasql.svg" "$icon/sondasql-$size.png"
 done
+resvg docs/social-preview.svg docs/social-preview.png
 
 # Multi-size ICO with PNG-compressed entries (Windows Vista and newer).
 sizes=(16 32 48 64 128 256)
@@ -37,4 +39,4 @@ le32() { le16 $(($1 & 65535)); le16 $(($1 >> 16 & 65535)); }
   done
 } > "$icon/sondasql.ico"
 
-echo "Rendered $icon/sondasql-*.png and $icon/sondasql.ico"
+echo "Rendered $icon/sondasql-*.png, $icon/sondasql.ico and docs/social-preview.png"
