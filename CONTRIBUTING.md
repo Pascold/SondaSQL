@@ -1,0 +1,105 @@
+# Contributing to SondaSQL
+
+Thanks for taking the time to contribute! Bug reports, ideas and pull
+requests are all welcome. By participating you agree to follow the
+[Code of Conduct](CODE_OF_CONDUCT.md).
+
+## Reporting bugs and requesting features
+
+- Search the [existing issues](https://github.com/Pascold/SondaSQL/issues) first.
+- Use the issue templates. For bugs, include your OS, the SondaSQL version,
+  the database and its version (`SELECT VERSION();`) and the steps that lead
+  to the problem.
+- Security problems go through a private report instead, see
+  [SECURITY.md](SECURITY.md).
+
+## Development setup
+
+You need a stable Rust toolchain (see `rust-version` in `Cargo.toml`).
+
+On Linux, install the libraries eframe needs to build:
+
+```sh
+sudo apt-get install libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev
+```
+
+Then:
+
+```sh
+cargo run
+```
+
+### Test databases
+
+The integration tests and manual testing use databases started by
+[DBDock](https://github.com/Pascold/DBDock). Start its **MariaDB** (port
+3306) and **MySQL** (port 3307) databases with the default settings
+(database `testdb`, user `tester`, password `tester123`), then:
+
+```sh
+cargo test                       # unit tests, no database needed
+cargo test -- --ignored          # integration tests against DBDock
+```
+
+> Never point the tests or a development build at a production server.
+
+## Before you open a pull request
+
+Every commit must pass the same checks as CI:
+
+```sh
+cargo fmt --all --check
+cargo clippy --all-targets --all-features -- -D warnings
+cargo test
+```
+
+CI also runs `cargo deny check` (licenses, advisories, duplicate crates).
+To run it locally: `cargo install cargo-deny`, then `cargo deny check`.
+
+## Guidelines
+
+- **Commits** follow [Conventional Commits](https://www.conventionalcommits.org/)
+  in English: `type(scope): subject`, imperative mood, lower case, no final
+  period, at most 72 characters. Types: `feat`, `fix`, `refactor`, `test`,
+  `docs`, `ci`, `build`, `chore`, `style`, `perf`. Explain the *why* in the
+  body when it is not obvious, wrapped at 72 characters. One logical change
+  per commit. A CI check rejects other formats and commits with
+  co-author trailers. Examples:
+
+  ```text
+  feat(query): run the statement under the cursor with ctrl+enter
+  fix(mysql): read unsigned bigint columns without overflow
+  docs: describe the data folder
+  ```
+
+- **No `unwrap()`** in production code except where failure is impossible;
+  show errors to the user instead.
+- **The UI never blocks on the database.** The UI sends commands to the
+  database runtime over a channel and reacts to the events that come back.
+- **The UI only knows `sondasql-core`.** Database specific code lives in its
+  driver crate (`sondasql-mysql`, ...).
+- **Texts are translated.** Every visible string exists in English and
+  Polish.
+- Update `CHANGELOG.md` under *Unreleased* for user-visible changes.
+
+## Updating the icon and the social preview
+
+`assets/icon/sondasql.svg` and `docs/social-preview.svg` are the sources.
+After changing them, render the PNG and ICO files with
+`scripts/render-assets.sh` (requires `cargo install resvg`) and commit the
+results.
+
+## Releasing (maintainers)
+
+1. Move the *Unreleased* entries in `CHANGELOG.md` to a new version section
+   and bump `version` in `[workspace.package]` of `Cargo.toml`.
+2. Commit, then tag and push: `git tag vX.Y.Z && git push origin vX.Y.Z`.
+3. The `release` workflow builds all platforms, attaches SHA-256 checksums
+   and publishes the GitHub release with the changelog section as notes.
+
+## License
+
+Unless you explicitly state otherwise, any contribution intentionally
+submitted for inclusion in SondaSQL by you, as defined in the Apache-2.0
+license, shall be dual licensed as in [README.md](README.md#license),
+without any additional terms or conditions.
