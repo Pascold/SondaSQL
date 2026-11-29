@@ -29,6 +29,15 @@ Then:
 cargo run
 ```
 
+Set `SONDASQL_HOME` to a scratch folder to keep your real configuration out
+of the way while developing:
+
+```sh
+SONDASQL_HOME=/tmp/sondasql-dev cargo run
+```
+
+`RUST_LOG=sondasql=debug` shows more log output in the terminal.
+
 ### Test databases
 
 The integration tests and manual testing use databases started by

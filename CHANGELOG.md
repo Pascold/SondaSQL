@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Main window with a menu (File, View, Help), a status bar with the
+  connection state and the version, and an About window.
+- **Settings** (File > Settings, Ctrl+,): language (English, Polish or the
+  system language) and theme (dark, light or the system theme). Changes
+  apply at once and are saved in `config.toml` in the data folder; the
+  window size and position are kept in `window.ron`. `SONDASQL_HOME`
+  selects another data folder.
+- A `config.toml` that cannot be read is kept as `config.toml.bak`;
+  SondaSQL then starts with the defaults and says so in the status bar.
 - Cargo workspace with the crates `sondasql-core` (shared types and the
   driver interface), `sondasql-mysql` (MariaDB and MySQL) and `sondasql`
   (the desktop application).

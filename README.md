@@ -123,9 +123,14 @@ gh attestation verify sondasql-vX.Y.Z-windows-x86_64.exe --repo Pascold/SondaSQL
 | macOS | `~/Library/Application Support/SondaSQL` |
 | Linux | `~/.config/sondasql` |
 
-It contains `config.toml` with the settings and the sessions. Passwords are
-not stored there; they are in the system password store under the service
-name `SondaSQL`.
+It contains `config.toml` with the settings and the sessions, and
+`window.ron` with the window size and position. Passwords are not stored
+there; they are in the system password store under the service name
+`SondaSQL`. Set the environment variable `SONDASQL_HOME` to use another
+folder.
+
+If `config.toml` cannot be read, SondaSQL starts with the default settings,
+says so in the status bar and keeps the old file as `config.toml.bak`.
 
 ## Keyboard shortcuts
 
@@ -139,6 +144,8 @@ name `SondaSQL`.
 | **Ctrl+T** | New query tab |
 | **Ctrl+W** | Close the current tab |
 | **Ctrl+C** | Copy the selected cells |
+| **Ctrl+,** | Settings (language, theme) |
+| **Ctrl+Q** | Quit |
 
 On macOS, use **Cmd** instead of **Ctrl**.
 
@@ -211,7 +218,7 @@ Unit tests run without a database: `cargo test`. The integration tests of
 ## Roadmap
 
 - [x] Repository, CI and release workflow
-- [ ] Main window, settings (language, theme)
+- [x] Main window, settings (language, theme)
 - [ ] Session manager with passwords in the system password store
 - [ ] Connection and object tree
 - [ ] Data tab with paging, sorting and filter
