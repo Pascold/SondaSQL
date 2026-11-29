@@ -1,0 +1,149 @@
+//! Menu, status bar, windows and styling.
+
+pub mod about;
+pub mod settings;
+pub mod theme;
+
+use egui::{Key, KeyboardShortcut, Modifiers, RichText};
+
+use crate::app::{Action, SondaApp};
+use crate::config::{Language, Theme};
+use crate::i18n::t;
+
+/// Ctrl+, (Cmd+, on macOS) opens the settings.
+pub const SETTINGS_SHORTCUT: KeyboardShortcut =
+    KeyboardShortcut::new(Modifiers::COMMAND, Key::Comma);
+/// Ctrl+Q (Cmd+Q on macOS) closes the app.
+pub const QUIT_SHORTCUT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Q);
+
+/// Keyboard shortcuts that work everywhere in the window.
+pub fn shortcuts(ctx: &egui::Context, actions: &mut Vec<Action>) {
+    ctx.input_mut(|input| {
+        if input.consume_shortcut(&SETTINGS_SHORTCUT) {
+            actions.push(Action::OpenSettings);
+        }
+        if input.consume_shortcut(&QUIT_SHORTCUT) {
+            actions.push(Action::Quit);
+        }
+    });
+}
+
+pub fn theme_label(theme: Theme) -> &'static str {
+    match theme {
+        Theme::Dark => t("theme.dark"),
+        Theme::Light => t("theme.light"),
+        Theme::System => t("theme.system"),
+    }
+}
+
+/// Every language choice with its label: the system language first.
+pub fn language_choices() -> impl Iterator<Item = (Option<Language>, &'static str)> {
+    std::iter::once((None, t("language.system")))
+        .chain(Language::ALL.map(|language| (Some(language), language.native_name())))
+}
+
+impl SondaApp {
+    pub(crate) fn menu_bar(&self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        egui::Panel::top("menu-bar").show(ui, |ui| {
+            egui::MenuBar::new().ui(ui, |ui| {
+                ui.menu_button(t("menu.file"), |ui| {
+                    let settings = egui::Button::new(t("menu.settings"))
+                        .shortcut_text(ui.ctx().format_shortcut(&SETTINGS_SHORTCUT));
+                    if ui.add(settings).clicked() {
+                        actions.push(Action::OpenSettings);
+                    }
+                    ui.separator();
+                    let quit = egui::Button::new(t("menu.quit"))
+                        .shortcut_text(ui.ctx().format_shortcut(&QUIT_SHORTCUT));
+                    if ui.add(quit).clicked() {
+                        actions.push(Action::Quit);
+                    }
+                });
+                ui.menu_button(t("menu.view"), |ui| {
+                    ui.menu_button(t("menu.theme"), |ui| {
+                        for theme in Theme::ALL {
+                            if ui
+                                .radio(self.config.theme == theme, theme_label(theme))
+                                .clicked()
+                            {
+                                actions.push(Action::SetTheme(theme));
+                            }
+                        }
+                    });
+                    ui.menu_button(t("menu.language"), |ui| {
+                        for (language, label) in language_choices() {
+                            if ui.radio(self.config.language == language, label).clicked() {
+                                actions.push(Action::SetLanguage(language));
+                            }
+                        }
+                    });
+                });
+                ui.menu_button(t("menu.help"), |ui| {
+                    if ui.button(t("menu.repository")).clicked() {
+                        ui.ctx()
+                            .open_url(egui::OpenUrl::new_tab(crate::REPOSITORY_URL));
+                    }
+                    if ui.button(t("menu.report_bug")).clicked() {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(format!(
+                            "{}/issues/new/choose",
+                            crate::REPOSITORY_URL
+                        )));
+                    }
+                    ui.separator();
+                    if ui.button(t("menu.about")).clicked() {
+                        actions.push(Action::OpenAbout);
+                    }
+                });
+            });
+        });
+    }
+
+    /// Bottom bar: connection state, the latest message and the version.
+    pub(crate) fn status_bar(&self, ui: &mut egui::Ui) {
+        egui::Panel::bottom("status-bar").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let size = ui.text_style_height(&egui::TextStyle::Body) * 0.6;
+                let (rect, _) =
+                    ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+                ui.painter()
+                    .circle_filled(rect.center(), size / 2.0, theme::IDLE_COLOR);
+                ui.label(t("status.not_connected"));
+
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(
+                        RichText::new(format!("{} v{}", crate::APP_NAME, crate::VERSION)).weak(),
+                    );
+                    if let Some(notice) = &self.notice {
+                        ui.separator();
+                        let color = if notice.error {
+                            theme::ERROR_COLOR
+                        } else {
+                            ui.visuals().text_color()
+                        };
+                        ui.add(
+                            egui::Label::new(RichText::new(&notice.text).color(color)).truncate(),
+                        )
+                        .on_hover_text(&notice.text);
+                    }
+                });
+            });
+        });
+    }
+
+    /// Shown while no session is open.
+    pub(crate) fn welcome(&self, ui: &mut egui::Ui) {
+        egui::CentralPanel::default().show(ui, |ui| {
+            ui.vertical_centered(|ui| {
+                ui.add_space((ui.available_height() * 0.25).max(16.0));
+                if let Some(logo) = &self.logo {
+                    ui.add(egui::Image::new(logo).fit_to_exact_size(egui::vec2(96.0, 96.0)));
+                    ui.add_space(8.0);
+                }
+                ui.label(RichText::new(crate::APP_NAME).strong().size(28.0));
+                ui.label(t("welcome.tagline"));
+                ui.add_space(12.0);
+                ui.label(RichText::new(t("welcome.hint")).weak());
+            });
+        });
+    }
+}

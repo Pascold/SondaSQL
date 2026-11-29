@@ -1,0 +1,161 @@
+//! Application state and the eframe entry point.
+
+use crate::config::{self, AppConfig, ConfigError, Language, Theme};
+use crate::i18n::{self, tf};
+use crate::paths::AppPaths;
+
+const LOGO: &[u8] = include_bytes!("../../../assets/icon/sondasql-128.png");
+
+/// Something the user asked for. The UI collects actions while drawing and
+/// the app applies them afterwards, so drawing never mutates the state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Action {
+    OpenSettings,
+    OpenAbout,
+    /// `None` follows the system language.
+    SetLanguage(Option<Language>),
+    SetTheme(Theme),
+    Quit,
+}
+
+/// A message in the status bar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notice {
+    pub text: String,
+    pub error: bool,
+}
+
+pub struct SondaApp {
+    /// `None` when no data folder could be determined; settings then only
+    /// last until the app closes.
+    pub(crate) paths: Option<AppPaths>,
+    pub(crate) config: AppConfig,
+    pub(crate) notice: Option<Notice>,
+    pub(crate) settings_open: bool,
+    pub(crate) about_open: bool,
+    pub(crate) logo: Option<egui::TextureHandle>,
+}
+
+impl SondaApp {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        // Messages about an unreadable file are shown in the system language.
+        i18n::set_language(i18n::system_language());
+        let paths = AppPaths::detect();
+        let (config, notice) = match &paths {
+            Some(paths) => load_config(&paths.config_file()),
+            None => {
+                tracing::warn!("no data folder found; settings are not saved");
+                (AppConfig::default(), None)
+            }
+        };
+        i18n::set_language(config.language.unwrap_or_else(i18n::system_language));
+
+        let app = Self {
+            paths,
+            config,
+            notice,
+            settings_open: false,
+            about_open: false,
+            logo: load_logo(&cc.egui_ctx),
+        };
+        crate::ui::theme::apply_style(&cc.egui_ctx);
+        app.apply_theme(&cc.egui_ctx);
+        app
+    }
+
+    fn apply_theme(&self, ctx: &egui::Context) {
+        ctx.set_theme(match self.config.theme {
+            Theme::Dark => egui::ThemePreference::Dark,
+            Theme::Light => egui::ThemePreference::Light,
+            Theme::System => egui::ThemePreference::System,
+        });
+    }
+
+    fn save_config(&mut self) {
+        let Some(paths) = &self.paths else {
+            return;
+        };
+        if let Err(error) = self.config.save(&paths.config_file()) {
+            tracing::error!("cannot save the settings: {error}");
+            self.notice = Some(Notice {
+                text: tf("status.config_save_failed", &[("error", &error)]),
+                error: true,
+            });
+        }
+    }
+
+    fn apply(&mut self, ctx: &egui::Context, action: Action) {
+        match action {
+            Action::OpenSettings => self.settings_open = true,
+            Action::OpenAbout => self.about_open = true,
+            Action::SetLanguage(language) => {
+                self.config.language = language;
+                i18n::set_language(language.unwrap_or_else(i18n::system_language));
+                self.save_config();
+            }
+            Action::SetTheme(theme) => {
+                self.config.theme = theme;
+                self.apply_theme(ctx);
+                self.save_config();
+            }
+            Action::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+        }
+    }
+}
+
+/// Loads `config.toml`. A file that cannot be read is kept as
+/// `config.toml.bak` and the defaults are used, with a notice for the
+/// status bar.
+fn load_config(path: &std::path::Path) -> (AppConfig, Option<Notice>) {
+    match AppConfig::load(path) {
+        Ok(config) => (config, None),
+        Err(error) => {
+            tracing::error!("cannot read {}: {error}", path.display());
+            let text = match &error {
+                ConfigError::Parse(_) | ConfigError::TooNew(_) => match config::back_up(path) {
+                    Ok(backup) => tf(
+                        "status.config_backup",
+                        &[("error", &error), ("backup", &backup.display())],
+                    ),
+                    Err(_) => tf("status.config_unreadable", &[("error", &error)]),
+                },
+                _ => tf("status.config_unreadable", &[("error", &error)]),
+            };
+            (AppConfig::default(), Some(Notice { text, error: true }))
+        }
+    }
+}
+
+/// The application icon as a texture for the welcome screen and the About
+/// window. The PNG is embedded and valid; should decoding fail, the logo is
+/// simply not shown.
+fn load_logo(ctx: &egui::Context) -> Option<egui::TextureHandle> {
+    let icon = eframe::icon_data::from_png_bytes(LOGO).ok()?;
+    let size = [icon.width as usize, icon.height as usize];
+    let image = egui::ColorImage::from_rgba_unmultiplied(size, &icon.rgba);
+    Some(ctx.load_texture("logo", image, egui::TextureOptions::LINEAR))
+}
+
+impl eframe::App for SondaApp {
+    /// Only the window size and position are persisted (by eframe, in
+    /// `window.ron`); the UI state always starts fresh.
+    fn persist_egui_memory(&self) -> bool {
+        false
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        let mut actions = Vec::new();
+
+        crate::ui::shortcuts(&ctx, &mut actions);
+        self.menu_bar(ui, &mut actions);
+        self.status_bar(ui);
+        self.welcome(ui);
+        self.settings_window(&ctx, &mut actions);
+        self.about_window(&ctx);
+
+        for action in actions {
+            self.apply(&ctx, action);
+        }
+    }
+}
