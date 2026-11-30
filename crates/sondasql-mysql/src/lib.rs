@@ -5,7 +5,8 @@ use std::time::Duration;
 
 use mysql_async::prelude::Queryable;
 use sondasql_core::{
-    BoxFuture, ConnectParams, Connection, Driver, Error, Product, ServerInfo, TlsMode,
+    BoxFuture, ConnectParams, Connection, DbObject, Driver, Error, ObjectKind, Product, ServerInfo,
+    TlsMode,
 };
 
 /// How long connecting may take before it is given up.
@@ -58,7 +59,11 @@ async fn connect(params: &ConnectParams) -> Result<MySqlConnection, Error> {
         tls: params.tls != TlsMode::Disabled,
     };
     tracing::debug!(%address, server = %info, "connected");
-    Ok(MySqlConnection { conn, info })
+    Ok(MySqlConnection {
+        conn,
+        info,
+        address,
+    })
 }
 
 fn options(params: &ConnectParams) -> mysql_async::Opts {
@@ -122,11 +127,85 @@ fn map_error(error: mysql_async::Error, address: &str) -> Error {
 struct MySqlConnection {
     conn: mysql_async::Conn,
     info: ServerInfo,
+    /// `host:port`, for error messages.
+    address: String,
+}
+
+const TABLES_SQL: &str = "SELECT TABLE_NAME, TABLE_TYPE FROM information_schema.TABLES \
+     WHERE TABLE_SCHEMA = ? ORDER BY TABLE_NAME";
+const ROUTINES_SQL: &str = "SELECT ROUTINE_NAME, ROUTINE_TYPE FROM information_schema.ROUTINES \
+     WHERE ROUTINE_SCHEMA = ? ORDER BY ROUTINE_NAME";
+
+/// Kind of a row of `information_schema.TABLES` (`BASE TABLE`, `VIEW`,
+/// `SYSTEM VIEW`, MariaDB's `SEQUENCE`, ...).
+fn table_kind(table_type: &str) -> ObjectKind {
+    if table_type.to_ascii_uppercase().contains("VIEW") {
+        ObjectKind::View
+    } else {
+        ObjectKind::Table
+    }
+}
+
+/// Kind of a row of `information_schema.ROUTINES`; `None` for kinds the
+/// tree does not show (MariaDB packages).
+fn routine_kind(routine_type: &str) -> Option<ObjectKind> {
+    match routine_type.to_ascii_uppercase().as_str() {
+        "PROCEDURE" => Some(ObjectKind::Procedure),
+        "FUNCTION" => Some(ObjectKind::Function),
+        _ => None,
+    }
+}
+
+/// Tables and views first, then routines; each group by name.
+fn sort_objects(objects: &mut [DbObject]) {
+    let group = |kind: ObjectKind| matches!(kind, ObjectKind::Procedure | ObjectKind::Function);
+    objects.sort_by(|a, b| {
+        (group(a.kind), a.name.to_lowercase()).cmp(&(group(b.kind), b.name.to_lowercase()))
+    });
 }
 
 impl Connection for MySqlConnection {
     fn server_info(&self) -> &ServerInfo {
         &self.info
+    }
+
+    fn list_databases(&mut self) -> BoxFuture<'_, Result<Vec<String>, Error>> {
+        Box::pin(async move {
+            self.conn
+                .query::<String, _>("SHOW DATABASES")
+                .await
+                .map_err(|e| map_error(e, &self.address))
+        })
+    }
+
+    fn list_objects<'a>(
+        &'a mut self,
+        database: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<DbObject>, Error>> {
+        Box::pin(async move {
+            let tables: Vec<(String, String)> = self
+                .conn
+                .exec(TABLES_SQL, (database,))
+                .await
+                .map_err(|e| map_error(e, &self.address))?;
+            let routines: Vec<(String, String)> = self
+                .conn
+                .exec(ROUTINES_SQL, (database,))
+                .await
+                .map_err(|e| map_error(e, &self.address))?;
+            let mut objects: Vec<DbObject> = tables
+                .into_iter()
+                .map(|(name, kind)| DbObject {
+                    name,
+                    kind: table_kind(&kind),
+                })
+                .chain(routines.into_iter().filter_map(|(name, kind)| {
+                    routine_kind(&kind).map(|kind| DbObject { name, kind })
+                }))
+                .collect();
+            sort_objects(&mut objects);
+            Ok(objects)
+        })
     }
 
     fn close(self: Box<Self>) -> BoxFuture<'static, Result<(), Error>> {
@@ -149,6 +228,35 @@ mod tests {
         assert_eq!(product("10.6.21-mariadb-log"), Product::MariaDb);
         assert_eq!(product("8.4.3"), Product::MySql);
         assert_eq!(product("8.0.40-0ubuntu0.24.04.1"), Product::MySql);
+    }
+
+    #[test]
+    fn object_kinds() {
+        assert_eq!(table_kind("BASE TABLE"), ObjectKind::Table);
+        assert_eq!(table_kind("VIEW"), ObjectKind::View);
+        assert_eq!(table_kind("SYSTEM VIEW"), ObjectKind::View);
+        assert_eq!(table_kind("SEQUENCE"), ObjectKind::Table);
+        assert_eq!(routine_kind("PROCEDURE"), Some(ObjectKind::Procedure));
+        assert_eq!(routine_kind("function"), Some(ObjectKind::Function));
+        assert_eq!(routine_kind("PACKAGE"), None);
+    }
+
+    #[test]
+    fn objects_are_grouped_and_sorted() {
+        let object = |name: &str, kind| DbObject {
+            name: name.into(),
+            kind,
+        };
+        let mut objects = vec![
+            object("zeta", ObjectKind::Procedure),
+            object("orders", ObjectKind::Table),
+            object("Customers", ObjectKind::Table),
+            object("alpha", ObjectKind::Function),
+            object("v_summary", ObjectKind::View),
+        ];
+        sort_objects(&mut objects);
+        let names: Vec<_> = objects.iter().map(|o| o.name.as_str()).collect();
+        assert_eq!(names, ["Customers", "orders", "v_summary", "alpha", "zeta"]);
     }
 
     #[test]

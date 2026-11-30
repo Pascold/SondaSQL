@@ -113,9 +113,36 @@ impl fmt::Display for ServerInfo {
     }
 }
 
+/// Kind of a database object.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ObjectKind {
+    Table,
+    View,
+    Procedure,
+    Function,
+}
+
+/// A table, view or routine inside a database.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DbObject {
+    pub name: String,
+    pub kind: ObjectKind,
+}
+
 /// An open connection to a server.
 pub trait Connection: Send {
     fn server_info(&self) -> &ServerInfo;
+
+    /// Names of the databases (schemas) the user can see, in the server's
+    /// order.
+    fn list_databases(&mut self) -> BoxFuture<'_, Result<Vec<String>, Error>>;
+
+    /// Tables, views and routines of `database`: tables and views first,
+    /// each group sorted by name.
+    fn list_objects<'a>(
+        &'a mut self,
+        database: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<DbObject>, Error>>;
 
     /// Closes the connection politely.
     fn close(self: Box<Self>) -> BoxFuture<'static, Result<(), Error>>;
