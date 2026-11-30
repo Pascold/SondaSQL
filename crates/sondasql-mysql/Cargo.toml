@@ -16,4 +16,6 @@ tokio = { version = "1", features = ["time"] }
 tracing = "0.1.41"
 
 [dev-dependencies]
+directories = "6.0.0"
 tokio = { version = "1", features = ["macros", "rt"] }
+toml = "1.2.3"
