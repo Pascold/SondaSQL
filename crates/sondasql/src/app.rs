@@ -1,8 +1,13 @@
 //! Application state and the eframe entry point.
 
+use std::sync::Arc;
+
 use crate::config::{self, AppConfig, ConfigError, Language, Theme};
-use crate::i18n::{self, tf};
+use crate::i18n::{self, t, tf};
 use crate::paths::AppPaths;
+use crate::secrets::KeyringStore;
+use crate::ui::sessions::SessionManager;
+use crate::worker::{Command, Worker};
 
 const LOGO: &[u8] = include_bytes!("../../../assets/icon/sondasql-128.png");
 
@@ -10,6 +15,7 @@ const LOGO: &[u8] = include_bytes!("../../../assets/icon/sondasql-128.png");
 /// the app applies them afterwards, so drawing never mutates the state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
+    OpenSessionManager,
     OpenSettings,
     OpenAbout,
     /// `None` follows the system language.
@@ -34,6 +40,9 @@ pub struct SondaApp {
     pub(crate) settings_open: bool,
     pub(crate) about_open: bool,
     pub(crate) logo: Option<egui::TextureHandle>,
+    /// `None` if the background runtime could not start.
+    worker: Option<Worker>,
+    pub(crate) sessions: SessionManager,
 }
 
 impl SondaApp {
@@ -50,17 +59,55 @@ impl SondaApp {
         };
         i18n::set_language(config.language.unwrap_or_else(i18n::system_language));
 
-        let app = Self {
+        let ctx = cc.egui_ctx.clone();
+        let (worker, notice) =
+            match Worker::start(Arc::new(KeyringStore), move || ctx.request_repaint()) {
+                Ok(worker) => (Some(worker), notice),
+                Err(error) => {
+                    tracing::error!("cannot start the background runtime: {error}");
+                    let text = tf("status.worker_failed", &[("error", &error)]);
+                    (None, Some(Notice { text, error: true }))
+                }
+            };
+
+        let mut app = Self {
             paths,
             config,
             notice,
             settings_open: false,
             about_open: false,
             logo: load_logo(&cc.egui_ctx),
+            worker,
+            sessions: SessionManager::default(),
         };
         crate::ui::theme::apply_style(&cc.egui_ctx);
         app.apply_theme(&cc.egui_ctx);
+        // Like other clients, start where a connection is chosen.
+        app.open_session_manager();
         app
+    }
+
+    /// Hands work to the background runtime.
+    pub(crate) fn send(&mut self, command: Command) {
+        match &self.worker {
+            Some(worker) => worker.send(command),
+            None => {
+                self.notice = Some(Notice {
+                    text: t("status.worker_missing").to_owned(),
+                    error: true,
+                });
+            }
+        }
+    }
+
+    fn process_events(&mut self) {
+        let Some(worker) = &self.worker else {
+            return;
+        };
+        let events: Vec<_> = worker.events().collect();
+        for event in events {
+            self.session_event(event);
+        }
     }
 
     fn apply_theme(&self, ctx: &egui::Context) {
@@ -71,7 +118,7 @@ impl SondaApp {
         });
     }
 
-    fn save_config(&mut self) {
+    pub(crate) fn save_config(&mut self) {
         let Some(paths) = &self.paths else {
             return;
         };
@@ -88,6 +135,7 @@ impl SondaApp {
         match action {
             Action::OpenSettings => self.settings_open = true,
             Action::OpenAbout => self.about_open = true,
+            Action::OpenSessionManager => self.open_session_manager(),
             Action::SetLanguage(language) => {
                 self.config.language = language;
                 i18n::set_language(language.unwrap_or_else(i18n::system_language));
@@ -146,11 +194,13 @@ impl eframe::App for SondaApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let mut actions = Vec::new();
+        self.process_events();
 
         crate::ui::shortcuts(&ctx, &mut actions);
         self.menu_bar(ui, &mut actions);
         self.status_bar(ui);
-        self.welcome(ui);
+        self.welcome(ui, &mut actions);
+        self.session_manager(&ctx);
         self.settings_window(&ctx, &mut actions);
         self.about_window(&ctx);
 

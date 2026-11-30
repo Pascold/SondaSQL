@@ -1,6 +1,7 @@
 //! Menu, status bar, windows and styling.
 
 pub mod about;
+pub mod sessions;
 pub mod settings;
 pub mod theme;
 
@@ -47,6 +48,9 @@ impl SondaApp {
         egui::Panel::top("menu-bar").show(ui, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
                 ui.menu_button(t("menu.file"), |ui| {
+                    if ui.button(t("menu.sessions")).clicked() {
+                        actions.push(Action::OpenSessionManager);
+                    }
                     let settings = egui::Button::new(t("menu.settings"))
                         .shortcut_text(ui.ctx().format_shortcut(&SETTINGS_SHORTCUT));
                     if ui.add(settings).clicked() {
@@ -131,7 +135,7 @@ impl SondaApp {
     }
 
     /// Shown while no session is open.
-    pub(crate) fn welcome(&self, ui: &mut egui::Ui) {
+    pub(crate) fn welcome(&self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         egui::CentralPanel::default().show(ui, |ui| {
             ui.vertical_centered(|ui| {
                 ui.add_space((ui.available_height() * 0.25).max(16.0));
@@ -141,6 +145,12 @@ impl SondaApp {
                 }
                 ui.label(RichText::new(crate::APP_NAME).strong().size(28.0));
                 ui.label(t("welcome.tagline"));
+                ui.add_space(16.0);
+                let button = egui::Button::new(RichText::new(t("menu.sessions")).size(16.0))
+                    .min_size(egui::vec2(220.0, 32.0));
+                if ui.add(button).clicked() {
+                    actions.push(Action::OpenSessionManager);
+                }
                 ui.add_space(12.0);
                 ui.label(RichText::new(t("welcome.hint")).weak());
             });

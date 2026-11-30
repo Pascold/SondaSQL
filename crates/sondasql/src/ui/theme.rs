@@ -2,6 +2,7 @@
 
 use egui::Color32;
 
+pub const OK_COLOR: Color32 = Color32::from_rgb(0x3D, 0xB8, 0x5C);
 pub const ERROR_COLOR: Color32 = Color32::from_rgb(0xE0, 0x4F, 0x4F);
 /// Status light of a session that is not connected.
 pub const IDLE_COLOR: Color32 = Color32::from_rgb(0x8A, 0x8F, 0x98);
