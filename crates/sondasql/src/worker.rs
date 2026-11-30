@@ -1,11 +1,15 @@
 //! Background work: a tokio runtime on its own thread. The UI sends
 //! [`Command`]s and receives [`Event`]s; every event wakes the UI, which
 //! therefore never waits for a server or the password store.
+//!
+//! Every open connection is a task of its own with a queue: its requests
+//! run one after another, and a slow connection never holds up another.
 
+use std::collections::HashMap;
 use std::sync::mpsc;
 use std::sync::Arc;
 
-use sondasql_core::{ConnectParams, ServerInfo};
+use sondasql_core::{ConnectParams, Connection, DbObject, ServerInfo};
 use tokio::sync::mpsc as tokio_mpsc;
 
 use crate::secrets::SecretStore;
@@ -13,6 +17,9 @@ use crate::secrets::SecretStore;
 /// Identifies a request so its answer can be matched, and an answer to an
 /// outdated request ignored.
 pub type RequestId = u64;
+
+/// Identifies an open connection.
+pub type ConnId = u64;
 
 #[derive(Debug)]
 pub enum Command {
@@ -30,6 +37,24 @@ pub enum Command {
         session: String,
         password: Option<String>,
     },
+    /// Opens a connection that stays open until [`Command::Disconnect`].
+    Connect {
+        conn: ConnId,
+        driver: String,
+        params: ConnectParams,
+    },
+    Disconnect {
+        conn: ConnId,
+    },
+    ListDatabases {
+        conn: ConnId,
+        request: RequestId,
+    },
+    ListObjects {
+        conn: ConnId,
+        request: RequestId,
+        database: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,6 +71,48 @@ pub enum Event {
         session: String,
         result: Result<(), String>,
     },
+    Connected {
+        conn: ConnId,
+        result: Result<ServerInfo, String>,
+    },
+    Databases {
+        conn: ConnId,
+        request: RequestId,
+        result: Result<Vec<String>, String>,
+    },
+    Objects {
+        conn: ConnId,
+        request: RequestId,
+        database: String,
+        result: Result<Vec<DbObject>, String>,
+    },
+}
+
+/// Work for one open connection.
+#[derive(Debug)]
+enum ConnCommand {
+    ListDatabases {
+        request: RequestId,
+    },
+    ListObjects {
+        request: RequestId,
+        database: String,
+    },
+}
+
+/// Sends events to the UI and wakes it.
+#[derive(Clone)]
+struct Emitter {
+    events: mpsc::Sender<Event>,
+    wake: Arc<dyn Fn() + Send + Sync>,
+}
+
+impl Emitter {
+    fn emit(&self, event: Event) {
+        if self.events.send(event).is_ok() {
+            (self.wake)();
+        }
+    }
 }
 
 pub struct Worker {
@@ -65,26 +132,15 @@ impl Worker {
             .thread_name("sondasql-worker")
             .enable_all()
             .build()?;
-        let (command_tx, mut command_rx) = tokio_mpsc::unbounded_channel::<Command>();
+        let (command_tx, command_rx) = tokio_mpsc::unbounded_channel::<Command>();
         let (event_tx, event_rx) = mpsc::channel();
-        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
+        let emitter = Emitter {
+            events: event_tx,
+            wake: Arc::new(wake),
+        };
         std::thread::Builder::new()
             .name("sondasql-runtime".into())
-            .spawn(move || {
-                runtime.block_on(async move {
-                    while let Some(command) = command_rx.recv().await {
-                        let events = event_tx.clone();
-                        let wake = wake.clone();
-                        let secrets = secrets.clone();
-                        tokio::spawn(async move {
-                            let event = handle(command, secrets).await;
-                            if events.send(event).is_ok() {
-                                wake();
-                            }
-                        });
-                    }
-                });
-            })?;
+            .spawn(move || runtime.block_on(dispatch(command_rx, emitter, secrets)))?;
         Ok(Self {
             commands: command_tx,
             events: event_rx,
@@ -110,8 +166,136 @@ impl Worker {
     }
 }
 
-async fn handle(command: Command, secrets: Arc<dyn SecretStore>) -> Event {
-    match command {
+/// Hands every command to a task. Connections keep a queue each; when the
+/// UI goes away, the loop ends and the runtime closes everything.
+async fn dispatch(
+    mut commands: tokio_mpsc::UnboundedReceiver<Command>,
+    emitter: Emitter,
+    secrets: Arc<dyn SecretStore>,
+) {
+    let mut connections: HashMap<ConnId, tokio_mpsc::UnboundedSender<ConnCommand>> = HashMap::new();
+    while let Some(command) = commands.recv().await {
+        match command {
+            Command::Connect {
+                conn,
+                driver,
+                params,
+            } => {
+                let (tx, rx) = tokio_mpsc::unbounded_channel();
+                connections.insert(conn, tx);
+                tokio::spawn(run_connection(conn, driver, params, rx, emitter.clone()));
+            }
+            Command::Disconnect { conn } => {
+                // Dropping the queue ends the task, which then disconnects.
+                connections.remove(&conn);
+            }
+            Command::ListDatabases { conn, request } => {
+                let work = ConnCommand::ListDatabases { request };
+                if !queue(&connections, conn, work) {
+                    emitter.emit(Event::Databases {
+                        conn,
+                        request,
+                        result: Err(NOT_CONNECTED.into()),
+                    });
+                }
+            }
+            Command::ListObjects {
+                conn,
+                request,
+                database,
+            } => {
+                let work = ConnCommand::ListObjects {
+                    request,
+                    database: database.clone(),
+                };
+                if !queue(&connections, conn, work) {
+                    emitter.emit(Event::Objects {
+                        conn,
+                        request,
+                        database,
+                        result: Err(NOT_CONNECTED.into()),
+                    });
+                }
+            }
+            other => {
+                let emitter = emitter.clone();
+                let secrets = secrets.clone();
+                tokio::spawn(async move {
+                    if let Some(event) = handle(other, secrets).await {
+                        emitter.emit(event);
+                    }
+                });
+            }
+        }
+    }
+}
+
+const NOT_CONNECTED: &str = "the connection is closed";
+
+fn queue(
+    connections: &HashMap<ConnId, tokio_mpsc::UnboundedSender<ConnCommand>>,
+    conn: ConnId,
+    work: ConnCommand,
+) -> bool {
+    connections
+        .get(&conn)
+        .is_some_and(|queue| queue.send(work).is_ok())
+}
+
+/// One open connection: connects, then works through its queue until the
+/// queue is dropped.
+async fn run_connection(
+    conn: ConnId,
+    driver: String,
+    params: ConnectParams,
+    mut queue: tokio_mpsc::UnboundedReceiver<ConnCommand>,
+    emitter: Emitter,
+) {
+    let mut connection = match connect(&driver, &params).await {
+        Ok(connection) => connection,
+        Err(error) => {
+            emitter.emit(Event::Connected {
+                conn,
+                result: Err(error),
+            });
+            return;
+        }
+    };
+    emitter.emit(Event::Connected {
+        conn,
+        result: Ok(connection.server_info().clone()),
+    });
+    while let Some(work) = queue.recv().await {
+        let event = match work {
+            ConnCommand::ListDatabases { request } => Event::Databases {
+                conn,
+                request,
+                result: connection.list_databases().await.map_err(|e| e.to_string()),
+            },
+            ConnCommand::ListObjects { request, database } => {
+                let result = connection
+                    .list_objects(&database)
+                    .await
+                    .map_err(|e| e.to_string());
+                Event::Objects {
+                    conn,
+                    request,
+                    database,
+                    result,
+                }
+            }
+        };
+        emitter.emit(event);
+    }
+    if let Err(error) = connection.close().await {
+        tracing::debug!("closing connection {conn} failed: {error}");
+    }
+}
+
+/// Commands that need no open connection. Connection commands are
+/// dispatched to their queue and never reach this function.
+async fn handle(command: Command, secrets: Arc<dyn SecretStore>) -> Option<Event> {
+    let event = match command {
         Command::TestConnection {
             request,
             driver,
@@ -134,13 +318,22 @@ async fn handle(command: Command, secrets: Arc<dyn SecretStore>) -> Event {
             .await;
             Event::PasswordStored { session, result }
         }
-    }
+        Command::Connect { .. }
+        | Command::Disconnect { .. }
+        | Command::ListDatabases { .. }
+        | Command::ListObjects { .. } => return None,
+    };
+    Some(event)
+}
+
+async fn connect(driver: &str, params: &ConnectParams) -> Result<Box<dyn Connection>, String> {
+    let driver =
+        crate::drivers::find(driver).ok_or_else(|| format!("unknown database type {driver}"))?;
+    driver.connect(params).await.map_err(|e| e.to_string())
 }
 
 async fn test_connection(driver: &str, params: &ConnectParams) -> Result<ServerInfo, String> {
-    let driver =
-        crate::drivers::find(driver).ok_or_else(|| format!("unknown database type {driver}"))?;
-    let connection = driver.connect(params).await.map_err(|e| e.to_string())?;
+    let connection = connect(driver, params).await?;
     let info = connection.server_info().clone();
     if let Err(error) = connection.close().await {
         tracing::debug!("closing the test connection failed: {error}");
@@ -257,6 +450,55 @@ mod tests {
             Event::ConnectionTested {
                 request: 8,
                 result: Err("unknown database type nope".into())
+            }
+        );
+    }
+
+    #[test]
+    fn failed_connect_and_closed_connections_report_errors() {
+        let (worker, _) = worker();
+        worker.send(Command::Connect {
+            conn: 1,
+            driver: "mysql".into(),
+            params: ConnectParams {
+                host: "127.0.0.1".into(),
+                port: 9,
+                user: "root".into(),
+                password: String::new(),
+                database: None,
+                tls: TlsMode::Disabled,
+            },
+        });
+        match worker.wait() {
+            Event::Connected { conn: 1, result } => assert!(result.is_err()),
+            other => panic!("unexpected {other:?}"),
+        }
+
+        worker.send(Command::ListDatabases {
+            conn: 42,
+            request: 3,
+        });
+        assert_eq!(
+            worker.wait(),
+            Event::Databases {
+                conn: 42,
+                request: 3,
+                result: Err(NOT_CONNECTED.into())
+            }
+        );
+        worker.send(Command::Disconnect { conn: 1 });
+        worker.send(Command::ListObjects {
+            conn: 1,
+            request: 4,
+            database: "db".into(),
+        });
+        assert_eq!(
+            worker.wait(),
+            Event::Objects {
+                conn: 1,
+                request: 4,
+                database: "db".into(),
+                result: Err(NOT_CONNECTED.into())
             }
         );
     }

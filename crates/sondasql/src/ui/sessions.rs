@@ -384,6 +384,8 @@ impl SondaApp {
                     });
                 }
             }
+            // Open connections are handled by the tree.
+            Event::Connected { .. } | Event::Databases { .. } | Event::Objects { .. } => {}
         }
     }
 
