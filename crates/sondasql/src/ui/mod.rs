@@ -6,6 +6,7 @@ pub mod grid;
 pub mod query;
 pub mod sessions;
 pub mod settings;
+pub mod structure;
 pub mod theme;
 pub mod tree;
 

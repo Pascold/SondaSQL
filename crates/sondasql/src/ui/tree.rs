@@ -15,6 +15,7 @@ use crate::worker::{Command, ConnId, Event, RequestId};
 
 use super::data::{self, DataView};
 use super::query::{self, QueryEditor, QueryRequest, QueryRun, MAX_QUERY_ROWS};
+use super::structure::{self, StructureView};
 use super::theme;
 
 /// Something that is fetched from the server.
@@ -84,8 +85,24 @@ impl Selection {
 pub enum ObjectTab {
     #[default]
     Data,
+    Structure,
     Info,
     Query,
+}
+
+/// The tab shown for `selection` when `wanted` was chosen last: Data only
+/// exists for tables and views (otherwise Structure), Structure only for
+/// objects (otherwise Info).
+fn shown_tab(selection: &Selection, wanted: ObjectTab) -> ObjectTab {
+    let object = match selection {
+        Selection::Object(_, _, object) => Some(object.kind),
+        _ => None,
+    };
+    match (wanted, object) {
+        (ObjectTab::Data, Some(kind)) if !has_rows(kind) => ObjectTab::Structure,
+        (ObjectTab::Data | ObjectTab::Structure, None) => ObjectTab::Info,
+        (tab, _) => tab,
+    }
 }
 
 /// Tables and views have rows to show; routines do not.
@@ -106,6 +123,8 @@ pub struct Connections {
     pub connecting: Option<PendingConnection>,
     /// The rows of the selected table or view.
     pub data: Option<DataView>,
+    /// The structure of the selected object.
+    pub structure: Option<StructureView>,
     pub tab: ObjectTab,
     /// The query editor of every connection that opened one.
     pub queries: HashMap<ConnId, QueryEditor>,
@@ -169,6 +188,14 @@ impl SondaApp {
         self.connections.queries.remove(&conn);
         if self
             .connections
+            .structure
+            .as_ref()
+            .is_some_and(|v| v.conn == conn)
+        {
+            self.connections.structure = None;
+        }
+        if self
+            .connections
             .data
             .as_ref()
             .is_some_and(|v| v.conn == conn)
@@ -225,10 +252,17 @@ impl SondaApp {
 
     /// F5: reloads what the selected node shows.
     pub(crate) fn refresh(&mut self) {
-        if let Some(Selection::Object(_, _, object)) = &self.connections.selected {
-            if has_rows(object.kind) && self.connections.tab == ObjectTab::Data {
-                self.load_page();
-                return;
+        if let Some(selection) = &self.connections.selected {
+            match shown_tab(selection, self.connections.tab) {
+                ObjectTab::Data => {
+                    self.load_page();
+                    return;
+                }
+                ObjectTab::Structure => {
+                    self.load_structure();
+                    return;
+                }
+                ObjectTab::Info | ObjectTab::Query => {}
             }
         }
         match self.connections.selected.clone() {
@@ -325,6 +359,25 @@ impl SondaApp {
                     editor.statement_done(request, index, result);
                 }
             }
+            Event::Structure {
+                conn,
+                request,
+                result,
+            } => {
+                let Some(view) = self
+                    .connections
+                    .structure
+                    .as_mut()
+                    .filter(|v| v.conn == conn && v.loading == Some(request))
+                else {
+                    return;
+                };
+                view.loading = None;
+                match result {
+                    Ok(structure) => view.show_structure(structure),
+                    Err(error) => view.error = Some(error),
+                }
+            }
             Event::Executed {
                 conn,
                 request,
@@ -408,14 +461,12 @@ impl SondaApp {
             if table.is_some() {
                 tabs.push((ObjectTab::Data, t("tree.tab_data")));
             }
+            if matches!(selection, Selection::Object(..)) {
+                tabs.push((ObjectTab::Structure, t("tree.tab_structure")));
+            }
             tabs.push((ObjectTab::Info, t("tree.tab_info")));
             tabs.push((ObjectTab::Query, t("tree.tab_query")));
-            // The Data tab only exists for tables and views.
-            let shown = if self.connections.tab == ObjectTab::Data && table.is_none() {
-                ObjectTab::Info
-            } else {
-                self.connections.tab
-            };
+            let shown = shown_tab(&selection, self.connections.tab);
             ui.horizontal(|ui| {
                 for (tab, label) in tabs {
                     if ui.selectable_label(shown == tab, label).clicked() {
@@ -439,6 +490,20 @@ impl SondaApp {
                         .filter(|view| view.is_for(conn, database, &object.name))
                     {
                         Some(view) => data_requests = data::show(ui, view, page_size),
+                        None => loading(ui),
+                    }
+                }
+                ObjectTab::Structure => {
+                    let Selection::Object(_, database, object) = &selection else {
+                        return;
+                    };
+                    match self
+                        .connections
+                        .structure
+                        .as_mut()
+                        .filter(|view| view.is_for(conn, database, &object.name))
+                    {
+                        Some(view) => structure::show(ui, view),
                         None => loading(ui),
                     }
                 }
@@ -494,6 +559,7 @@ impl SondaApp {
             self.load_page();
         }
         self.sync_data_view();
+        self.sync_structure_view();
     }
 
     /// Opens the rows of a selected table or view the first time the Data
@@ -518,6 +584,50 @@ impl SondaApp {
                 Some(DataView::new(*conn, database.clone(), object.name.clone()));
             self.load_page();
         }
+    }
+
+    /// Loads the structure of the selected object the first time the
+    /// Structure tab shows it.
+    fn sync_structure_view(&mut self) {
+        let Some(selection) = &self.connections.selected else {
+            return;
+        };
+        if shown_tab(selection, self.connections.tab) != ObjectTab::Structure {
+            return;
+        }
+        let Selection::Object(conn, database, object) = selection else {
+            return;
+        };
+        let current = self
+            .connections
+            .structure
+            .as_ref()
+            .is_some_and(|view| view.is_for(*conn, database, &object.name));
+        if !current {
+            self.connections.structure = Some(StructureView::new(
+                *conn,
+                database.clone(),
+                object.name.clone(),
+                object.kind,
+            ));
+            self.load_structure();
+        }
+    }
+
+    fn load_structure(&mut self) {
+        let request = self.connections.request_id();
+        let Some(view) = &mut self.connections.structure else {
+            return;
+        };
+        view.loading = Some(request);
+        let command = Command::LoadStructure {
+            conn: view.conn,
+            request,
+            database: view.database.clone(),
+            name: view.name.clone(),
+            kind: view.kind,
+        };
+        self.send(command);
     }
 
     /// Asks for the page the Data tab wants.
@@ -885,6 +995,32 @@ mod tests {
         );
         conn.databases = Loadable::Failed("gone".into());
         assert!(conn.database("testdb").is_none());
+    }
+
+    #[test]
+    fn tabs_fall_back_when_the_selection_lacks_them() {
+        let object = |kind| {
+            Selection::Object(
+                1,
+                "db".into(),
+                DbObject {
+                    name: "x".into(),
+                    kind,
+                },
+            )
+        };
+        let table = object(ObjectKind::Table);
+        let routine = object(ObjectKind::Procedure);
+        let server = Selection::Server(1);
+        assert_eq!(shown_tab(&table, ObjectTab::Data), ObjectTab::Data);
+        assert_eq!(shown_tab(&routine, ObjectTab::Data), ObjectTab::Structure);
+        assert_eq!(shown_tab(&server, ObjectTab::Data), ObjectTab::Info);
+        assert_eq!(shown_tab(&server, ObjectTab::Structure), ObjectTab::Info);
+        assert_eq!(shown_tab(&server, ObjectTab::Query), ObjectTab::Query);
+        assert_eq!(
+            shown_tab(&routine, ObjectTab::Structure),
+            ObjectTab::Structure
+        );
     }
 
     #[test]

@@ -368,7 +368,12 @@ fn token_color(kind: TokenKind, text: Color32, dark: bool) -> Color32 {
 }
 
 /// The text with its tokens colored, never wrapped.
-fn highlight(text: &str, font: &egui::FontId, text_color: Color32, dark: bool) -> LayoutJob {
+pub(crate) fn highlight(
+    text: &str,
+    font: &egui::FontId,
+    text_color: Color32,
+    dark: bool,
+) -> LayoutJob {
     let mut job = LayoutJob::default();
     job.wrap.max_width = f32::INFINITY;
     for token in tokenize(text) {
