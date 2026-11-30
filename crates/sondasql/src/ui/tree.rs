@@ -11,6 +11,7 @@ use crate::config::Session;
 use crate::i18n::{t, tf};
 use crate::worker::{Command, ConnId, Event, RequestId};
 
+use super::data::{self, DataView};
 use super::theme;
 
 /// Something that is fetched from the server.
@@ -75,6 +76,19 @@ impl Selection {
     }
 }
 
+/// Tabs of a table or view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ObjectTab {
+    #[default]
+    Data,
+    Info,
+}
+
+/// Tables and views have rows to show; routines do not.
+fn has_rows(kind: ObjectKind) -> bool {
+    matches!(kind, ObjectKind::Table | ObjectKind::View)
+}
+
 /// A connection being opened from the session manager.
 pub struct PendingConnection {
     pub id: ConnId,
@@ -86,6 +100,9 @@ pub struct Connections {
     pub list: Vec<OpenConnection>,
     pub selected: Option<Selection>,
     pub connecting: Option<PendingConnection>,
+    /// The rows of the selected table or view.
+    pub data: Option<DataView>,
+    pub tab: ObjectTab,
     next_conn: ConnId,
     next_request: RequestId,
 }
@@ -145,6 +162,14 @@ impl SondaApp {
         self.connections.list.retain(|c| c.id != conn);
         if self
             .connections
+            .data
+            .as_ref()
+            .is_some_and(|v| v.conn == conn)
+        {
+            self.connections.data = None;
+        }
+        if self
+            .connections
             .selected
             .as_ref()
             .is_some_and(|s| s.conn() == conn)
@@ -193,6 +218,12 @@ impl SondaApp {
 
     /// F5: reloads what the selected node shows.
     pub(crate) fn refresh(&mut self) {
+        if let Some(Selection::Object(_, _, object)) = &self.connections.selected {
+            if has_rows(object.kind) && self.connections.tab == ObjectTab::Data {
+                self.load_page();
+                return;
+            }
+        }
         match self.connections.selected.clone() {
             Some(Selection::Server(conn)) => self.load_databases(conn),
             Some(Selection::Database(conn, database) | Selection::Object(conn, database, _)) => {
@@ -277,6 +308,25 @@ impl SondaApp {
                     Err(error) => Loadable::Failed(error),
                 };
             }
+            Event::Page {
+                conn,
+                request,
+                result,
+            } => {
+                let Some(view) = self
+                    .connections
+                    .data
+                    .as_mut()
+                    .filter(|v| v.conn == conn && v.loading == Some(request))
+                else {
+                    return;
+                };
+                view.loading = None;
+                match result {
+                    Ok((page, elapsed)) => view.show_page(page, elapsed),
+                    Err(error) => view.error = Some(error),
+                }
+            }
             _ => {}
         }
     }
@@ -302,7 +352,52 @@ impl SondaApp {
                         }
                     });
             });
-        egui::CentralPanel::default().show(ui, |ui| self.details(ui));
+        let mut data_requests = Vec::new();
+        let mut switch_tab = None;
+        let page_size = self.config.page_size;
+        egui::CentralPanel::default().show(ui, |ui| {
+            let table = match &self.connections.selected {
+                Some(Selection::Object(conn, database, object)) if has_rows(object.kind) => {
+                    Some((*conn, database.clone(), object.name.clone()))
+                }
+                _ => None,
+            };
+            let Some((conn, database, name)) = table else {
+                self.details(ui);
+                return;
+            };
+            ui.horizontal(|ui| {
+                for (tab, label) in [
+                    (ObjectTab::Data, t("tree.tab_data")),
+                    (ObjectTab::Info, t("tree.tab_info")),
+                ] {
+                    if ui
+                        .selectable_label(self.connections.tab == tab, label)
+                        .clicked()
+                    {
+                        switch_tab = Some(tab);
+                    }
+                }
+                ui.separator();
+                ui.label(RichText::new(format!("{database}.{name}")).weak());
+            });
+            ui.separator();
+            match self.connections.tab {
+                ObjectTab::Info => self.details(ui),
+                ObjectTab::Data => match self
+                    .connections
+                    .data
+                    .as_mut()
+                    .filter(|view| view.is_for(conn, &database, &name))
+                {
+                    Some(view) => data_requests = data::show(ui, view, page_size),
+                    None => loading(ui),
+                },
+            }
+        });
+        if let Some(tab) = switch_tab {
+            self.connections.tab = tab;
+        }
 
         for request in requests {
             match request {
@@ -327,6 +422,57 @@ impl SondaApp {
                 TreeRequest::Disconnect(conn) => self.disconnect(conn),
             }
         }
+
+        let mut load = false;
+        if let Some(view) = &mut self.connections.data {
+            for request in data_requests {
+                load |= view.apply(request, page_size);
+            }
+        }
+        if load {
+            self.load_page();
+        }
+        self.sync_data_view();
+    }
+
+    /// Opens the rows of a selected table or view the first time the Data
+    /// tab shows it.
+    fn sync_data_view(&mut self) {
+        if self.connections.tab != ObjectTab::Data {
+            return;
+        }
+        let Some(Selection::Object(conn, database, object)) = &self.connections.selected else {
+            return;
+        };
+        if !has_rows(object.kind) {
+            return;
+        }
+        let current = self
+            .connections
+            .data
+            .as_ref()
+            .is_some_and(|view| view.is_for(*conn, database, &object.name));
+        if !current {
+            self.connections.data =
+                Some(DataView::new(*conn, database.clone(), object.name.clone()));
+            self.load_page();
+        }
+    }
+
+    /// Asks for the page the Data tab wants.
+    fn load_page(&mut self) {
+        let request = self.connections.request_id();
+        let page_size = self.config.page_size;
+        let Some(view) = &mut self.connections.data else {
+            return;
+        };
+        view.loading = Some(request);
+        let command = Command::SelectPage {
+            conn: view.conn,
+            request,
+            query: view.query(page_size),
+        };
+        self.send(command);
     }
 
     fn details(&self, ui: &mut egui::Ui) {

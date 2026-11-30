@@ -1,9 +1,10 @@
-//! Settings window: language and theme. Changes apply and are saved at once.
+//! Settings window: language, theme and rows per page. Changes apply and
+//! are saved at once.
 
 use egui::RichText;
 
 use crate::app::{Action, SondaApp};
-use crate::config::Theme;
+use crate::config::{self, Theme};
 use crate::i18n::{t, tf};
 
 use super::{language_choices, theme_label};
@@ -59,6 +60,19 @@ impl SondaApp {
                                 }
                             }
                         });
+                        ui.end_row();
+
+                        ui.label(t("settings.page_size"));
+                        let mut size = self.config.page_size;
+                        let (min, max) = config::PAGE_SIZES;
+                        let field = egui::DragValue::new(&mut size).range(min..=max).speed(10);
+                        if ui
+                            .add(field)
+                            .on_hover_text(t("settings.page_size_hint"))
+                            .changed()
+                        {
+                            actions.push(Action::SetPageSize(size));
+                        }
                         ui.end_row();
                     });
 

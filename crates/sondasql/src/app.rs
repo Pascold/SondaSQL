@@ -26,6 +26,8 @@ pub enum Action {
     /// `None` follows the system language.
     SetLanguage(Option<Language>),
     SetTheme(Theme),
+    /// Rows per page in the Data tab.
+    SetPageSize(u32),
     Quit,
 }
 
@@ -156,6 +158,10 @@ impl SondaApp {
             Action::SetLanguage(language) => {
                 self.config.language = language;
                 i18n::set_language(language.unwrap_or_else(i18n::system_language));
+                self.save_config();
+            }
+            Action::SetPageSize(size) => {
+                self.config.page_size = size;
                 self.save_config();
             }
             Action::SetTheme(theme) => {

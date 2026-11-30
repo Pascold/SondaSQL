@@ -9,6 +9,11 @@ use sondasql_core::{ConnectParams, TlsMode};
 /// Current schema version of `config.toml`.
 pub const CONFIG_VERSION: u32 = 1;
 
+/// Rows per page of the Data tab unless the user chooses otherwise.
+pub const DEFAULT_PAGE_SIZE: u32 = 1000;
+/// Smallest and largest page size.
+pub const PAGE_SIZES: (u32, u32) = (10, 100_000);
+
 const FILE_HEADER: &str = "\
 # SondaSQL configuration.
 # Passwords are never stored here; they live in the system password store.
@@ -173,6 +178,8 @@ pub struct AppConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub language: Option<Language>,
     pub theme: Theme,
+    /// Rows per page in the Data tab.
+    pub page_size: u32,
     /// In the order of the session list.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sessions: Vec<Session>,
@@ -184,6 +191,7 @@ impl Default for AppConfig {
             config_version: CONFIG_VERSION,
             language: None,
             theme: Theme::default(),
+            page_size: DEFAULT_PAGE_SIZE,
             sessions: Vec::new(),
         }
     }
@@ -223,6 +231,7 @@ impl AppConfig {
         let sessions = table.remove("sessions");
         let mut config: AppConfig = table.try_into()?;
         config.config_version = CONFIG_VERSION;
+        config.page_size = config.page_size.clamp(PAGE_SIZES.0, PAGE_SIZES.1);
         config.sessions = parse_sessions(sessions);
         Ok(config)
     }
@@ -338,6 +347,25 @@ mod tests {
     fn newer_files_are_rejected() {
         let error = AppConfig::from_toml("config_version = 99\n").unwrap_err();
         assert!(matches!(error, ConfigError::TooNew(99)));
+    }
+
+    #[test]
+    fn page_size_defaults_and_limits() {
+        assert_eq!(AppConfig::default().page_size, DEFAULT_PAGE_SIZE);
+        assert_eq!(
+            AppConfig::from_toml("page_size = 3\n").unwrap().page_size,
+            10
+        );
+        assert_eq!(
+            AppConfig::from_toml("page_size = 9999999\n")
+                .unwrap()
+                .page_size,
+            100_000
+        );
+        assert_eq!(
+            AppConfig::from_toml("page_size = 250\n").unwrap().page_size,
+            250
+        );
     }
 
     #[test]

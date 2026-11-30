@@ -1,6 +1,7 @@
 //! Menu, status bar, windows and styling.
 
 pub mod about;
+pub mod data;
 pub mod sessions;
 pub mod settings;
 pub mod theme;
