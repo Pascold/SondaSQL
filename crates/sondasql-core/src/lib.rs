@@ -246,6 +246,55 @@ pub struct Page {
     pub has_more: bool,
 }
 
+/// A column of a table or view, as the server describes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ColumnInfo {
+    pub name: String,
+    /// Full type, for example `varchar(50)` or `int(10) unsigned`.
+    pub data_type: String,
+    pub nullable: bool,
+    /// Default as the server shows it; `None` when there is none.
+    pub default: Option<String>,
+    /// For example `auto_increment` or `on update current_timestamp()`.
+    pub extra: String,
+    pub collation: Option<String>,
+    pub comment: String,
+}
+
+/// An index of a table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IndexInfo {
+    pub name: String,
+    pub primary: bool,
+    pub unique: bool,
+    /// Index method, for example `BTREE` or `FULLTEXT`.
+    pub method: String,
+    /// Columns in index order; an expression index shows its expression.
+    pub columns: Vec<String>,
+}
+
+/// A foreign key of a table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForeignKeyInfo {
+    pub name: String,
+    pub columns: Vec<String>,
+    pub referenced_database: String,
+    pub referenced_table: String,
+    pub referenced_columns: Vec<String>,
+    pub on_update: String,
+    pub on_delete: String,
+}
+
+/// Everything the Structure tab shows of an object.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct TableStructure {
+    pub columns: Vec<ColumnInfo>,
+    pub indexes: Vec<IndexInfo>,
+    pub foreign_keys: Vec<ForeignKeyInfo>,
+    /// The `CREATE` statement the server shows for the object.
+    pub create_statement: String,
+}
+
 /// What one result of a statement was.
 #[derive(Debug, Clone, PartialEq)]
 pub enum QueryOutcome {
@@ -297,6 +346,35 @@ pub trait Connection: Send {
         sql: &'a str,
         max_rows: usize,
     ) -> BoxFuture<'a, Result<Vec<QueryOutcome>, Error>>;
+
+    /// Columns of a table or view, in their order.
+    fn table_columns<'a>(
+        &'a mut self,
+        database: &'a str,
+        table: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<ColumnInfo>, Error>>;
+
+    /// Indexes of a table: the primary key first, then by name.
+    fn table_indexes<'a>(
+        &'a mut self,
+        database: &'a str,
+        table: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<IndexInfo>, Error>>;
+
+    /// Foreign keys of a table, by name.
+    fn table_foreign_keys<'a>(
+        &'a mut self,
+        database: &'a str,
+        table: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<ForeignKeyInfo>, Error>>;
+
+    /// The `CREATE` statement of a table, view or routine.
+    fn create_statement<'a>(
+        &'a mut self,
+        database: &'a str,
+        name: &'a str,
+        kind: ObjectKind,
+    ) -> BoxFuture<'a, Result<String, Error>>;
 
     /// Closes the connection politely.
     fn close(self: Box<Self>) -> BoxFuture<'static, Result<(), Error>>;

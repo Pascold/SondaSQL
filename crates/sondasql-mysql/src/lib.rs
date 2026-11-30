@@ -2,14 +2,15 @@
 //! through rustls.
 
 mod sql;
+mod structure;
 mod values;
 
 use std::time::Duration;
 
 use mysql_async::prelude::Queryable;
 use sondasql_core::{
-    BoxFuture, ConnectParams, Connection, DbObject, Driver, Error, ObjectKind, Page, PageQuery,
-    Product, QueryOutcome, ResultSet, ServerInfo, TlsMode,
+    BoxFuture, ColumnInfo, ConnectParams, Connection, DbObject, Driver, Error, ForeignKeyInfo,
+    IndexInfo, ObjectKind, Page, PageQuery, Product, QueryOutcome, ResultSet, ServerInfo, TlsMode,
 };
 
 /// How long connecting may take before it is given up.
@@ -355,6 +356,73 @@ impl Connection for MySqlConnection {
                 }
             }
             Ok(outcomes)
+        })
+    }
+
+    fn table_columns<'a>(
+        &'a mut self,
+        database: &'a str,
+        table: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<ColumnInfo>, Error>> {
+        Box::pin(async move {
+            let rows: Vec<structure::ColumnRow> = self
+                .conn
+                .exec(structure::COLUMNS_SQL, (database, table))
+                .await
+                .map_err(|e| map_error(e, &self.address))?;
+            Ok(rows.into_iter().map(structure::column).collect())
+        })
+    }
+
+    fn table_indexes<'a>(
+        &'a mut self,
+        database: &'a str,
+        table: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<IndexInfo>, Error>> {
+        Box::pin(async move {
+            let rows: Vec<structure::IndexRow> = self
+                .conn
+                .exec(structure::INDEXES_SQL, (database, table))
+                .await
+                .map_err(|e| map_error(e, &self.address))?;
+            Ok(structure::indexes(rows))
+        })
+    }
+
+    fn table_foreign_keys<'a>(
+        &'a mut self,
+        database: &'a str,
+        table: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<ForeignKeyInfo>, Error>> {
+        Box::pin(async move {
+            let rows: Vec<structure::ForeignKeyRow> = self
+                .conn
+                .exec(structure::FOREIGN_KEYS_SQL, (database, table))
+                .await
+                .map_err(|e| map_error(e, &self.address))?;
+            Ok(structure::foreign_keys(rows))
+        })
+    }
+
+    fn create_statement<'a>(
+        &'a mut self,
+        database: &'a str,
+        name: &'a str,
+        kind: ObjectKind,
+    ) -> BoxFuture<'a, Result<String, Error>> {
+        Box::pin(async move {
+            let qualified = format!("{}.{}", sql::quote_ident(database), sql::quote_ident(name));
+            let (statement, column) = structure::show_create(kind, &qualified);
+            let row: Option<mysql_async::Row> = self
+                .conn
+                .query_first(statement)
+                .await
+                .map_err(|e| map_error(e, &self.address))?;
+            // Without enough rights the server answers with NULL.
+            row.and_then(|row| row.get::<Option<String>, _>(column).flatten())
+                .ok_or_else(|| {
+                    Error::Other(format!("the server did not show the {column} statement"))
+                })
         })
     }
 
