@@ -2,6 +2,8 @@
 //! and routines, loaded when a node is opened) and the details of the
 //! selected node.
 
+use std::collections::HashMap;
+
 use egui::collapsing_header::CollapsingState;
 use egui::RichText;
 use sondasql_core::{DbObject, ObjectKind, ServerInfo, TlsMode};
@@ -12,6 +14,7 @@ use crate::i18n::{t, tf};
 use crate::worker::{Command, ConnId, Event, RequestId};
 
 use super::data::{self, DataView};
+use super::query::{self, QueryEditor, QueryRequest, QueryRun, MAX_QUERY_ROWS};
 use super::theme;
 
 /// Something that is fetched from the server.
@@ -76,12 +79,13 @@ impl Selection {
     }
 }
 
-/// Tabs of a table or view.
+// Tabs of the main area. Data exists for tables and views only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ObjectTab {
     #[default]
     Data,
     Info,
+    Query,
 }
 
 /// Tables and views have rows to show; routines do not.
@@ -103,6 +107,8 @@ pub struct Connections {
     /// The rows of the selected table or view.
     pub data: Option<DataView>,
     pub tab: ObjectTab,
+    /// The query editor of every connection that opened one.
+    pub queries: HashMap<ConnId, QueryEditor>,
     next_conn: ConnId,
     next_request: RequestId,
 }
@@ -160,6 +166,7 @@ impl SondaApp {
 
     pub(crate) fn disconnect(&mut self, conn: ConnId) {
         self.connections.list.retain(|c| c.id != conn);
+        self.connections.queries.remove(&conn);
         if self
             .connections
             .data
@@ -308,6 +315,35 @@ impl SondaApp {
                     Err(error) => Loadable::Failed(error),
                 };
             }
+            Event::Statement {
+                conn,
+                request,
+                index,
+                result,
+            } => {
+                if let Some(editor) = self.connections.queries.get_mut(&conn) {
+                    editor.statement_done(request, index, result);
+                }
+            }
+            Event::Executed {
+                conn,
+                request,
+                cancelled,
+            } => {
+                if let Some(editor) = self.connections.queries.get_mut(&conn) {
+                    editor.finished(request, cancelled);
+                }
+            }
+            Event::CancelFailed { conn, error } => {
+                if let Some(run) = self
+                    .connections
+                    .queries
+                    .get_mut(&conn)
+                    .and_then(|editor| editor.run.as_mut())
+                {
+                    run.cancel_error = Some(error);
+                }
+            }
             Event::Page {
                 conn,
                 request,
@@ -355,48 +391,73 @@ impl SondaApp {
         let mut data_requests = Vec::new();
         let mut switch_tab = None;
         let page_size = self.config.page_size;
+        let mut query_requests = Vec::new();
         egui::CentralPanel::default().show(ui, |ui| {
-            let table = match &self.connections.selected {
-                Some(Selection::Object(conn, database, object)) if has_rows(object.kind) => {
-                    Some((*conn, database.clone(), object.name.clone()))
-                }
-                _ => None,
-            };
-            let Some((conn, database, name)) = table else {
+            let Some(selection) = self.connections.selected.clone() else {
                 self.details(ui);
                 return;
             };
+            let conn = selection.conn();
+            let table = match &selection {
+                rows @ Selection::Object(_, _, object) if has_rows(object.kind) => {
+                    Some(rows.clone())
+                }
+                _ => None,
+            };
+            let mut tabs = Vec::new();
+            if table.is_some() {
+                tabs.push((ObjectTab::Data, t("tree.tab_data")));
+            }
+            tabs.push((ObjectTab::Info, t("tree.tab_info")));
+            tabs.push((ObjectTab::Query, t("tree.tab_query")));
+            // The Data tab only exists for tables and views.
+            let shown = if self.connections.tab == ObjectTab::Data && table.is_none() {
+                ObjectTab::Info
+            } else {
+                self.connections.tab
+            };
             ui.horizontal(|ui| {
-                for (tab, label) in [
-                    (ObjectTab::Data, t("tree.tab_data")),
-                    (ObjectTab::Info, t("tree.tab_info")),
-                ] {
-                    if ui
-                        .selectable_label(self.connections.tab == tab, label)
-                        .clicked()
-                    {
+                for (tab, label) in tabs {
+                    if ui.selectable_label(shown == tab, label).clicked() {
                         switch_tab = Some(tab);
                     }
                 }
                 ui.separator();
-                ui.label(RichText::new(format!("{database}.{name}")).weak());
+                ui.label(RichText::new(selection_label(&selection, &self.connections)).weak());
             });
             ui.separator();
-            match self.connections.tab {
+            match shown {
                 ObjectTab::Info => self.details(ui),
-                ObjectTab::Data => match self
-                    .connections
-                    .data
-                    .as_mut()
-                    .filter(|view| view.is_for(conn, &database, &name))
-                {
-                    Some(view) => data_requests = data::show(ui, view, page_size),
-                    None => loading(ui),
-                },
+                ObjectTab::Data => {
+                    let Some(Selection::Object(_, database, object)) = &table else {
+                        return;
+                    };
+                    match self
+                        .connections
+                        .data
+                        .as_mut()
+                        .filter(|view| view.is_for(conn, database, &object.name))
+                    {
+                        Some(view) => data_requests = data::show(ui, view, page_size),
+                        None => loading(ui),
+                    }
+                }
+                ObjectTab::Query => {
+                    let database = selection_database(&selection);
+                    let editor = self
+                        .connections
+                        .queries
+                        .entry(conn)
+                        .or_insert_with(|| QueryEditor::new(conn));
+                    query_requests = query::show(ui, editor, database.as_deref());
+                }
             }
         });
         if let Some(tab) = switch_tab {
             self.connections.tab = tab;
+        }
+        for request in query_requests {
+            self.query_request(request);
         }
 
         for request in requests {
@@ -504,6 +565,53 @@ impl SondaApp {
                     );
                     row(ui, t("tree.database"), database);
                     row(ui, t("tree.server"), &connection.session.name);
+                });
+            }
+        }
+    }
+
+    /// Runs or cancels statements of the selected connection's editor.
+    fn query_request(&mut self, request: QueryRequest) {
+        let Some(selection) = self.connections.selected.clone() else {
+            return;
+        };
+        let conn = selection.conn();
+        match request {
+            QueryRequest::Cancel => {
+                if let Some(run) = self
+                    .connections
+                    .queries
+                    .get_mut(&conn)
+                    .and_then(|editor| editor.run.as_mut())
+                    .filter(|run| run.running)
+                {
+                    run.cancel_requested = true;
+                    self.send(Command::Cancel { conn });
+                }
+            }
+            QueryRequest::Run(mode) => {
+                let request = self.connections.request_id();
+                let database = selection_database(&selection);
+                let Some(editor) = self.connections.queries.get_mut(&conn) else {
+                    return;
+                };
+                if editor.is_running() {
+                    return;
+                }
+                let statements = editor.statements(mode);
+                let texts: Vec<String> = statements.iter().map(|s| s.text.clone()).collect();
+                let nothing = texts.is_empty();
+                editor.start(QueryRun::new(request, database.clone(), statements));
+                if nothing {
+                    editor.finished(request, false);
+                    return;
+                }
+                self.send(Command::Execute {
+                    conn,
+                    request,
+                    database,
+                    statements: texts,
+                    max_rows: MAX_QUERY_ROWS,
                 });
             }
         }
@@ -624,6 +732,32 @@ fn database_node(
             }
         }
     });
+}
+
+/// The database queries run in: the selected one, or none for a server.
+fn selection_database(selection: &Selection) -> Option<String> {
+    match selection {
+        Selection::Server(_) => None,
+        Selection::Database(_, database) | Selection::Object(_, database, _) => {
+            Some(database.clone())
+        }
+    }
+}
+
+/// `Session / database.object` above the tabs.
+fn selection_label(selection: &Selection, connections: &Connections) -> String {
+    let session = connections
+        .list
+        .iter()
+        .find(|c| c.id == selection.conn())
+        .map_or("", |c| c.session.name.as_str());
+    match selection {
+        Selection::Server(_) => session.to_owned(),
+        Selection::Database(_, database) => format!("{session} / {database}"),
+        Selection::Object(_, database, object) => {
+            format!("{session} / {database}.{}", object.name)
+        }
+    }
 }
 
 fn loading(ui: &mut egui::Ui) {
