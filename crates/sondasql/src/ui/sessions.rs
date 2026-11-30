@@ -416,20 +416,18 @@ impl SondaApp {
                     }
                 }
             }
-            Event::PasswordStored { result, .. } => {
-                if let Err(error) = result {
-                    tracing::error!("cannot store a password: {error}");
-                    self.notice = Some(Notice {
-                        text: tf("status.password_store_failed", &[("error", &error)]),
-                        error: true,
-                    });
-                }
+            Event::PasswordStored {
+                result: Err(error), ..
+            } => {
+                tracing::error!("cannot store a password: {error}");
+                self.notice = Some(Notice {
+                    text: tf("status.password_store_failed", &[("error", &error)]),
+                    error: true,
+                });
             }
-            // Open connections are handled by the tree.
-            Event::Connected { .. }
-            | Event::Databases { .. }
-            | Event::Objects { .. }
-            | Event::Page { .. } => {}
+            // A stored password needs no answer; open connections are
+            // handled by the tree.
+            _ => {}
         }
     }
 

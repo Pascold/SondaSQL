@@ -4,14 +4,18 @@
 //!
 //! Every open connection is a task of its own with a queue: its requests
 //! run one after another, and a slow connection never holds up another.
+//! Cancelling does not wait in that queue: it stops the running statement
+//! from a second, short connection.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::Arc;
-
 use std::time::{Duration, Instant};
 
-use sondasql_core::{ConnectParams, Connection, DbObject, Page, PageQuery, ServerInfo};
+use sondasql_core::{
+    ConnectParams, Connection, DbObject, Page, PageQuery, QueryOutcome, ServerInfo,
+};
 use tokio::sync::mpsc as tokio_mpsc;
 
 use crate::secrets::SecretStore;
@@ -63,6 +67,20 @@ pub enum Command {
         request: RequestId,
         query: PageQuery,
     },
+    /// Runs statements one after another, in `database` if given; stops at
+    /// the first error.
+    Execute {
+        conn: ConnId,
+        request: RequestId,
+        database: Option<String>,
+        statements: Vec<String>,
+        max_rows: usize,
+    },
+    /// Stops the statement the connection runs and skips the rest of the
+    /// running [`Command::Execute`].
+    Cancel {
+        conn: ConnId,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -100,6 +118,23 @@ pub enum Event {
         /// The page and how long the server took.
         result: Result<(Page, Duration), String>,
     },
+    /// One statement of an [`Command::Execute`] finished.
+    Statement {
+        conn: ConnId,
+        request: RequestId,
+        index: usize,
+        result: Result<(Vec<QueryOutcome>, Duration), String>,
+    },
+    /// An [`Command::Execute`] is over.
+    Executed {
+        conn: ConnId,
+        request: RequestId,
+        cancelled: bool,
+    },
+    CancelFailed {
+        conn: ConnId,
+        error: String,
+    },
 }
 
 /// Work for one open connection.
@@ -116,6 +151,23 @@ enum ConnCommand {
         request: RequestId,
         query: PageQuery,
     },
+    Execute {
+        request: RequestId,
+        database: Option<String>,
+        statements: Vec<String>,
+        max_rows: usize,
+    },
+}
+
+/// What the dispatcher keeps of an open connection.
+struct ConnHandle {
+    queue: tokio_mpsc::UnboundedSender<ConnCommand>,
+    driver: String,
+    params: ConnectParams,
+    /// Server-side id, known once connected (0 before).
+    server_id: Arc<AtomicU64>,
+    /// Set by a cancel; the connection skips the remaining statements.
+    cancelled: Arc<AtomicBool>,
 }
 
 /// Sends events to the UI and wakes it.
@@ -184,6 +236,8 @@ impl Worker {
     }
 }
 
+const NOT_CONNECTED: &str = "the connection is closed";
+
 /// Hands every command to a task. Connections keep a queue each; when the
 /// UI goes away, the loop ends and the runtime closes everything.
 async fn dispatch(
@@ -191,7 +245,7 @@ async fn dispatch(
     emitter: Emitter,
     secrets: Arc<dyn SecretStore>,
 ) {
-    let mut connections: HashMap<ConnId, tokio_mpsc::UnboundedSender<ConnCommand>> = HashMap::new();
+    let mut connections: HashMap<ConnId, ConnHandle> = HashMap::new();
     while let Some(command) = commands.recv().await {
         match command {
             Command::Connect {
@@ -199,17 +253,32 @@ async fn dispatch(
                 driver,
                 params,
             } => {
-                let (tx, rx) = tokio_mpsc::unbounded_channel();
-                connections.insert(conn, tx);
-                tokio::spawn(run_connection(conn, driver, params, rx, emitter.clone()));
+                let (queue, work) = tokio_mpsc::unbounded_channel();
+                let handle = ConnHandle {
+                    queue,
+                    driver: driver.clone(),
+                    params: params.clone(),
+                    server_id: Arc::default(),
+                    cancelled: Arc::default(),
+                };
+                let task = run_connection(
+                    conn,
+                    driver,
+                    params,
+                    work,
+                    handle.server_id.clone(),
+                    handle.cancelled.clone(),
+                    emitter.clone(),
+                );
+                connections.insert(conn, handle);
+                tokio::spawn(task);
             }
             Command::Disconnect { conn } => {
                 // Dropping the queue ends the task, which then disconnects.
                 connections.remove(&conn);
             }
             Command::ListDatabases { conn, request } => {
-                let work = ConnCommand::ListDatabases { request };
-                if !queue(&connections, conn, work) {
+                if !queue(&connections, conn, ConnCommand::ListDatabases { request }) {
                     emitter.emit(Event::Databases {
                         conn,
                         request,
@@ -252,6 +321,51 @@ async fn dispatch(
                     });
                 }
             }
+            Command::Execute {
+                conn,
+                request,
+                database,
+                statements,
+                max_rows,
+            } => {
+                if let Some(handle) = connections.get(&conn) {
+                    handle.cancelled.store(false, Ordering::SeqCst);
+                }
+                let work = ConnCommand::Execute {
+                    request,
+                    database,
+                    statements,
+                    max_rows,
+                };
+                if !queue(&connections, conn, work) {
+                    emitter.emit(Event::Statement {
+                        conn,
+                        request,
+                        index: 0,
+                        result: Err(NOT_CONNECTED.into()),
+                    });
+                    emitter.emit(Event::Executed {
+                        conn,
+                        request,
+                        cancelled: false,
+                    });
+                }
+            }
+            Command::Cancel { conn } => {
+                if let Some(handle) = connections.get(&conn) {
+                    handle.cancelled.store(true, Ordering::SeqCst);
+                    let server_id = handle.server_id.load(Ordering::SeqCst);
+                    if server_id != 0 {
+                        tokio::spawn(cancel(
+                            conn,
+                            handle.driver.clone(),
+                            handle.params.clone(),
+                            server_id,
+                            emitter.clone(),
+                        ));
+                    }
+                }
+            }
             other => {
                 let emitter = emitter.clone();
                 let secrets = secrets.clone();
@@ -265,16 +379,30 @@ async fn dispatch(
     }
 }
 
-const NOT_CONNECTED: &str = "the connection is closed";
-
-fn queue(
-    connections: &HashMap<ConnId, tokio_mpsc::UnboundedSender<ConnCommand>>,
-    conn: ConnId,
-    work: ConnCommand,
-) -> bool {
+fn queue(connections: &HashMap<ConnId, ConnHandle>, conn: ConnId, work: ConnCommand) -> bool {
     connections
         .get(&conn)
-        .is_some_and(|queue| queue.send(work).is_ok())
+        .is_some_and(|handle| handle.queue.send(work).is_ok())
+}
+
+async fn cancel(
+    conn: ConnId,
+    driver: String,
+    params: ConnectParams,
+    server_id: u64,
+    emitter: Emitter,
+) {
+    let result = match crate::drivers::find(&driver) {
+        Some(driver) => driver
+            .cancel(&params, server_id)
+            .await
+            .map_err(|e| e.to_string()),
+        None => Err(format!("unknown database type {driver}")),
+    };
+    if let Err(error) = result {
+        tracing::warn!("cancelling on connection {conn} failed: {error}");
+        emitter.emit(Event::CancelFailed { conn, error });
+    }
 }
 
 /// One open connection: connects, then works through its queue until the
@@ -284,6 +412,8 @@ async fn run_connection(
     driver: String,
     params: ConnectParams,
     mut queue: tokio_mpsc::UnboundedReceiver<ConnCommand>,
+    server_id: Arc<AtomicU64>,
+    cancelled: Arc<AtomicBool>,
     emitter: Emitter,
 ) {
     let mut connection = match connect(&driver, &params).await {
@@ -296,28 +426,29 @@ async fn run_connection(
             return;
         }
     };
+    server_id.store(connection.connection_id(), Ordering::SeqCst);
     emitter.emit(Event::Connected {
         conn,
         result: Ok(connection.server_info().clone()),
     });
     while let Some(work) = queue.recv().await {
-        let event = match work {
-            ConnCommand::ListDatabases { request } => Event::Databases {
+        match work {
+            ConnCommand::ListDatabases { request } => emitter.emit(Event::Databases {
                 conn,
                 request,
                 result: connection.list_databases().await.map_err(|e| e.to_string()),
-            },
+            }),
             ConnCommand::ListObjects { request, database } => {
                 let result = connection
                     .list_objects(&database)
                     .await
                     .map_err(|e| e.to_string());
-                Event::Objects {
+                emitter.emit(Event::Objects {
                     conn,
                     request,
                     database,
                     result,
-                }
+                });
             }
             ConnCommand::SelectPage { request, query } => {
                 let started = Instant::now();
@@ -326,17 +457,84 @@ async fn run_connection(
                     .await
                     .map(|page| (page, started.elapsed()))
                     .map_err(|e| e.to_string());
-                Event::Page {
+                emitter.emit(Event::Page {
                     conn,
                     request,
                     result,
-                }
+                });
             }
-        };
-        emitter.emit(event);
+            ConnCommand::Execute {
+                request,
+                database,
+                statements,
+                max_rows,
+            } => {
+                let run = Run {
+                    conn,
+                    request,
+                    cancelled: &cancelled,
+                    emitter: &emitter,
+                };
+                run.execute(connection.as_mut(), database, statements, max_rows)
+                    .await;
+            }
+        }
     }
     if let Err(error) = connection.close().await {
         tracing::debug!("closing connection {conn} failed: {error}");
+    }
+}
+
+/// One [`ConnCommand::Execute`] in progress.
+struct Run<'a> {
+    conn: ConnId,
+    request: RequestId,
+    cancelled: &'a AtomicBool,
+    emitter: &'a Emitter,
+}
+
+impl Run<'_> {
+    async fn execute(
+        &self,
+        connection: &mut dyn Connection,
+        database: Option<String>,
+        statements: Vec<String>,
+        max_rows: usize,
+    ) {
+        let mut stopped = false;
+        if let Some(database) = database {
+            if let Err(error) = connection.use_database(&database).await {
+                self.statement(0, Err(error.to_string()));
+                stopped = true;
+            }
+        }
+        for (index, sql) in statements.iter().enumerate() {
+            if stopped || self.cancelled.load(Ordering::SeqCst) {
+                break;
+            }
+            let started = Instant::now();
+            let result = connection
+                .execute(sql, max_rows)
+                .await
+                .map(|outcomes| (outcomes, started.elapsed()))
+                .map_err(|e| e.to_string());
+            stopped = result.is_err();
+            self.statement(index, result);
+        }
+        self.emitter.emit(Event::Executed {
+            conn: self.conn,
+            request: self.request,
+            cancelled: self.cancelled.load(Ordering::SeqCst),
+        });
+    }
+
+    fn statement(&self, index: usize, result: Result<(Vec<QueryOutcome>, Duration), String>) {
+        self.emitter.emit(Event::Statement {
+            conn: self.conn,
+            request: self.request,
+            index,
+            result,
+        });
     }
 }
 
@@ -370,7 +568,9 @@ async fn handle(command: Command, secrets: Arc<dyn SecretStore>) -> Option<Event
         | Command::Disconnect { .. }
         | Command::ListDatabases { .. }
         | Command::ListObjects { .. }
-        | Command::SelectPage { .. } => return None,
+        | Command::SelectPage { .. }
+        | Command::Execute { .. }
+        | Command::Cancel { .. } => return None,
     };
     Some(event)
 }
@@ -550,5 +750,36 @@ mod tests {
                 result: Err(NOT_CONNECTED.into())
             }
         );
+    }
+
+    #[test]
+    fn execute_on_a_closed_connection_reports_and_finishes() {
+        let (worker, _) = worker();
+        worker.send(Command::Execute {
+            conn: 9,
+            request: 1,
+            database: None,
+            statements: vec!["SELECT 1".into()],
+            max_rows: 10,
+        });
+        assert_eq!(
+            worker.wait(),
+            Event::Statement {
+                conn: 9,
+                request: 1,
+                index: 0,
+                result: Err(NOT_CONNECTED.into())
+            }
+        );
+        assert_eq!(
+            worker.wait(),
+            Event::Executed {
+                conn: 9,
+                request: 1,
+                cancelled: false
+            }
+        );
+        // Cancelling a connection that is not open does nothing.
+        worker.send(Command::Cancel { conn: 9 });
     }
 }
