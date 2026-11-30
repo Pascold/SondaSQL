@@ -202,3 +202,139 @@ async fn mariadb_lists_objects() {
 async fn mysql_lists_objects() {
     lists_databases_and_objects("mysql").await;
 }
+
+/// Creates a table with many column types in `testdb`, reads it page by
+/// page and removes it again.
+async fn reads_pages_with_typed_values(engine: &str) {
+    use mysql_async::prelude::Queryable;
+    use sondasql_core::{PageQuery, SortOrder, Value};
+
+    let target = target(engine);
+    let table = "sondasql_types_test";
+    let opts = mysql_async::OptsBuilder::default()
+        .ip_or_hostname("127.0.0.1")
+        .tcp_port(target.port)
+        .user(Some(target.user.clone()))
+        .pass(Some(target.password.clone()))
+        .db_name(Some(target.database.clone()))
+        .prefer_socket(false);
+    let mut setup = mysql_async::Conn::new(opts)
+        .await
+        .expect("setup connection");
+    setup
+        .query_drop(format!(
+            "DROP TABLE IF EXISTS {table};
+             CREATE TABLE {table} (
+               id INT PRIMARY KEY,
+               big BIGINT UNSIGNED,
+               price DECIMAL(10,2),
+               ratio DOUBLE,
+               name VARCHAR(50),
+               born DATE,
+               seen DATETIME(3),
+               took TIME,
+               data VARBINARY(10),
+               note TEXT
+             ) DEFAULT CHARSET = utf8mb4;
+             INSERT INTO {table} VALUES
+               (1, 18446744073709551615, 12.50, 0.25, 'Zoë Łukasz', '2026-11-30',
+                '2026-11-30 08:05:03.120', '-01:02:03', 0x00FF, NULL),
+               (2, 0, -1.00, -2.5, 'b', NULL, NULL, NULL, NULL, 'x'),
+               (3, 7, 0.00, 0, 'c', NULL, NULL, NULL, NULL, 'y');"
+        ))
+        .await
+        .expect("create the test table");
+
+    let mut connection = MySqlDriver
+        .connect(&params(&target, TlsMode::Disabled))
+        .await
+        .unwrap_or_else(|e| panic!("{engine}: {e}"));
+    let query = PageQuery {
+        database: target.database.clone(),
+        table: table.into(),
+        filter: None,
+        order: Some(SortOrder {
+            column: "id".into(),
+            descending: false,
+        }),
+        offset: 0,
+        limit: 2,
+    };
+    let page = connection.select_page(&query).await.expect("first page");
+    assert!(page.has_more);
+    assert_eq!(page.rows.rows.len(), 2);
+    let names: Vec<_> = page.rows.columns.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names[..3], ["id", "big", "price"]);
+    assert_eq!(page.rows.columns[1].type_name, "BIGINT UNSIGNED");
+    assert_eq!(
+        page.rows.rows[0],
+        vec![
+            Value::Int(1),
+            Value::UInt(u64::MAX),
+            Value::Decimal("12.50".into()),
+            Value::Float(0.25),
+            Value::Text("Zoë Łukasz".into()),
+            Value::Date("2026-11-30".into()),
+            Value::DateTime("2026-11-30 08:05:03.120".into()),
+            Value::Time("-01:02:03".into()),
+            Value::Bytes(vec![0x00, 0xFF]),
+            Value::Null,
+        ]
+    );
+
+    let last = connection
+        .select_page(&PageQuery {
+            offset: 2,
+            ..query.clone()
+        })
+        .await
+        .expect("second page");
+    assert!(!last.has_more);
+    assert_eq!(last.rows.rows.len(), 1);
+    assert_eq!(last.rows.rows[0][0], Value::Int(3));
+
+    let filtered = connection
+        .select_page(&PageQuery {
+            filter: Some("note IS NULL -- comment".into()),
+            order: Some(SortOrder {
+                column: "id".into(),
+                descending: true,
+            }),
+            ..query.clone()
+        })
+        .await
+        .expect("filtered page");
+    assert_eq!(filtered.rows.rows.len(), 1);
+    assert_eq!(filtered.rows.rows[0][0], Value::Int(1));
+
+    let error = connection
+        .select_page(&PageQuery {
+            filter: Some("no_such_column = 1".into()),
+            ..query
+        })
+        .await
+        .expect_err("a bad filter must fail");
+    assert!(
+        matches!(error, Error::Server { code: 1054, .. }),
+        "{error:?}"
+    );
+
+    connection.close().await.expect("close");
+    setup
+        .query_drop(format!("DROP TABLE {table}"))
+        .await
+        .expect("drop the test table");
+    setup.disconnect().await.expect("disconnect");
+}
+
+#[tokio::test]
+#[ignore = "needs the DBDock MariaDB database"]
+async fn mariadb_reads_pages() {
+    reads_pages_with_typed_values("mariadb").await;
+}
+
+#[tokio::test]
+#[ignore = "needs the DBDock MySQL database"]
+async fn mysql_reads_pages() {
+    reads_pages_with_typed_values("mysql").await;
+}
