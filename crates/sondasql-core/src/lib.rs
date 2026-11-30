@@ -129,6 +129,123 @@ pub struct DbObject {
     pub kind: ObjectKind,
 }
 
+/// A value in a result. Dates and times keep the server's text, so values
+/// such as `0000-00-00` survive unchanged.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Value {
+    Null,
+    Int(i64),
+    UInt(u64),
+    Float(f64),
+    /// Exact decimal number as text, for example `12.50`.
+    Decimal(String),
+    Text(String),
+    Bytes(Vec<u8>),
+    Date(String),
+    Time(String),
+    DateTime(String),
+}
+
+impl Value {
+    pub fn is_null(&self) -> bool {
+        matches!(self, Value::Null)
+    }
+
+    /// Numbers are shown right-aligned.
+    pub fn is_number(&self) -> bool {
+        matches!(
+            self,
+            Value::Int(_) | Value::UInt(_) | Value::Float(_) | Value::Decimal(_)
+        )
+    }
+
+    /// The full value as text: `NULL` for null, `0x…` hex for bytes.
+    pub fn to_text(&self) -> String {
+        match self {
+            Value::Null => "NULL".into(),
+            Value::Int(v) => v.to_string(),
+            Value::UInt(v) => v.to_string(),
+            Value::Float(v) => v.to_string(),
+            Value::Decimal(s)
+            | Value::Text(s)
+            | Value::Date(s)
+            | Value::Time(s)
+            | Value::DateTime(s) => s.clone(),
+            Value::Bytes(bytes) => {
+                let mut text = String::with_capacity(2 + bytes.len() * 2);
+                text.push_str("0x");
+                for byte in bytes {
+                    text.push_str(&format!("{byte:02X}"));
+                }
+                text
+            }
+        }
+    }
+
+    /// A short single-line text for a grid cell: line breaks become
+    /// spaces, and long texts and byte strings are cut.
+    pub fn to_cell_text(&self, max_chars: usize) -> String {
+        let text = match self {
+            Value::Bytes(bytes) if bytes.len() > max_chars / 2 => {
+                let shown = Value::Bytes(bytes[..max_chars / 2].to_vec()).to_text();
+                return format!("{shown}… ({} B)", bytes.len());
+            }
+            other => other.to_text(),
+        };
+        let mut line: String = text
+            .chars()
+            .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
+            .take(max_chars)
+            .collect();
+        if text.chars().count() > max_chars {
+            line.push('…');
+        }
+        line
+    }
+}
+
+/// A column of a result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Column {
+    pub name: String,
+    /// Type as the server names it, for example `VARCHAR` or `INT UNSIGNED`.
+    pub type_name: String,
+}
+
+/// Rows of a query.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ResultSet {
+    pub columns: Vec<Column>,
+    pub rows: Vec<Vec<Value>>,
+}
+
+/// Sorting of a table page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SortOrder {
+    pub column: String,
+    pub descending: bool,
+}
+
+/// One page of a table's rows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageQuery {
+    pub database: String,
+    pub table: String,
+    /// A `WHERE` condition written by the user, without the keyword.
+    pub filter: Option<String>,
+    pub order: Option<SortOrder>,
+    pub offset: u64,
+    pub limit: u64,
+}
+
+/// The answer to a [`PageQuery`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Page {
+    pub rows: ResultSet,
+    /// More rows follow this page.
+    pub has_more: bool,
+}
+
 /// An open connection to a server.
 pub trait Connection: Send {
     fn server_info(&self) -> &ServerInfo;
@@ -143,6 +260,9 @@ pub trait Connection: Send {
         &'a mut self,
         database: &'a str,
     ) -> BoxFuture<'a, Result<Vec<DbObject>, Error>>;
+
+    /// One page of a table or view.
+    fn select_page<'a>(&'a mut self, query: &'a PageQuery) -> BoxFuture<'a, Result<Page, Error>>;
 
     /// Closes the connection politely.
     fn close(self: Box<Self>) -> BoxFuture<'static, Result<(), Error>>;
@@ -206,6 +326,30 @@ mod tests {
             tls: false,
         };
         assert_eq!(info.to_string(), "MariaDB 11.4.4");
+    }
+
+    #[test]
+    fn value_texts() {
+        assert_eq!(Value::Null.to_text(), "NULL");
+        assert_eq!(Value::Int(-5).to_text(), "-5");
+        assert_eq!(Value::UInt(u64::MAX).to_text(), "18446744073709551615");
+        assert_eq!(Value::Float(1.5).to_text(), "1.5");
+        assert_eq!(Value::Decimal("12.50".into()).to_text(), "12.50");
+        assert_eq!(Value::Bytes(vec![0, 0xAB, 0x10]).to_text(), "0x00AB10");
+        assert_eq!(Value::Date("0000-00-00".into()).to_text(), "0000-00-00");
+        assert!(Value::Decimal("1".into()).is_number());
+        assert!(!Value::Text("1".into()).is_number());
+        assert!(Value::Null.is_null());
+    }
+
+    #[test]
+    fn cell_texts_are_single_line_and_short() {
+        let text = Value::Text("Zoë\nŁukasz".into());
+        assert_eq!(text.to_cell_text(100), "Zoë Łukasz");
+        assert_eq!(text.to_cell_text(3), "Zoë…");
+        let bytes = Value::Bytes(vec![1; 100]);
+        assert_eq!(bytes.to_cell_text(8), "0x01010101… (100 B)");
+        assert_eq!(Value::Bytes(vec![1, 2]).to_cell_text(8), "0x0102");
     }
 
     #[test]

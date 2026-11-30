@@ -1,12 +1,15 @@
 //! MariaDB and MySQL driver for SondaSQL, built on `mysql_async` with TLS
 //! through rustls.
 
+mod sql;
+mod values;
+
 use std::time::Duration;
 
 use mysql_async::prelude::Queryable;
 use sondasql_core::{
-    BoxFuture, ConnectParams, Connection, DbObject, Driver, Error, ObjectKind, Product, ServerInfo,
-    TlsMode,
+    BoxFuture, ConnectParams, Connection, DbObject, Driver, Error, ObjectKind, Page, PageQuery,
+    Product, ResultSet, ServerInfo, TlsMode,
 };
 
 /// How long connecting may take before it is given up.
@@ -205,6 +208,47 @@ impl Connection for MySqlConnection {
                 .collect();
             sort_objects(&mut objects);
             Ok(objects)
+        })
+    }
+
+    fn select_page<'a>(&'a mut self, query: &'a PageQuery) -> BoxFuture<'a, Result<Page, Error>> {
+        Box::pin(async move {
+            let sql = sql::page_sql(query);
+            let address = &self.address;
+            let result = self
+                .conn
+                .query_iter(sql)
+                .await
+                .map_err(|e| map_error(e, address))?;
+            let columns: Vec<mysql_async::Column> = result
+                .columns()
+                .map(|columns| columns.to_vec())
+                .unwrap_or_default();
+            let raw_rows: Vec<mysql_async::Row> = result
+                .collect_and_drop()
+                .await
+                .map_err(|e| map_error(e, address))?;
+            let kinds: Vec<values::Kind> = columns.iter().map(values::Kind::of).collect();
+            let limit = usize::try_from(query.limit).unwrap_or(usize::MAX);
+            let has_more = raw_rows.len() > limit;
+            let rows = raw_rows
+                .into_iter()
+                .take(limit)
+                .map(|row| {
+                    row.unwrap()
+                        .into_iter()
+                        .zip(&kinds)
+                        .map(|(value, kind)| values::value(value, *kind))
+                        .collect()
+                })
+                .collect();
+            Ok(Page {
+                rows: ResultSet {
+                    columns: columns.iter().map(values::column).collect(),
+                    rows,
+                },
+                has_more,
+            })
         })
     }
 
