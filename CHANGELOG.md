@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Session manager** (opens on start, or File > Session manager): saved
+  connections with name, database type, host, port, user, password, default
+  database and TLS, with or without checking the server certificate.
+  **New**, **Duplicate** and **Delete** (after a confirmation); unsaved
+  changes are marked and SondaSQL asks before leaving them.
+- Passwords are kept in the system password store (Windows Credential
+  Manager, macOS Keychain, Secret Service on Linux) under `SondaSQL`, never
+  in `config.toml`. **Save password** can be switched off per session;
+  deleting a session removes its password.
+- **Test connection** connects with the values in the form, saved or not,
+  and shows the server and its version ("MariaDB 11.4.4") or the error.
+  Connecting gives up after 10 seconds.
+- MariaDB and MySQL driver (`sondasql-mysql`) on `mysql_async` with TLS
+  through rustls, so no OpenSSL is needed. MariaDB is told apart from MySQL
+  by its version string.
 - Main window with a menu (File, View, Help), a status bar with the
   connection state and the version, and an About window.
 - **Settings** (File > Settings, Ctrl+,): language (English, Polish or the

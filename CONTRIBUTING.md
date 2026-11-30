@@ -46,9 +46,14 @@ The integration tests and manual testing use databases started by
 (database `testdb`, user `tester`, password `tester123`), then:
 
 ```sh
-cargo test                       # unit tests, no database needed
-cargo test -- --ignored          # integration tests against DBDock
+cargo test                                   # unit tests, no database needed
+cargo test -p sondasql-mysql -- --ignored    # integration tests against DBDock
 ```
+
+The integration tests read the ports and credentials from DBDock's
+`config.toml` (set `DBDOCK_HOME` if DBDock uses another folder).
+`cargo test -p sondasql -- --ignored` also writes, reads and removes one
+test entry in your system password store.
 
 > Never point the tests or a development build at a production server.
 

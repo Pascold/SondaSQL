@@ -29,9 +29,10 @@ look at its data, or write SQL and run it.
 ## Features
 
 - **Session manager**: save connections with host, port, user, default
-  database and TLS. Passwords go to the system password store (Windows
-  Credential Manager, macOS Keychain, Secret Service on Linux), never to a
-  file. **Test connection** checks a session before you save it.
+  database and TLS (with or without checking the certificate). Add, edit,
+  duplicate and delete them. Passwords go to the system password store
+  (Windows Credential Manager, macOS Keychain, Secret Service on Linux),
+  never to a file. **Test connection** checks a session before you save it.
 - **Object tree**: server, databases, tables and views, loaded on demand.
   **F5** refreshes it. The server version and variant (MariaDB or MySQL) are
   shown on connect.
@@ -157,13 +158,23 @@ host the user is allowed to connect from (`'tester'@'%'` or
 different hosts.
 
 **"Authentication plugin is not supported"** — SondaSQL supports
-`mysql_native_password` and `caching_sha2_password`. For
-`caching_sha2_password` on MySQL 8, turn on TLS for the session or use a
-user with `mysql_native_password`.
+`mysql_native_password` and `caching_sha2_password` (the MySQL 8 default),
+with and without TLS. Other plugins, such as `ed25519` on MariaDB, are not
+supported yet; use a user with one of the two.
 
-**The connection hangs or times out** — the server is not reachable on that
-host and port. Check that it runs, that it listens on the network
-(`bind-address`) and that no firewall blocks the port.
+**"Connection refused" or "no answer within 10 seconds"** — the server is
+not reachable on that host and port. Check that it runs, that it listens on
+the network (`bind-address`) and that no firewall blocks the port.
+
+**"invalid peer certificate"** — **Verify the server certificate** is on,
+but the server uses a self-signed certificate, as most test servers do.
+Turn the option off to keep the encryption without the check, or give the
+server a certificate from a trusted authority.
+
+**Linux: the password is not saved** — SondaSQL keeps passwords in the
+Secret Service (GNOME Keyring, KWallet). Make sure one runs and is unlocked.
+Without it, untick **Save password**; SondaSQL then asks for the password
+when connecting.
 
 **A long query does not stop** — **Cancel** sends `KILL QUERY` over a
 second connection. The user needs the right to kill its own queries, which
@@ -213,13 +224,15 @@ starts MariaDB and MySQL in Docker with one click. With its default settings:
 
 Unit tests run without a database: `cargo test`. The integration tests of
 `sondasql-mysql` need both DBDock databases running and are started with
-`cargo test -- --ignored`. See [CONTRIBUTING.md](CONTRIBUTING.md).
+`cargo test -p sondasql-mysql -- --ignored`. They read the ports and the
+credentials from DBDock's `config.toml`, so changed DBDock settings work
+too. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Roadmap
 
 - [x] Repository, CI and release workflow
 - [x] Main window, settings (language, theme)
-- [ ] Session manager with passwords in the system password store
+- [x] Session manager with passwords in the system password store
 - [ ] Connection and object tree
 - [ ] Data tab with paging, sorting and filter
 - [ ] Query tab with highlighting, several result sets and cancel
@@ -228,8 +241,8 @@ Unit tests run without a database: `cargo test`. The integration tests of
 - [ ] Export to CSV and SQL
 - [ ] History, autocompletion, first release `v0.1.0`
 
-Later: PostgreSQL, SQLite, MS SQL Server, Firebird / InterBase, SSH tunnel,
-database dump and import.
+Later: PostgreSQL, SQLite, MS SQL Server, Firebird / InterBase, MongoDB,
+Redis, SSH tunnel, database dump and import.
 
 ## Contributing
 
