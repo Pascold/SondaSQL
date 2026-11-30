@@ -2,6 +2,7 @@
 
 pub mod about;
 pub mod data;
+pub mod grid;
 pub mod sessions;
 pub mod settings;
 pub mod theme;
