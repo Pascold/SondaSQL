@@ -33,9 +33,10 @@ look at its data, or write SQL and run it.
   duplicate and delete them. Passwords go to the system password store
   (Windows Credential Manager, macOS Keychain, Secret Service on Linux),
   never to a file. **Test connection** checks a session before you save it.
-- **Object tree**: server, databases, tables and views, loaded on demand.
-  **F5** refreshes it. The server version and variant (MariaDB or MySQL) are
-  shown on connect.
+- **Object tree**: server, databases, tables, views, procedures and
+  functions, loaded when a node is opened. **F5** refreshes the selected
+  node. Several connections can be open at once. The server version and
+  variant (MariaDB or MySQL) are shown on connect.
 - **Data tab**: browse a table page by page (1000 rows by default), sort by
   clicking a column header, filter with a `WHERE` clause and copy cells or
   rows. `NULL` is shown in grey, so it never looks like the text "NULL".
@@ -106,7 +107,10 @@ gh attestation verify sondasql-vX.Y.Z-windows-x86_64.exe --repo Pascold/SondaSQL
 1. Start SondaSQL. The session manager opens.
 2. Click **New**, enter host, port, user and password, then **Test
    connection**. Save the session.
-3. Click **Open**. The tree on the left lists the databases of the server.
+3. Click **Open** (or double-click the session). The tree on the left lists
+   the databases of the server; the right side shows the details of the
+   selected node. **File > Disconnect** or the node's context menu closes
+   the connection.
 4. Expand a database and click a table. **Data** shows its rows,
    **Structure** its columns, indexes and foreign keys.
 5. Open a **Query** tab, write SQL and press **F9** to run it.
@@ -233,7 +237,7 @@ too. See [CONTRIBUTING.md](CONTRIBUTING.md).
 - [x] Repository, CI and release workflow
 - [x] Main window, settings (language, theme)
 - [x] Session manager with passwords in the system password store
-- [ ] Connection and object tree
+- [x] Connection and object tree
 - [ ] Data tab with paging, sorting and filter
 - [ ] Query tab with highlighting, several result sets and cancel
 - [ ] Structure tab

@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Open** in the session manager (or a double click on a session) saves
+  pending changes and connects. Several connections can be open at once;
+  **File > Disconnect** or the context menu of a server closes one.
+- **Object tree**: server → databases → tables, views, procedures and
+  functions. Databases load after connecting, objects when a database is
+  opened or selected. **F5** (View > Refresh, or the context menu) reloads
+  the selected node.
+- The right side shows the selected node: for a server its product and
+  version, address, user, encryption and number of databases; for a
+  database the number of tables, views, procedures and functions.
+- The status bar shows the current connection and server version.
 - **Session manager** (opens on start, or File > Session manager): saved
   connections with name, database type, host, port, user, password, default
   database and TLS, with or without checking the server certificate.
