@@ -9,6 +9,7 @@ pub mod drivers;
 pub mod i18n;
 pub mod paths;
 pub mod secrets;
+pub mod sql;
 pub mod ui;
 pub mod worker;
 
