@@ -4,9 +4,12 @@
 
 pub mod app;
 pub mod config;
+pub mod drivers;
 pub mod i18n;
 pub mod paths;
+pub mod secrets;
 pub mod ui;
+pub mod worker;
 
 /// Name of the application shown in the window title, menus and dialogs.
 pub const APP_NAME: &str = "SondaSQL";
