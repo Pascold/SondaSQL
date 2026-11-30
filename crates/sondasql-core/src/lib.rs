@@ -246,6 +246,25 @@ pub struct Page {
     pub has_more: bool,
 }
 
+/// What one result of a statement was.
+#[derive(Debug, Clone, PartialEq)]
+pub enum QueryOutcome {
+    /// A result with rows, such as from `SELECT`.
+    Rows {
+        rows: ResultSet,
+        /// The server sent more rows than were kept.
+        truncated: bool,
+        /// How many rows the server sent.
+        total: u64,
+    },
+    /// A statement without rows, such as `UPDATE`.
+    Affected {
+        rows: u64,
+        last_insert_id: Option<u64>,
+        warnings: u16,
+    },
+}
+
 /// An open connection to a server.
 pub trait Connection: Send {
     fn server_info(&self) -> &ServerInfo;
@@ -263,6 +282,21 @@ pub trait Connection: Send {
 
     /// One page of a table or view.
     fn select_page<'a>(&'a mut self, query: &'a PageQuery) -> BoxFuture<'a, Result<Page, Error>>;
+
+    /// Server-side id of this connection, used to cancel its query from
+    /// another connection.
+    fn connection_id(&self) -> u64;
+
+    /// Makes `database` the default database of this connection.
+    fn use_database<'a>(&'a mut self, database: &'a str) -> BoxFuture<'a, Result<(), Error>>;
+
+    /// Runs one statement. A statement can give several results (a
+    /// procedure call, for example); each keeps at most `max_rows` rows.
+    fn execute<'a>(
+        &'a mut self,
+        sql: &'a str,
+        max_rows: usize,
+    ) -> BoxFuture<'a, Result<Vec<QueryOutcome>, Error>>;
 
     /// Closes the connection politely.
     fn close(self: Box<Self>) -> BoxFuture<'static, Result<(), Error>>;
@@ -283,6 +317,14 @@ pub trait Driver: Send + Sync {
         &'a self,
         params: &'a ConnectParams,
     ) -> BoxFuture<'a, Result<Box<dyn Connection>, Error>>;
+
+    /// Stops the running statement of the connection `connection_id`,
+    /// using a short extra connection with `params`.
+    fn cancel<'a>(
+        &'a self,
+        params: &'a ConnectParams,
+        connection_id: u64,
+    ) -> BoxFuture<'a, Result<(), Error>>;
 }
 
 #[cfg(test)]

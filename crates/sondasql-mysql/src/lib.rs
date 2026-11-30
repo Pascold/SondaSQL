@@ -9,7 +9,7 @@ use std::time::Duration;
 use mysql_async::prelude::Queryable;
 use sondasql_core::{
     BoxFuture, ConnectParams, Connection, DbObject, Driver, Error, ObjectKind, Page, PageQuery,
-    Product, ResultSet, ServerInfo, TlsMode,
+    Product, QueryOutcome, ResultSet, ServerInfo, TlsMode,
 };
 
 /// How long connecting may take before it is given up.
@@ -41,6 +41,36 @@ impl Driver for MySqlDriver {
                 .await
                 .map_err(|_| Error::Timeout(CONNECT_TIMEOUT.as_secs()))??;
             Ok(Box::new(connection) as Box<dyn Connection>)
+        })
+    }
+
+    fn cancel<'a>(
+        &'a self,
+        params: &'a ConnectParams,
+        connection_id: u64,
+    ) -> BoxFuture<'a, Result<(), Error>> {
+        Box::pin(async move {
+            let address = params.address();
+            let helper = ConnectParams {
+                database: None,
+                ..params.clone()
+            };
+            let kill = async {
+                let mut conn = mysql_async::Conn::new(options(&helper))
+                    .await
+                    .map_err(|e| map_error(e, &address))?;
+                let result = conn
+                    .query_drop(format!("KILL QUERY {connection_id}"))
+                    .await
+                    .map_err(|e| map_error(e, &address));
+                if let Err(error) = conn.disconnect().await {
+                    tracing::debug!("closing the cancel connection failed: {error}");
+                }
+                result
+            };
+            tokio::time::timeout(CONNECT_TIMEOUT, kill)
+                .await
+                .map_err(|_| Error::Timeout(CONNECT_TIMEOUT.as_secs()))?
         })
     }
 }
@@ -125,6 +155,16 @@ fn map_error(error: mysql_async::Error, address: &str) -> Error {
         },
         other => Error::Other(other.to_string()),
     }
+}
+
+/// The values of a row, converted by the kinds of its columns.
+fn convert_row(row: mysql_async::Row, kinds: &[values::Kind]) -> Vec<sondasql_core::Value> {
+    // `Row::unwrap` hands out the raw values; it does not panic.
+    row.unwrap()
+        .into_iter()
+        .zip(kinds)
+        .map(|(value, kind)| values::value(value, *kind))
+        .collect()
 }
 
 struct MySqlConnection {
@@ -234,13 +274,7 @@ impl Connection for MySqlConnection {
             let rows = raw_rows
                 .into_iter()
                 .take(limit)
-                .map(|row| {
-                    row.unwrap()
-                        .into_iter()
-                        .zip(&kinds)
-                        .map(|(value, kind)| values::value(value, *kind))
-                        .collect()
-                })
+                .map(|row| convert_row(row, &kinds))
                 .collect();
             Ok(Page {
                 rows: ResultSet {
@@ -249,6 +283,78 @@ impl Connection for MySqlConnection {
                 },
                 has_more,
             })
+        })
+    }
+
+    fn connection_id(&self) -> u64 {
+        u64::from(self.conn.id())
+    }
+
+    fn use_database<'a>(&'a mut self, database: &'a str) -> BoxFuture<'a, Result<(), Error>> {
+        Box::pin(async move {
+            self.conn
+                .query_drop(format!("USE {}", sql::quote_ident(database)))
+                .await
+                .map_err(|e| map_error(e, &self.address))
+        })
+    }
+
+    fn execute<'a>(
+        &'a mut self,
+        sql: &'a str,
+        max_rows: usize,
+    ) -> BoxFuture<'a, Result<Vec<QueryOutcome>, Error>> {
+        Box::pin(async move {
+            let address = &self.address;
+            let mut result = self
+                .conn
+                .query_iter(sql)
+                .await
+                .map_err(|e| map_error(e, address))?;
+            let mut outcomes = Vec::new();
+            loop {
+                let columns: Vec<mysql_async::Column> = result
+                    .columns()
+                    .map(|columns| columns.to_vec())
+                    .unwrap_or_default();
+                if columns.is_empty() {
+                    outcomes.push(QueryOutcome::Affected {
+                        rows: result.affected_rows(),
+                        last_insert_id: result.last_insert_id().filter(|id| *id > 0),
+                        warnings: result.warnings(),
+                    });
+                    // Moves on to the next result, if there is one.
+                    result
+                        .for_each(drop)
+                        .await
+                        .map_err(|e| map_error(e, address))?;
+                } else {
+                    let kinds: Vec<values::Kind> = columns.iter().map(values::Kind::of).collect();
+                    let mut rows = Vec::new();
+                    let mut total = 0u64;
+                    result
+                        .for_each(|row| {
+                            total += 1;
+                            if rows.len() < max_rows {
+                                rows.push(convert_row(row, &kinds));
+                            }
+                        })
+                        .await
+                        .map_err(|e| map_error(e, address))?;
+                    outcomes.push(QueryOutcome::Rows {
+                        rows: ResultSet {
+                            columns: columns.iter().map(values::column).collect(),
+                            rows,
+                        },
+                        truncated: total > max_rows as u64,
+                        total,
+                    });
+                }
+                if result.is_empty() {
+                    break;
+                }
+            }
+            Ok(outcomes)
         })
     }
 
