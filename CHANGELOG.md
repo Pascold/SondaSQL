@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Data tab** for tables and views: the rows page by page (1000 by
+  default; **Rows per page** in the settings), with **First**,
+  **Previous** and **Next**, the shown rows and the time the server took.
+  Only the visible rows of the grid are drawn, so large pages stay smooth.
+- Click a column header to sort: ascending, descending, then unsorted. The
+  **WHERE** field filters with any condition the server understands
+  (Enter or **Apply**); errors are shown above the grid.
+- `NULL` is shown in grey italics, numbers are right-aligned, binary data
+  as `0x…` hex, and long texts are cut in the grid but copied in full.
+- Copy a cell, a row, the selected rows or all rows with column names
+  (context menu or **Ctrl+C**). Rows are selected by their number with
+  click, **Shift+click** and **Ctrl+click** and copied as tab-separated
+  values that paste into spreadsheets.
+- Values keep their type: whole numbers (also unsigned `BIGINT`), floats,
+  exact decimals, texts, bytes, dates and times as the server writes them
+  (`0000-00-00` stays as it is).
+- **Info** tab next to **Data** with the object's details.
 - **Open** in the session manager (or a double click on a session) saves
   pending changes and connects. Several connections can be open at once;
   **File > Disconnect** or the context menu of a server closes one.

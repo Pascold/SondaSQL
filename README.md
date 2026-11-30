@@ -37,9 +37,11 @@ look at its data, or write SQL and run it.
   functions, loaded when a node is opened. **F5** refreshes the selected
   node. Several connections can be open at once. The server version and
   variant (MariaDB or MySQL) are shown on connect.
-- **Data tab**: browse a table page by page (1000 rows by default), sort by
-  clicking a column header, filter with a `WHERE` clause and copy cells or
-  rows. `NULL` is shown in grey, so it never looks like the text "NULL".
+- **Data tab**: browse a table or view page by page (1000 rows by default,
+  changeable in the settings), sort by clicking a column header, filter with
+  a `WHERE` condition and copy cells or rows. `NULL` is shown in grey
+  italics, so it never looks like the text "NULL". Copied rows are
+  tab-separated and paste into spreadsheets.
 - **Query tab**: SQL editor with syntax highlighting and line numbers. Run
   everything, the selection or the statement under the cursor. Several result
   sets open in their own tabs, with row count and time. Errors point to the
@@ -145,10 +147,11 @@ says so in the status bar and keeps the old file as `config.toml.bak`.
 | **Ctrl+F9** | Run the selection |
 | **Ctrl+Enter** | Run the statement under the cursor |
 | **Esc** (while running) | Cancel the running query |
-| **F5** | Refresh the object tree or the data tab |
+| **F5** | Refresh the selected tree node or the Data tab |
 | **Ctrl+T** | New query tab |
 | **Ctrl+W** | Close the current tab |
-| **Ctrl+C** | Copy the selected cells |
+| **Ctrl+C** | Copy the selected cell or rows |
+| **Click**, **Shift+click**, **Ctrl+click** on a row number | Select rows |
 | **Ctrl+,** | Settings (language, theme) |
 | **Ctrl+Q** | Quit |
 
@@ -184,6 +187,11 @@ when connecting.
 second connection. The user needs the right to kill its own queries, which
 every user has; the query stops at the next point where the server checks
 for it.
+
+**How are copied values formatted?** — A single cell is copied as its
+text (`NULL` as the word `NULL`, binary data as `0x…` hex). Rows are copied
+as tab-separated lines; `NULL` becomes an empty field, and fields with tabs,
+line breaks or quotes are quoted the way spreadsheets expect.
 
 **Why can I not edit this table?** — SondaSQL edits rows by their primary
 key. Tables without one are shown read-only, so an edit never changes more
@@ -238,7 +246,7 @@ too. See [CONTRIBUTING.md](CONTRIBUTING.md).
 - [x] Main window, settings (language, theme)
 - [x] Session manager with passwords in the system password store
 - [x] Connection and object tree
-- [ ] Data tab with paging, sorting and filter
+- [x] Data tab with paging, sorting and filter
 - [ ] Query tab with highlighting, several result sets and cancel
 - [ ] Structure tab
 - [ ] Data editing by primary key
