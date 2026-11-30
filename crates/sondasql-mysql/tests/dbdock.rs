@@ -338,3 +338,96 @@ async fn mariadb_reads_pages() {
 async fn mysql_reads_pages() {
     reads_pages_with_typed_values("mysql").await;
 }
+
+async fn executes_statements(engine: &str) {
+    use sondasql_core::{QueryOutcome, Value};
+
+    let target = target(engine);
+    let params = params(&target, TlsMode::Disabled);
+    let mut connection = MySqlDriver
+        .connect(&params)
+        .await
+        .unwrap_or_else(|e| panic!("{engine}: {e}"));
+
+    // Two results from one call, the second cut to one row.
+    let outcomes = connection
+        .execute("SELECT 1 AS a; SELECT 'x' AS b UNION ALL SELECT 'y'", 1)
+        .await
+        .expect("two selects");
+    assert_eq!(outcomes.len(), 2, "{outcomes:?}");
+    match &outcomes[1] {
+        QueryOutcome::Rows {
+            rows,
+            truncated,
+            total,
+        } => {
+            assert_eq!(rows.columns[0].name, "b");
+            assert_eq!(rows.rows, vec![vec![Value::Text("x".into())]]);
+            assert!(*truncated);
+            assert_eq!(*total, 2);
+        }
+        other => panic!("{other:?}"),
+    }
+
+    connection
+        .use_database(&target.database)
+        .await
+        .expect("use database");
+    connection
+        .execute("CREATE TEMPORARY TABLE sondasql_tmp (x INT)", 10)
+        .await
+        .expect("create");
+    let outcomes = connection
+        .execute("INSERT INTO sondasql_tmp VALUES (1), (2), (3)", 10)
+        .await
+        .expect("insert");
+    assert!(
+        matches!(outcomes[..], [QueryOutcome::Affected { rows: 3, .. }]),
+        "{outcomes:?}"
+    );
+
+    let error = connection
+        .execute("SELECT 1\nFRM dual", 10)
+        .await
+        .expect_err("syntax error");
+    match error {
+        Error::Server { code, message } => {
+            assert_eq!(code, 1064);
+            assert!(message.contains("at line 2"), "{message}");
+        }
+        other => panic!("{other:?}"),
+    }
+
+    // KILL QUERY from a second connection stops SLEEP(10) early.
+    let id = connection.connection_id();
+    assert!(id > 0);
+    let started = std::time::Instant::now();
+    let (slept, cancelled) = tokio::join!(connection.execute("SELECT SLEEP(10)", 10), async {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        MySqlDriver.cancel(&params, id).await
+    });
+    cancelled.expect("cancel");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(5),
+        "not cancelled: {slept:?}"
+    );
+    // The connection is still usable afterwards.
+    let outcomes = connection
+        .execute("SELECT 2", 10)
+        .await
+        .expect("after cancel");
+    assert_eq!(outcomes.len(), 1);
+    connection.close().await.expect("close");
+}
+
+#[tokio::test]
+#[ignore = "needs the DBDock MariaDB database"]
+async fn mariadb_executes() {
+    executes_statements("mariadb").await;
+}
+
+#[tokio::test]
+#[ignore = "needs the DBDock MySQL database"]
+async fn mysql_executes() {
+    executes_statements("mysql").await;
+}
