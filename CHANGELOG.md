@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Query tab** for every server, database and table, with one editor per
+  connection: SQL highlighting (keywords, strings, numbers, comments, names
+  in backticks, variables) and line numbers.
+- **F9** runs every statement, **Ctrl+Enter** the statement under the
+  cursor and **Ctrl+F9** the selection. Statements are split at `;` but not
+  inside strings, names or comments, and `DELIMITER` works as in the
+  `mysql` client. They run one after another in the database selected in
+  the tree; the first error stops the run and names its line in the editor.
+- Every result with rows gets its own tab with the row count; **Messages**
+  lists each statement with its rows, affected rows, last insert id,
+  warnings and time. One result keeps at most 100000 rows.
+- **Cancel** (or **Esc**) stops the running statement with `KILL QUERY`
+  from a second connection and skips the rest.
 - **Data tab** for tables and views: the rows page by page (1000 by
   default; **Rows per page** in the settings), with **First**,
   **Previous** and **Next**, the shown rows and the time the server took.

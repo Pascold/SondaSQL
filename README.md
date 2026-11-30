@@ -43,9 +43,10 @@ look at its data, or write SQL and run it.
   italics, so it never looks like the text "NULL". Copied rows are
   tab-separated and paste into spreadsheets.
 - **Query tab**: SQL editor with syntax highlighting and line numbers. Run
-  everything, the selection or the statement under the cursor. Several result
-  sets open in their own tabs, with row count and time. Errors point to the
-  line. A running query can be cancelled.
+  everything, the selection or the statement under the cursor; statements
+  run in the database selected in the tree. Each result opens in its own
+  tab, with row count and time; `DELIMITER` works as in the `mysql` client.
+  Errors point to the line. A running query can be cancelled.
 - **Structure tab**: columns, indexes, foreign keys and the `SHOW CREATE
   TABLE` statement.
 - **Data editing**: edit cells, add and delete rows. SondaSQL generates the
@@ -115,7 +116,7 @@ gh attestation verify sondasql-vX.Y.Z-windows-x86_64.exe --repo Pascold/SondaSQL
    the connection.
 4. Expand a database and click a table. **Data** shows its rows,
    **Structure** its columns, indexes and foreign keys.
-5. Open a **Query** tab, write SQL and press **F9** to run it.
+5. Open the **Query** tab, write SQL and press **F9** to run it.
 
 > **Never use production credentials while you try SondaSQL.** Point it at a
 > test database first, for example one started with
@@ -143,7 +144,7 @@ says so in the status bar and keeps the old file as `config.toml.bak`.
 
 | Shortcut | Action |
 |---|---|
-| **F9** | Run all statements of the query tab |
+| **F9** | Run all statements of the Query tab |
 | **Ctrl+F9** | Run the selection |
 | **Ctrl+Enter** | Run the statement under the cursor |
 | **Esc** (while running) | Cancel the running query |
@@ -183,10 +184,15 @@ Secret Service (GNOME Keyring, KWallet). Make sure one runs and is unlocked.
 Without it, untick **Save password**; SondaSQL then asks for the password
 when connecting.
 
-**A long query does not stop** — **Cancel** sends `KILL QUERY` over a
-second connection. The user needs the right to kill its own queries, which
-every user has; the query stops at the next point where the server checks
-for it.
+**A long query does not stop** — **Cancel** (or **Esc**) sends `KILL QUERY`
+over a second connection. Every user may stop its own queries; the query
+stops at the next point where the server checks for it, and the statements
+after it are skipped.
+
+**Why do I see only 100000 rows?** — The Query tab keeps at most 100000
+rows of one result and says so above the grid; the server still sends all
+of them. Add a `LIMIT`, or browse the table in the **Data** tab, which loads
+it page by page.
 
 **How are copied values formatted?** — A single cell is copied as its
 text (`NULL` as the word `NULL`, binary data as `0x…` hex). Rows are copied
@@ -247,7 +253,7 @@ too. See [CONTRIBUTING.md](CONTRIBUTING.md).
 - [x] Session manager with passwords in the system password store
 - [x] Connection and object tree
 - [x] Data tab with paging, sorting and filter
-- [ ] Query tab with highlighting, several result sets and cancel
+- [x] Query tab with highlighting, several result sets and cancel
 - [ ] Structure tab
 - [ ] Data editing by primary key
 - [ ] Export to CSV and SQL
