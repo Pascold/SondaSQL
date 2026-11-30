@@ -114,7 +114,10 @@ impl SondaApp {
         let events: Vec<_> = worker.events().collect();
         for event in events {
             match event {
-                Event::Connected { .. } | Event::Databases { .. } | Event::Objects { .. } => {
+                Event::Connected { .. }
+                | Event::Databases { .. }
+                | Event::Objects { .. }
+                | Event::Page { .. } => {
                     self.tree_event(event);
                 }
                 other => self.session_event(other),

@@ -9,7 +9,9 @@ use std::collections::HashMap;
 use std::sync::mpsc;
 use std::sync::Arc;
 
-use sondasql_core::{ConnectParams, Connection, DbObject, ServerInfo};
+use std::time::{Duration, Instant};
+
+use sondasql_core::{ConnectParams, Connection, DbObject, Page, PageQuery, ServerInfo};
 use tokio::sync::mpsc as tokio_mpsc;
 
 use crate::secrets::SecretStore;
@@ -55,9 +57,15 @@ pub enum Command {
         request: RequestId,
         database: String,
     },
+    /// One page of a table, see [`PageQuery`].
+    SelectPage {
+        conn: ConnId,
+        request: RequestId,
+        query: PageQuery,
+    },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     ConnectionTested {
         request: RequestId,
@@ -86,6 +94,12 @@ pub enum Event {
         database: String,
         result: Result<Vec<DbObject>, String>,
     },
+    Page {
+        conn: ConnId,
+        request: RequestId,
+        /// The page and how long the server took.
+        result: Result<(Page, Duration), String>,
+    },
 }
 
 /// Work for one open connection.
@@ -97,6 +111,10 @@ enum ConnCommand {
     ListObjects {
         request: RequestId,
         database: String,
+    },
+    SelectPage {
+        request: RequestId,
+        query: PageQuery,
     },
 }
 
@@ -217,6 +235,23 @@ async fn dispatch(
                     });
                 }
             }
+            Command::SelectPage {
+                conn,
+                request,
+                query,
+            } => {
+                if !queue(
+                    &connections,
+                    conn,
+                    ConnCommand::SelectPage { request, query },
+                ) {
+                    emitter.emit(Event::Page {
+                        conn,
+                        request,
+                        result: Err(NOT_CONNECTED.into()),
+                    });
+                }
+            }
             other => {
                 let emitter = emitter.clone();
                 let secrets = secrets.clone();
@@ -284,6 +319,19 @@ async fn run_connection(
                     result,
                 }
             }
+            ConnCommand::SelectPage { request, query } => {
+                let started = Instant::now();
+                let result = connection
+                    .select_page(&query)
+                    .await
+                    .map(|page| (page, started.elapsed()))
+                    .map_err(|e| e.to_string());
+                Event::Page {
+                    conn,
+                    request,
+                    result,
+                }
+            }
         };
         emitter.emit(event);
     }
@@ -321,7 +369,8 @@ async fn handle(command: Command, secrets: Arc<dyn SecretStore>) -> Option<Event
         Command::Connect { .. }
         | Command::Disconnect { .. }
         | Command::ListDatabases { .. }
-        | Command::ListObjects { .. } => return None,
+        | Command::ListObjects { .. }
+        | Command::SelectPage { .. } => return None,
     };
     Some(event)
 }
