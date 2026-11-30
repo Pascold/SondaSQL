@@ -4,6 +4,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use sondasql_core::{ConnectParams, TlsMode};
 
 /// Current schema version of `config.toml`.
 pub const CONFIG_VERSION: u32 = 1;
@@ -77,6 +78,93 @@ impl Theme {
     pub const ALL: [Theme; 3] = [Theme::Dark, Theme::Light, Theme::System];
 }
 
+/// A saved connection. The password is not part of it: it lives in the
+/// system password store under the session id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Session {
+    /// Stable identifier, also the key of the saved password.
+    pub id: String,
+    pub name: String,
+    /// Driver id, see [`sondasql_core::Driver::id`].
+    pub driver: String,
+    pub host: String,
+    pub port: u16,
+    pub user: String,
+    /// Database selected after connecting; empty for none.
+    pub database: String,
+    /// Encrypt the connection.
+    pub tls: bool,
+    /// With TLS, check that the certificate is valid for the host.
+    pub tls_verify: bool,
+    /// Keep the password in the system password store.
+    pub save_password: bool,
+}
+
+impl Default for Session {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            driver: "mysql".into(),
+            host: "localhost".into(),
+            port: 3306,
+            user: "root".into(),
+            database: String::new(),
+            tls: false,
+            tls_verify: false,
+            save_password: true,
+        }
+    }
+}
+
+impl Session {
+    pub fn tls_mode(&self) -> TlsMode {
+        match (self.tls, self.tls_verify) {
+            (false, _) => TlsMode::Disabled,
+            (true, false) => TlsMode::Unverified,
+            (true, true) => TlsMode::Verified,
+        }
+    }
+
+    pub fn connect_params(&self, password: &str) -> ConnectParams {
+        let database = self.database.trim();
+        ConnectParams {
+            host: self.host.trim().to_owned(),
+            port: self.port,
+            user: self.user.clone(),
+            password: password.to_owned(),
+            database: (!database.is_empty()).then(|| database.to_owned()),
+            tls: self.tls_mode(),
+        }
+    }
+}
+
+/// True if `id` can identify a session and its saved password.
+pub fn valid_session_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 40
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// A new session id that none of `sessions` uses. Ids are never derived
+/// from the name or the host, so renaming a session keeps its password.
+pub fn new_session_id(sessions: &[Session]) -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let mut candidate = (nanos as u64) & 0xFFFF_FFFF_FFFF;
+    loop {
+        let id = format!("{candidate:012x}");
+        if !sessions.iter().any(|s| s.id == id) {
+            return id;
+        }
+        candidate = candidate.wrapping_add(1);
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -85,6 +173,9 @@ pub struct AppConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub language: Option<Language>,
     pub theme: Theme,
+    /// In the order of the session list.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sessions: Vec<Session>,
 }
 
 impl Default for AppConfig {
@@ -93,15 +184,35 @@ impl Default for AppConfig {
             config_version: CONFIG_VERSION,
             language: None,
             theme: Theme::default(),
+            sessions: Vec::new(),
         }
     }
 }
 
 impl AppConfig {
+    pub fn session(&self, id: &str) -> Option<&Session> {
+        self.sessions.iter().find(|s| s.id == id)
+    }
+
+    /// Replaces the session with the same id, or adds it at the end.
+    pub fn upsert_session(&mut self, session: Session) {
+        match self.sessions.iter_mut().find(|s| s.id == session.id) {
+            Some(existing) => *existing = session,
+            None => self.sessions.push(session),
+        }
+    }
+
+    pub fn remove_session(&mut self, id: &str) -> Option<Session> {
+        let index = self.sessions.iter().position(|s| s.id == id)?;
+        Some(self.sessions.remove(index))
+    }
+
     /// Parses a configuration file. Missing keys get their defaults and
     /// unknown keys are dropped, so older and newer files keep working.
+    /// Sessions are read one by one: a broken entry is dropped instead of
+    /// making the whole file unreadable.
     pub fn from_toml(text: &str) -> Result<Self, ConfigError> {
-        let table: toml::Table = toml::from_str(text)?;
+        let mut table: toml::Table = toml::from_str(text)?;
         let version = table
             .get("config_version")
             .and_then(toml::Value::as_integer)
@@ -109,8 +220,10 @@ impl AppConfig {
         if version > i64::from(CONFIG_VERSION) {
             return Err(ConfigError::TooNew(version));
         }
+        let sessions = table.remove("sessions");
         let mut config: AppConfig = table.try_into()?;
         config.config_version = CONFIG_VERSION;
+        config.sessions = parse_sessions(sessions);
         Ok(config)
     }
 
@@ -135,6 +248,28 @@ impl AppConfig {
     pub fn save(&self, path: &Path) -> Result<(), ConfigError> {
         write_atomic(path, self.to_toml()?.as_bytes())
     }
+}
+
+/// Reads the `[[sessions]]` entries. Missing fields get their defaults;
+/// entries with an invalid or repeated id are dropped.
+fn parse_sessions(value: Option<toml::Value>) -> Vec<Session> {
+    let Some(toml::Value::Array(entries)) = value else {
+        return Vec::new();
+    };
+    let mut sessions: Vec<Session> = Vec::new();
+    for entry in entries {
+        match entry.try_into::<Session>() {
+            Ok(session)
+                if valid_session_id(&session.id)
+                    && !sessions.iter().any(|s| s.id == session.id) =>
+            {
+                sessions.push(session);
+            }
+            Ok(session) => tracing::warn!("dropping a session with the id {:?}", session.id),
+            Err(error) => tracing::warn!("dropping an unreadable session: {error}"),
+        }
+    }
+    sessions
 }
 
 /// Copies a configuration file that could not be read next to it
@@ -232,6 +367,111 @@ mod tests {
             std::fs::read_to_string(backup).unwrap(),
             std::fs::read_to_string(&path).unwrap()
         );
+    }
+
+    fn session(id: &str) -> Session {
+        Session {
+            id: id.into(),
+            name: format!("Session {id}"),
+            ..Session::default()
+        }
+    }
+
+    #[test]
+    fn sessions_round_trip() {
+        let config = AppConfig {
+            sessions: vec![
+                session("a1"),
+                Session {
+                    tls: true,
+                    database: "testdb".into(),
+                    ..session("b2")
+                },
+            ],
+            ..AppConfig::default()
+        };
+        let text = config.to_toml().unwrap();
+        assert!(text.contains("[[sessions]]"));
+        assert!(!text
+            .lines()
+            .any(|line| line.trim_start().starts_with("password")));
+        assert_eq!(AppConfig::from_toml(&text).unwrap(), config);
+    }
+
+    #[test]
+    fn broken_sessions_are_dropped_one_by_one() {
+        let text = r#"
+            [[sessions]]
+            id = "ok1"
+            name = "Kept"
+            port = 3307
+
+            [[sessions]]
+            id = "bad port"
+            port = "not a number"
+
+            [[sessions]]
+            id = ""
+            name = "No id"
+
+            [[sessions]]
+            id = "ok1"
+            name = "Repeated id"
+        "#;
+        let config = AppConfig::from_toml(text).unwrap();
+        assert_eq!(config.sessions.len(), 1);
+        let kept = &config.sessions[0];
+        assert_eq!(kept.name, "Kept");
+        assert_eq!(kept.port, 3307);
+        assert_eq!(kept.host, "localhost", "missing fields get defaults");
+    }
+
+    #[test]
+    fn upsert_and_remove_sessions() {
+        let mut config = AppConfig::default();
+        config.upsert_session(session("a"));
+        config.upsert_session(session("b"));
+        config.upsert_session(Session {
+            name: "Renamed".into(),
+            ..session("a")
+        });
+        assert_eq!(config.sessions.len(), 2);
+        assert_eq!(config.session("a").unwrap().name, "Renamed");
+        assert_eq!(config.remove_session("a").unwrap().id, "a");
+        assert!(config.remove_session("a").is_none());
+        assert_eq!(config.sessions.len(), 1);
+    }
+
+    #[test]
+    fn new_session_ids_are_unique_and_valid() {
+        let mut sessions = Vec::new();
+        for _ in 0..50 {
+            let id = new_session_id(&sessions);
+            assert!(valid_session_id(&id), "{id}");
+            sessions.push(session(&id));
+        }
+        assert!(!valid_session_id(""));
+        assert!(!valid_session_id("with space"));
+    }
+
+    #[test]
+    fn connect_params_from_a_session() {
+        let mut s = Session {
+            host: " db.local ".into(),
+            database: "  ".into(),
+            ..session("x")
+        };
+        let params = s.connect_params("pw");
+        assert_eq!(params.host, "db.local");
+        assert_eq!(params.database, None);
+        assert_eq!(params.password, "pw");
+        assert_eq!(params.tls, TlsMode::Disabled);
+        s.tls = true;
+        assert_eq!(s.tls_mode(), TlsMode::Unverified);
+        s.tls_verify = true;
+        assert_eq!(s.tls_mode(), TlsMode::Verified);
+        s.tls = false;
+        assert_eq!(s.tls_mode(), TlsMode::Disabled, "verify needs TLS");
     }
 
     #[test]

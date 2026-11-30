@@ -3364,6 +3364,7 @@ dependencies = [
  "eframe",
  "egui",
  "serde",
+ "sondasql-core",
  "sys-locale",
  "tempfile",
  "thiserror 2.0.21",
