@@ -14,7 +14,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use sondasql_core::{
-    ConnectParams, Connection, DbObject, Page, PageQuery, QueryOutcome, ServerInfo,
+    ConnectParams, Connection, DbObject, ObjectKind, Page, PageQuery, QueryOutcome, ServerInfo,
+    TableStructure,
 };
 use tokio::sync::mpsc as tokio_mpsc;
 
@@ -76,6 +77,15 @@ pub enum Command {
         statements: Vec<String>,
         max_rows: usize,
     },
+    /// Columns, indexes, foreign keys and the `CREATE` statement of an
+    /// object, as far as its kind has them.
+    LoadStructure {
+        conn: ConnId,
+        request: RequestId,
+        database: String,
+        name: String,
+        kind: ObjectKind,
+    },
     /// Stops the statement the connection runs and skips the rest of the
     /// running [`Command::Execute`].
     Cancel {
@@ -131,6 +141,11 @@ pub enum Event {
         request: RequestId,
         cancelled: bool,
     },
+    Structure {
+        conn: ConnId,
+        request: RequestId,
+        result: Result<TableStructure, String>,
+    },
     CancelFailed {
         conn: ConnId,
         error: String,
@@ -150,6 +165,12 @@ enum ConnCommand {
     SelectPage {
         request: RequestId,
         query: PageQuery,
+    },
+    LoadStructure {
+        request: RequestId,
+        database: String,
+        name: String,
+        kind: ObjectKind,
     },
     Execute {
         request: RequestId,
@@ -351,6 +372,27 @@ async fn dispatch(
                     });
                 }
             }
+            Command::LoadStructure {
+                conn,
+                request,
+                database,
+                name,
+                kind,
+            } => {
+                let work = ConnCommand::LoadStructure {
+                    request,
+                    database,
+                    name,
+                    kind,
+                };
+                if !queue(&connections, conn, work) {
+                    emitter.emit(Event::Structure {
+                        conn,
+                        request,
+                        result: Err(NOT_CONNECTED.into()),
+                    });
+                }
+            }
             Command::Cancel { conn } => {
                 if let Some(handle) = connections.get(&conn) {
                     handle.cancelled.store(true, Ordering::SeqCst);
@@ -463,6 +505,21 @@ async fn run_connection(
                     result,
                 });
             }
+            ConnCommand::LoadStructure {
+                request,
+                database,
+                name,
+                kind,
+            } => {
+                let result = load_structure(connection.as_mut(), &database, &name, kind)
+                    .await
+                    .map_err(|e| e.to_string());
+                emitter.emit(Event::Structure {
+                    conn,
+                    request,
+                    result,
+                });
+            }
             ConnCommand::Execute {
                 request,
                 database,
@@ -483,6 +540,26 @@ async fn run_connection(
     if let Err(error) = connection.close().await {
         tracing::debug!("closing connection {conn} failed: {error}");
     }
+}
+
+/// What the Structure tab shows of an object: tables have everything,
+/// views columns and the statement, routines only the statement.
+async fn load_structure(
+    connection: &mut dyn Connection,
+    database: &str,
+    name: &str,
+    kind: ObjectKind,
+) -> Result<TableStructure, sondasql_core::Error> {
+    let mut structure = TableStructure::default();
+    if matches!(kind, ObjectKind::Table | ObjectKind::View) {
+        structure.columns = connection.table_columns(database, name).await?;
+    }
+    if kind == ObjectKind::Table {
+        structure.indexes = connection.table_indexes(database, name).await?;
+        structure.foreign_keys = connection.table_foreign_keys(database, name).await?;
+    }
+    structure.create_statement = connection.create_statement(database, name, kind).await?;
+    Ok(structure)
 }
 
 /// One [`ConnCommand::Execute`] in progress.
@@ -570,6 +647,7 @@ async fn handle(command: Command, secrets: Arc<dyn SecretStore>) -> Option<Event
         | Command::ListObjects { .. }
         | Command::SelectPage { .. }
         | Command::Execute { .. }
+        | Command::LoadStructure { .. }
         | Command::Cancel { .. } => return None,
     };
     Some(event)
