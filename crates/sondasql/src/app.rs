@@ -7,7 +7,8 @@ use crate::i18n::{self, t, tf};
 use crate::paths::AppPaths;
 use crate::secrets::KeyringStore;
 use crate::ui::sessions::SessionManager;
-use crate::worker::{Command, Worker};
+use crate::ui::tree::Connections;
+use crate::worker::{Command, Event, Worker};
 
 const LOGO: &[u8] = include_bytes!("../../../assets/icon/sondasql-128.png");
 
@@ -16,6 +17,10 @@ const LOGO: &[u8] = include_bytes!("../../../assets/icon/sondasql-128.png");
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     OpenSessionManager,
+    /// F5: reload what the selected tree node shows.
+    Refresh,
+    /// Close the connection of the selected tree node.
+    Disconnect,
     OpenSettings,
     OpenAbout,
     /// `None` follows the system language.
@@ -43,6 +48,7 @@ pub struct SondaApp {
     /// `None` if the background runtime could not start.
     worker: Option<Worker>,
     pub(crate) sessions: SessionManager,
+    pub(crate) connections: Connections,
 }
 
 impl SondaApp {
@@ -79,6 +85,7 @@ impl SondaApp {
             logo: load_logo(&cc.egui_ctx),
             worker,
             sessions: SessionManager::default(),
+            connections: Connections::default(),
         };
         crate::ui::theme::apply_style(&cc.egui_ctx);
         app.apply_theme(&cc.egui_ctx);
@@ -106,7 +113,12 @@ impl SondaApp {
         };
         let events: Vec<_> = worker.events().collect();
         for event in events {
-            self.session_event(event);
+            match event {
+                Event::Connected { .. } | Event::Databases { .. } | Event::Objects { .. } => {
+                    self.tree_event(event);
+                }
+                other => self.session_event(other),
+            }
         }
     }
 
@@ -136,6 +148,8 @@ impl SondaApp {
             Action::OpenSettings => self.settings_open = true,
             Action::OpenAbout => self.about_open = true,
             Action::OpenSessionManager => self.open_session_manager(),
+            Action::Refresh => self.refresh(),
+            Action::Disconnect => self.disconnect_selected(),
             Action::SetLanguage(language) => {
                 self.config.language = language;
                 i18n::set_language(language.unwrap_or_else(i18n::system_language));
@@ -199,7 +213,11 @@ impl eframe::App for SondaApp {
         crate::ui::shortcuts(&ctx, &mut actions);
         self.menu_bar(ui, &mut actions);
         self.status_bar(ui);
-        self.welcome(ui, &mut actions);
+        if self.connections.list.is_empty() {
+            self.welcome(ui, &mut actions);
+        } else {
+            self.connections_view(ui);
+        }
         self.session_manager(&ctx);
         self.settings_window(&ctx, &mut actions);
         self.about_window(&ctx);

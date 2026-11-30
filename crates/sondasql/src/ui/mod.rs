@@ -4,6 +4,7 @@ pub mod about;
 pub mod sessions;
 pub mod settings;
 pub mod theme;
+pub mod tree;
 
 use egui::{Key, KeyboardShortcut, Modifiers, RichText};
 
@@ -16,12 +17,17 @@ pub const SETTINGS_SHORTCUT: KeyboardShortcut =
     KeyboardShortcut::new(Modifiers::COMMAND, Key::Comma);
 /// Ctrl+Q (Cmd+Q on macOS) closes the app.
 pub const QUIT_SHORTCUT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Q);
+/// F5 reloads the selected tree node.
+pub const REFRESH_SHORTCUT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::F5);
 
 /// Keyboard shortcuts that work everywhere in the window.
 pub fn shortcuts(ctx: &egui::Context, actions: &mut Vec<Action>) {
     ctx.input_mut(|input| {
         if input.consume_shortcut(&SETTINGS_SHORTCUT) {
             actions.push(Action::OpenSettings);
+        }
+        if input.consume_shortcut(&REFRESH_SHORTCUT) {
+            actions.push(Action::Refresh);
         }
         if input.consume_shortcut(&QUIT_SHORTCUT) {
             actions.push(Action::Quit);
@@ -51,6 +57,14 @@ impl SondaApp {
                     if ui.button(t("menu.sessions")).clicked() {
                         actions.push(Action::OpenSessionManager);
                     }
+                    let connected = self.connections.current().is_some();
+                    if ui
+                        .add_enabled(connected, egui::Button::new(t("menu.disconnect")))
+                        .clicked()
+                    {
+                        actions.push(Action::Disconnect);
+                    }
+                    ui.separator();
                     let settings = egui::Button::new(t("menu.settings"))
                         .shortcut_text(ui.ctx().format_shortcut(&SETTINGS_SHORTCUT));
                     if ui.add(settings).clicked() {
@@ -64,6 +78,15 @@ impl SondaApp {
                     }
                 });
                 ui.menu_button(t("menu.view"), |ui| {
+                    let refresh = egui::Button::new(t("menu.refresh"))
+                        .shortcut_text(ui.ctx().format_shortcut(&REFRESH_SHORTCUT));
+                    if ui
+                        .add_enabled(self.connections.selected.is_some(), refresh)
+                        .clicked()
+                    {
+                        actions.push(Action::Refresh);
+                    }
+                    ui.separator();
                     ui.menu_button(t("menu.theme"), |ui| {
                         for theme in Theme::ALL {
                             if ui
@@ -109,9 +132,17 @@ impl SondaApp {
                 let size = ui.text_style_height(&egui::TextStyle::Body) * 0.6;
                 let (rect, _) =
                     ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
-                ui.painter()
-                    .circle_filled(rect.center(), size / 2.0, theme::IDLE_COLOR);
-                ui.label(t("status.not_connected"));
+                let status = self.connection_status();
+                let color = if status.is_some() {
+                    theme::OK_COLOR
+                } else {
+                    theme::IDLE_COLOR
+                };
+                ui.painter().circle_filled(rect.center(), size / 2.0, color);
+                match status {
+                    Some(text) => ui.label(text),
+                    None => ui.label(t("status.not_connected")),
+                };
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(

@@ -1,0 +1,616 @@
+//! Open connections: the object tree (server → databases → tables, views
+//! and routines, loaded when a node is opened) and the details of the
+//! selected node.
+
+use egui::collapsing_header::CollapsingState;
+use egui::RichText;
+use sondasql_core::{DbObject, ObjectKind, ServerInfo, TlsMode};
+
+use crate::app::{Notice, SondaApp};
+use crate::config::Session;
+use crate::i18n::{t, tf};
+use crate::worker::{Command, ConnId, Event, RequestId};
+
+use super::theme;
+
+/// Something that is fetched from the server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Loadable<T> {
+    NotLoaded,
+    Loading(RequestId),
+    Loaded(T),
+    Failed(String),
+}
+
+impl<T> Loadable<T> {
+    pub fn loaded(&self) -> Option<&T> {
+        match self {
+            Loadable::Loaded(value) => Some(value),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DatabaseNode {
+    pub name: String,
+    pub objects: Loadable<Vec<DbObject>>,
+}
+
+pub struct OpenConnection {
+    pub id: ConnId,
+    pub session: Session,
+    pub info: ServerInfo,
+    pub databases: Loadable<Vec<DatabaseNode>>,
+}
+
+impl OpenConnection {
+    fn database(&self, name: &str) -> Option<&DatabaseNode> {
+        self.databases.loaded()?.iter().find(|db| db.name == name)
+    }
+
+    fn database_mut(&mut self, name: &str) -> Option<&mut DatabaseNode> {
+        match &mut self.databases {
+            Loadable::Loaded(databases) => databases.iter_mut().find(|db| db.name == name),
+            _ => None,
+        }
+    }
+}
+
+/// The selected tree node.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Selection {
+    Server(ConnId),
+    Database(ConnId, String),
+    Object(ConnId, String, DbObject),
+}
+
+impl Selection {
+    pub fn conn(&self) -> ConnId {
+        match self {
+            Selection::Server(conn)
+            | Selection::Database(conn, _)
+            | Selection::Object(conn, _, _) => *conn,
+        }
+    }
+}
+
+/// A connection being opened from the session manager.
+pub struct PendingConnection {
+    pub id: ConnId,
+    pub session: Session,
+}
+
+#[derive(Default)]
+pub struct Connections {
+    pub list: Vec<OpenConnection>,
+    pub selected: Option<Selection>,
+    pub connecting: Option<PendingConnection>,
+    next_conn: ConnId,
+    next_request: RequestId,
+}
+
+impl Connections {
+    fn get_mut(&mut self, id: ConnId) -> Option<&mut OpenConnection> {
+        self.list.iter_mut().find(|c| c.id == id)
+    }
+
+    fn request_id(&mut self) -> RequestId {
+        self.next_request += 1;
+        self.next_request
+    }
+
+    /// The connection of the selected node, or the only one.
+    pub fn current(&self) -> Option<&OpenConnection> {
+        match &self.selected {
+            Some(selection) => self.list.iter().find(|c| c.id == selection.conn()),
+            None if self.list.len() == 1 => self.list.first(),
+            None => None,
+        }
+    }
+}
+
+/// What the tree asks for while it is drawn.
+enum TreeRequest {
+    Select(Selection),
+    LoadDatabases(ConnId),
+    LoadObjects(ConnId, String),
+    Disconnect(ConnId),
+}
+
+/// Label of an object kind; `None` for tables, which need none.
+fn kind_label(kind: ObjectKind) -> Option<&'static str> {
+    match kind {
+        ObjectKind::Table => None,
+        ObjectKind::View => Some(t("tree.view")),
+        ObjectKind::Procedure => Some(t("tree.procedure")),
+        ObjectKind::Function => Some(t("tree.function")),
+    }
+}
+
+impl SondaApp {
+    /// Opens a connection with the given session and password.
+    pub(crate) fn connect(&mut self, session: Session, password: &str) {
+        let id = self.connections.next_conn;
+        self.connections.next_conn += 1;
+        self.send(Command::Connect {
+            conn: id,
+            driver: session.driver.clone(),
+            params: session.connect_params(password),
+        });
+        self.connections.connecting = Some(PendingConnection { id, session });
+    }
+
+    pub(crate) fn disconnect(&mut self, conn: ConnId) {
+        self.connections.list.retain(|c| c.id != conn);
+        if self
+            .connections
+            .selected
+            .as_ref()
+            .is_some_and(|s| s.conn() == conn)
+        {
+            self.connections.selected = self
+                .connections
+                .list
+                .first()
+                .map(|c| Selection::Server(c.id));
+        }
+        self.send(Command::Disconnect { conn });
+    }
+
+    /// Disconnects the connection of the selected node.
+    pub(crate) fn disconnect_selected(&mut self) {
+        if let Some(conn) = self.connections.current().map(|c| c.id) {
+            self.disconnect(conn);
+        }
+    }
+
+    fn load_databases(&mut self, conn: ConnId) {
+        let request = self.connections.request_id();
+        let Some(connection) = self.connections.get_mut(conn) else {
+            return;
+        };
+        connection.databases = Loadable::Loading(request);
+        self.send(Command::ListDatabases { conn, request });
+    }
+
+    fn load_objects(&mut self, conn: ConnId, database: String) {
+        let request = self.connections.request_id();
+        let Some(node) = self
+            .connections
+            .get_mut(conn)
+            .and_then(|c| c.database_mut(&database))
+        else {
+            return;
+        };
+        node.objects = Loadable::Loading(request);
+        self.send(Command::ListObjects {
+            conn,
+            request,
+            database,
+        });
+    }
+
+    /// F5: reloads what the selected node shows.
+    pub(crate) fn refresh(&mut self) {
+        match self.connections.selected.clone() {
+            Some(Selection::Server(conn)) => self.load_databases(conn),
+            Some(Selection::Database(conn, database) | Selection::Object(conn, database, _)) => {
+                self.load_objects(conn, database);
+            }
+            None => {}
+        }
+    }
+
+    /// Applies an answer from the worker to the open connections.
+    pub(crate) fn tree_event(&mut self, event: Event) {
+        match event {
+            Event::Connected { conn, result } => {
+                let Some(pending) = self
+                    .connections
+                    .connecting
+                    .take_if(|pending| pending.id == conn)
+                else {
+                    return;
+                };
+                match result {
+                    Ok(info) => {
+                        self.notice = None;
+                        self.connections.list.push(OpenConnection {
+                            id: conn,
+                            session: pending.session,
+                            info,
+                            databases: Loadable::NotLoaded,
+                        });
+                        self.connections.selected = Some(Selection::Server(conn));
+                        self.load_databases(conn);
+                        self.close_session_manager();
+                    }
+                    Err(error) => {
+                        self.send(Command::Disconnect { conn });
+                        self.connection_failed(error);
+                    }
+                }
+            }
+            Event::Databases {
+                conn,
+                request,
+                result,
+            } => {
+                let Some(connection) = self.connections.get_mut(conn) else {
+                    return;
+                };
+                if connection.databases != Loadable::Loading(request) {
+                    return;
+                }
+                connection.databases = match result {
+                    Ok(names) => Loadable::Loaded(
+                        names
+                            .into_iter()
+                            .map(|name| DatabaseNode {
+                                name,
+                                objects: Loadable::NotLoaded,
+                            })
+                            .collect(),
+                    ),
+                    Err(error) => Loadable::Failed(error),
+                };
+            }
+            Event::Objects {
+                conn,
+                request,
+                database,
+                result,
+            } => {
+                let Some(node) = self
+                    .connections
+                    .get_mut(conn)
+                    .and_then(|c| c.database_mut(&database))
+                else {
+                    return;
+                };
+                if node.objects != Loadable::Loading(request) {
+                    return;
+                }
+                node.objects = match result {
+                    Ok(objects) => Loadable::Loaded(objects),
+                    Err(error) => Loadable::Failed(error),
+                };
+            }
+            _ => {}
+        }
+    }
+
+    /// Left panel with the tree and the details of the selected node.
+    pub(crate) fn connections_view(&mut self, ui: &mut egui::Ui) {
+        let mut requests = Vec::new();
+        egui::Panel::left("object-tree")
+            .resizable(true)
+            .default_size(280.0)
+            .min_size(160.0)
+            .show(ui, |ui| {
+                egui::ScrollArea::both()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        for connection in &self.connections.list {
+                            connection_node(
+                                ui,
+                                connection,
+                                self.connections.selected.as_ref(),
+                                &mut requests,
+                            );
+                        }
+                    });
+            });
+        egui::CentralPanel::default().show(ui, |ui| self.details(ui));
+
+        for request in requests {
+            match request {
+                TreeRequest::Select(selection) => {
+                    // A database shows its object counts, so load them.
+                    if let Selection::Database(conn, name) = &selection {
+                        let not_loaded = self
+                            .connections
+                            .list
+                            .iter()
+                            .find(|c| c.id == *conn)
+                            .and_then(|c| c.database(name))
+                            .is_some_and(|db| db.objects == Loadable::NotLoaded);
+                        if not_loaded {
+                            self.load_objects(*conn, name.clone());
+                        }
+                    }
+                    self.connections.selected = Some(selection);
+                }
+                TreeRequest::LoadDatabases(conn) => self.load_databases(conn),
+                TreeRequest::LoadObjects(conn, database) => self.load_objects(conn, database),
+                TreeRequest::Disconnect(conn) => self.disconnect(conn),
+            }
+        }
+    }
+
+    fn details(&self, ui: &mut egui::Ui) {
+        let Some(selection) = &self.connections.selected else {
+            ui.centered_and_justified(|ui| {
+                ui.label(RichText::new(t("tree.select_hint")).weak());
+            });
+            return;
+        };
+        let Some(connection) = self
+            .connections
+            .list
+            .iter()
+            .find(|c| c.id == selection.conn())
+        else {
+            return;
+        };
+        match selection {
+            Selection::Server(_) => server_details(ui, connection),
+            Selection::Database(_, name) => database_details(ui, connection.database(name), name),
+            Selection::Object(_, database, object) => {
+                ui.heading(&object.name);
+                ui.add_space(8.0);
+                details_grid(ui, |ui| {
+                    row(
+                        ui,
+                        t("tree.kind"),
+                        kind_label(object.kind).unwrap_or(t("tree.table")),
+                    );
+                    row(ui, t("tree.database"), database);
+                    row(ui, t("tree.server"), &connection.session.name);
+                });
+            }
+        }
+    }
+
+    /// Status bar text for the current connection.
+    pub(crate) fn connection_status(&self) -> Option<String> {
+        let connection = self.connections.current()?;
+        let key = if connection.info.tls {
+            "status.connected_tls"
+        } else {
+            "status.connected"
+        };
+        Some(tf(
+            key,
+            &[
+                ("session", &connection.session.name),
+                ("server", &connection.info),
+            ],
+        ))
+    }
+
+    fn connection_failed(&mut self, error: String) {
+        if self.sessions.open {
+            self.session_connection_failed(error);
+        } else {
+            self.notice = Some(Notice {
+                text: tf("sessions.test_failed", &[("error", &error)]),
+                error: true,
+            });
+        }
+    }
+}
+
+fn connection_node(
+    ui: &mut egui::Ui,
+    connection: &OpenConnection,
+    selected: Option<&Selection>,
+    requests: &mut Vec<TreeRequest>,
+) {
+    let conn = connection.id;
+    let id = egui::Id::unique(("tree-connection", conn));
+    let state = CollapsingState::load_with_default_open(ui.ctx(), id, true);
+    state
+        .show_header(ui, |ui| {
+            let label = RichText::new(&connection.session.name).strong();
+            let response = ui
+                .selectable_label(selected == Some(&Selection::Server(conn)), label)
+                .on_hover_text(connection.info.to_string());
+            if response.clicked() {
+                requests.push(TreeRequest::Select(Selection::Server(conn)));
+            }
+            response.context_menu(|ui| {
+                if ui.button(t("tree.refresh")).clicked() {
+                    requests.push(TreeRequest::Select(Selection::Server(conn)));
+                    requests.push(TreeRequest::LoadDatabases(conn));
+                }
+                if ui.button(t("menu.disconnect")).clicked() {
+                    requests.push(TreeRequest::Disconnect(conn));
+                }
+            });
+        })
+        .body(|ui| match &connection.databases {
+            Loadable::NotLoaded => requests.push(TreeRequest::LoadDatabases(conn)),
+            Loadable::Loading(_) => loading(ui),
+            Loadable::Failed(error) => failed(ui, error),
+            Loadable::Loaded(databases) => {
+                for database in databases {
+                    database_node(ui, conn, database, selected, requests);
+                }
+            }
+        });
+}
+
+fn database_node(
+    ui: &mut egui::Ui,
+    conn: ConnId,
+    database: &DatabaseNode,
+    selected: Option<&Selection>,
+    requests: &mut Vec<TreeRequest>,
+) {
+    let id = egui::Id::unique(("tree-database", conn, &database.name));
+    let state = CollapsingState::load_with_default_open(ui.ctx(), id, false);
+    let this = Selection::Database(conn, database.name.clone());
+    let header = state.show_header(ui, |ui| {
+        let response = ui.selectable_label(selected == Some(&this), &database.name);
+        if response.clicked() {
+            requests.push(TreeRequest::Select(this.clone()));
+        }
+        response.context_menu(|ui| {
+            if ui.button(t("tree.refresh")).clicked() {
+                requests.push(TreeRequest::Select(this.clone()));
+                requests.push(TreeRequest::LoadObjects(conn, database.name.clone()));
+            }
+        });
+    });
+    header.body(|ui| match &database.objects {
+        Loadable::NotLoaded => requests.push(TreeRequest::LoadObjects(conn, database.name.clone())),
+        Loadable::Loading(_) => loading(ui),
+        Loadable::Failed(error) => failed(ui, error),
+        Loadable::Loaded(objects) if objects.is_empty() => {
+            ui.label(RichText::new(t("tree.empty")).weak().italics());
+        }
+        Loadable::Loaded(objects) => {
+            for object in objects {
+                let this = Selection::Object(conn, database.name.clone(), object.clone());
+                ui.horizontal(|ui| {
+                    if ui
+                        .selectable_label(selected == Some(&this), &object.name)
+                        .clicked()
+                    {
+                        requests.push(TreeRequest::Select(this.clone()));
+                    }
+                    if let Some(kind) = kind_label(object.kind) {
+                        ui.label(RichText::new(kind).weak().small());
+                    }
+                });
+            }
+        }
+    });
+}
+
+fn loading(ui: &mut egui::Ui) {
+    ui.horizontal(|ui| {
+        ui.spinner();
+        ui.label(RichText::new(t("tree.loading")).weak());
+    });
+}
+
+fn failed(ui: &mut egui::Ui, error: &str) {
+    ui.add(egui::Label::new(RichText::new(error).color(theme::ERROR_COLOR)).wrap());
+}
+
+fn details_grid(ui: &mut egui::Ui, add_rows: impl FnOnce(&mut egui::Ui)) {
+    egui::Grid::new("details-grid")
+        .num_columns(2)
+        .spacing([16.0, 6.0])
+        .show(ui, add_rows);
+}
+
+fn row(ui: &mut egui::Ui, label: &str, value: &str) {
+    ui.label(RichText::new(label).weak());
+    ui.label(value);
+    ui.end_row();
+}
+
+fn server_details(ui: &mut egui::Ui, connection: &OpenConnection) {
+    let session = &connection.session;
+    let info = &connection.info;
+    ui.heading(&session.name);
+    ui.add_space(8.0);
+    details_grid(ui, |ui| {
+        row(ui, t("tree.server"), &info.to_string());
+        row(ui, t("tree.version_string"), &info.version_string);
+        row(ui, t("tree.address"), &session.connect_params("").address());
+        row(ui, t("tree.user"), &session.user);
+        let tls = match session.tls_mode() {
+            TlsMode::Disabled => t("tree.tls_off"),
+            TlsMode::Unverified => t("tree.tls_unverified"),
+            TlsMode::Verified => t("tree.tls_verified"),
+        };
+        row(ui, t("tree.tls"), tls);
+        let databases = match &connection.databases {
+            Loadable::Loaded(databases) => databases.len().to_string(),
+            Loadable::Failed(_) => "–".into(),
+            _ => "…".into(),
+        };
+        row(ui, t("tree.databases"), &databases);
+    });
+}
+
+fn database_details(ui: &mut egui::Ui, node: Option<&DatabaseNode>, name: &str) {
+    ui.heading(name);
+    ui.add_space(8.0);
+    let Some(objects) = node.and_then(|n| n.objects.loaded()) else {
+        match node.map(|n| &n.objects) {
+            Some(Loadable::Failed(error)) => failed(ui, error),
+            _ => loading(ui),
+        }
+        return;
+    };
+    let count = |kind| {
+        objects
+            .iter()
+            .filter(|o| o.kind == kind)
+            .count()
+            .to_string()
+    };
+    details_grid(ui, |ui| {
+        row(ui, t("tree.tables"), &count(ObjectKind::Table));
+        row(ui, t("tree.views"), &count(ObjectKind::View));
+        row(ui, t("tree.procedures"), &count(ObjectKind::Procedure));
+        row(ui, t("tree.functions"), &count(ObjectKind::Function));
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use sondasql_core::Product;
+
+    use super::*;
+
+    fn connection(id: ConnId) -> OpenConnection {
+        OpenConnection {
+            id,
+            session: Session {
+                id: format!("s{id}"),
+                name: format!("Session {id}"),
+                ..Session::default()
+            },
+            info: ServerInfo {
+                product: Product::MySql,
+                version: "8.4.3".into(),
+                version_string: "8.4.3".into(),
+                tls: false,
+            },
+            databases: Loadable::Loaded(vec![DatabaseNode {
+                name: "testdb".into(),
+                objects: Loadable::NotLoaded,
+            }]),
+        }
+    }
+
+    #[test]
+    fn current_connection_follows_the_selection() {
+        let mut connections = Connections::default();
+        assert!(connections.current().is_none());
+        connections.list.push(connection(1));
+        assert_eq!(connections.current().map(|c| c.id), Some(1), "the only one");
+        connections.list.push(connection(2));
+        assert!(connections.current().is_none(), "two and none selected");
+        connections.selected = Some(Selection::Database(2, "testdb".into()));
+        assert_eq!(connections.current().map(|c| c.id), Some(2));
+    }
+
+    #[test]
+    fn databases_are_found_by_name() {
+        let mut conn = connection(1);
+        assert!(conn.database("testdb").is_some());
+        assert!(conn.database("other").is_none());
+        conn.database_mut("testdb").unwrap().objects = Loadable::Loading(5);
+        assert_eq!(
+            conn.database("testdb").unwrap().objects,
+            Loadable::Loading(5)
+        );
+        conn.databases = Loadable::Failed("gone".into());
+        assert!(conn.database("testdb").is_none());
+    }
+
+    #[test]
+    fn request_ids_increase() {
+        let mut connections = Connections::default();
+        let first = connections.request_id();
+        assert!(connections.request_id() > first);
+    }
+}

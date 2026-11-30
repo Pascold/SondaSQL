@@ -70,6 +70,8 @@ enum Request {
     Save,
     Delete,
     Test,
+    /// Connect with this session.
+    Open,
     Close,
 }
 
@@ -152,6 +154,7 @@ impl SondaApp {
         let mut open = true;
         let config = &self.config;
         let manager = &mut self.sessions;
+        let connecting = self.connections.connecting.is_some();
         egui::Window::new(t("sessions.title"))
             .id(egui::Id::unique("session-manager"))
             .open(&mut open)
@@ -166,8 +169,9 @@ impl SondaApp {
                     .resizable(false)
                     .exact_size(210.0)
                     .show(ui, |ui| session_list(ui, config, manager, &mut requests));
-                egui::CentralPanel::default()
-                    .show(ui, |ui| session_form(ui, manager, &mut requests));
+                egui::CentralPanel::default().show(ui, |ui| {
+                    session_form(ui, manager, connecting, &mut requests)
+                });
             });
         if !open {
             requests.push(Request::Close);
@@ -203,7 +207,44 @@ impl SondaApp {
                 }
             }
             Request::Test => self.test_session(),
+            Request::Open => self.open_session(),
         }
+    }
+
+    /// Saves pending changes, then connects with the session in the form.
+    fn open_session(&mut self) {
+        if self.connections.connecting.is_some() {
+            return;
+        }
+        let Some(draft) = &self.sessions.draft else {
+            return;
+        };
+        if draft.password_state == PasswordState::Loading || draft.build().is_err() {
+            return;
+        }
+        if draft.dirty() && !self.save_session() {
+            return;
+        }
+        let Some(draft) = &self.sessions.draft else {
+            return;
+        };
+        let Some(session) = draft.original.clone() else {
+            return;
+        };
+        let password = draft.password.clone();
+        self.sessions.test = TestState::Idle;
+        self.connect(session, &password);
+    }
+
+    /// Closes the window after a successful connect; changes are saved.
+    pub(crate) fn close_session_manager(&mut self) {
+        self.sessions.pending = None;
+        self.perform(Pending::Close);
+    }
+
+    /// Shows why connecting failed below the form.
+    pub(crate) fn session_connection_failed(&mut self, error: String) {
+        self.sessions.test = TestState::Done(Err(error));
     }
 
     /// Does `next` now, or asks first when there are unsaved changes.
@@ -516,8 +557,13 @@ fn session_list(
                     } else {
                         session.name.clone()
                     };
-                    if ui.selectable_label(selected, label).clicked() && !selected {
+                    let response = ui.selectable_label(selected, label);
+                    if response.clicked() && !selected {
                         requests.push(Request::Select(session.id.clone()));
+                    }
+                    // A double click opens the session, as in other clients.
+                    if response.double_clicked() && selected {
+                        requests.push(Request::Open);
                     }
                 }
                 if let Some(draft) = draft.filter(|d| d.original.is_none()) {
@@ -531,7 +577,12 @@ fn session_list(
         });
 }
 
-fn session_form(ui: &mut egui::Ui, manager: &mut SessionManager, requests: &mut Vec<Request>) {
+fn session_form(
+    ui: &mut egui::Ui,
+    manager: &mut SessionManager,
+    connecting: bool,
+    requests: &mut Vec<Request>,
+) {
     let Some(draft) = manager.draft.as_mut() else {
         ui.centered_and_justified(|ui| {
             ui.label(RichText::new(t("sessions.none_selected")).weak());
@@ -563,7 +614,26 @@ fn session_form(ui: &mut egui::Ui, manager: &mut SessionManager, requests: &mut 
         ui.separator();
         let running = matches!(manager.test, TestState::Running(_));
         let dirty = draft.dirty();
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
+            let can_open =
+                build.is_ok() && !connecting && draft.password_state != PasswordState::Loading;
+            let open = egui::Button::new(RichText::new(t("sessions.open")).strong());
+            if ui
+                .add_enabled(can_open, open)
+                .on_hover_text(t("sessions.open_hint"))
+                .clicked()
+            {
+                requests.push(Request::Open);
+            }
+            if ui
+                .add_enabled(
+                    build.is_ok() && dirty,
+                    egui::Button::new(t("sessions.save")),
+                )
+                .clicked()
+            {
+                requests.push(Request::Save);
+            }
             if ui
                 .add_enabled(
                     build.is_ok() && !running,
@@ -573,22 +643,17 @@ fn session_form(ui: &mut egui::Ui, manager: &mut SessionManager, requests: &mut 
             {
                 requests.push(Request::Test);
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .add_enabled(
-                        build.is_ok() && dirty,
-                        egui::Button::new(t("sessions.save")),
-                    )
-                    .clicked()
-                {
-                    requests.push(Request::Save);
-                }
-                if dirty {
-                    ui.label(RichText::new(t("sessions.unsaved")).weak());
-                }
-            });
+            if dirty {
+                ui.label(RichText::new(t("sessions.unsaved")).weak());
+            }
         });
         ui.add_space(4.0);
+        if connecting {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(t("sessions.connecting"));
+            });
+        }
         match &manager.test {
             TestState::Idle => {}
             TestState::Running(_) => {
