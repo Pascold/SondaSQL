@@ -11,7 +11,7 @@
 
 use std::path::PathBuf;
 
-use sondasql_core::{ConnectParams, Driver, Error, Product, TlsMode};
+use sondasql_core::{ConnectParams, Driver, Error, ObjectKind, Product, TlsMode};
 use sondasql_mysql::MySqlDriver;
 
 /// Connection data of one DBDock database.
@@ -93,6 +93,37 @@ async fn connects(engine: &str, product: Product, tls: TlsMode) {
     connection.close().await.expect("close");
 }
 
+/// DBDock creates sample tables and a view (`customers`, `orders`,
+/// `v_customer_summary`; older versions used Polish names), so `testdb` has
+/// at least one of each.
+async fn lists_databases_and_objects(engine: &str) {
+    let target = target(engine);
+    let mut connection = MySqlDriver
+        .connect(&params(&target, TlsMode::Disabled))
+        .await
+        .unwrap_or_else(|e| panic!("{engine}: {e}"));
+    let databases = connection.list_databases().await.expect("databases");
+    assert!(databases.contains(&target.database), "{databases:?}");
+    assert!(databases.iter().any(|d| d == "information_schema"));
+
+    let objects = connection
+        .list_objects(&target.database)
+        .await
+        .expect("objects");
+    let has = |kind| objects.iter().any(|o| o.kind == kind);
+    assert!(
+        has(ObjectKind::Table) && has(ObjectKind::View),
+        "{objects:?}"
+    );
+
+    let system = connection
+        .list_objects("information_schema")
+        .await
+        .expect("information_schema");
+    assert!(system.iter().any(|o| o.name.eq_ignore_ascii_case("TABLES")));
+    connection.close().await.expect("close");
+}
+
 async fn wrong_password_is_a_server_error(engine: &str) {
     let target = target(engine);
     let mut params = params(&target, TlsMode::Disabled);
@@ -158,4 +189,16 @@ async fn mysql_tls() {
 async fn mysql_errors() {
     wrong_password_is_a_server_error("mysql").await;
     unknown_database_is_a_server_error("mysql").await;
+}
+
+#[tokio::test]
+#[ignore = "needs the DBDock MariaDB database"]
+async fn mariadb_lists_objects() {
+    lists_databases_and_objects("mariadb").await;
+}
+
+#[tokio::test]
+#[ignore = "needs the DBDock MySQL database"]
+async fn mysql_lists_objects() {
+    lists_databases_and_objects("mysql").await;
 }
