@@ -47,8 +47,10 @@ look at its data, or write SQL and run it.
   run in the database selected in the tree. Each result opens in its own
   tab, with row count and time; `DELIMITER` works as in the `mysql` client.
   Errors point to the line. A running query can be cancelled.
-- **Structure tab**: columns, indexes, foreign keys and the `SHOW CREATE
-  TABLE` statement.
+- **Structure tab**: columns (type, null, default, extra, collation,
+  comment), indexes, foreign keys and the highlighted `CREATE` statement of
+  a table; columns and statement of a view; the statement of a procedure
+  or function. The lists can be selected and copied like data.
 - **Data editing**: edit cells, add and delete rows. SondaSQL generates the
   `UPDATE`, `INSERT` and `DELETE` statements by primary key and shows them
   before saving. Tables without a primary key are read-only.
@@ -254,7 +256,7 @@ too. See [CONTRIBUTING.md](CONTRIBUTING.md).
 - [x] Connection and object tree
 - [x] Data tab with paging, sorting and filter
 - [x] Query tab with highlighting, several result sets and cancel
-- [ ] Structure tab
+- [x] Structure tab
 - [ ] Data editing by primary key
 - [ ] Export to CSV and SQL
 - [ ] History, autocompletion, first release `v0.1.0`

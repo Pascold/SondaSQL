@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Structure tab** for tables, views, procedures and functions:
+  **Columns** with type, null, default, extra, collation and comment;
+  **Indexes** with kind (primary key, unique, index, fulltext), columns
+  (with prefix lengths such as `note(20)`) and method; **Foreign keys**
+  with their columns, the referenced table and columns, and the update and
+  delete rules; and the `CREATE` statement, highlighted, with **Copy**.
+  Views show columns and statement, routines their statement. **F5**
+  reloads it.
 - **Query tab** for every server, database and table, with one editor per
   connection: SQL highlighting (keywords, strings, numbers, comments, names
   in backticks, variables) and line numbers.
