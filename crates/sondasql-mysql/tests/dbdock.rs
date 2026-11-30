@@ -431,3 +431,135 @@ async fn mariadb_executes() {
 async fn mysql_executes() {
     executes_statements("mysql").await;
 }
+
+/// Creates two related tables, a view and a procedure in `testdb`, reads
+/// their structure and removes them again.
+async fn reads_structure(engine: &str) {
+    use mysql_async::prelude::Queryable;
+
+    let target = target(engine);
+    let opts = mysql_async::OptsBuilder::default()
+        .ip_or_hostname("127.0.0.1")
+        .tcp_port(target.port)
+        .user(Some(target.user.clone()))
+        .pass(Some(target.password.clone()))
+        .db_name(Some(target.database.clone()))
+        .prefer_socket(false);
+    let mut setup = mysql_async::Conn::new(opts)
+        .await
+        .expect("setup connection");
+    let cleanup = "DROP VIEW IF EXISTS sondasql_v; DROP PROCEDURE IF EXISTS sondasql_p; \
+                   DROP TABLE IF EXISTS sondasql_child; DROP TABLE IF EXISTS sondasql_parent;";
+    setup.query_drop(cleanup).await.expect("cleanup before");
+    setup
+        .query_drop(
+            "CREATE TABLE sondasql_parent (
+               id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+               code VARCHAR(10) NOT NULL,
+               UNIQUE KEY uq_code (code)
+             ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4;
+             CREATE TABLE sondasql_child (
+               id INT NOT NULL,
+               parent_id INT UNSIGNED NULL DEFAULT NULL COMMENT 'owner',
+               last_name VARCHAR(40) NOT NULL DEFAULT 'x',
+               first_name VARCHAR(40) NULL,
+               PRIMARY KEY (id),
+               KEY idx_name (last_name, first_name),
+               CONSTRAINT fk_parent FOREIGN KEY (parent_id) REFERENCES sondasql_parent (id)
+                 ON DELETE CASCADE
+             ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4;
+             CREATE VIEW sondasql_v AS SELECT id, code FROM sondasql_parent;
+             CREATE PROCEDURE sondasql_p() SELECT 1;",
+        )
+        .await
+        .expect("create the test objects");
+
+    let mut connection = MySqlDriver
+        .connect(&params(&target, TlsMode::Disabled))
+        .await
+        .unwrap_or_else(|e| panic!("{engine}: {e}"));
+    let db = target.database.as_str();
+
+    let columns = connection
+        .table_columns(db, "sondasql_child")
+        .await
+        .expect("columns");
+    let names: Vec<_> = columns.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["id", "parent_id", "last_name", "first_name"]);
+    assert!(columns[1].data_type.starts_with("int"), "{columns:?}");
+    assert!(columns[1].data_type.contains("unsigned"));
+    assert!(!columns[0].nullable && columns[1].nullable);
+    assert_eq!(columns[1].comment, "owner");
+    assert!(columns[2].default.as_deref().unwrap().contains('x'));
+    assert!(columns[2].collation.is_some());
+
+    let indexes = connection
+        .table_indexes(db, "sondasql_child")
+        .await
+        .expect("indexes");
+    assert!(indexes[0].primary, "{indexes:?}");
+    let by_name = |name: &str| indexes.iter().find(|i| i.name == name).cloned();
+    assert_eq!(
+        by_name("idx_name").expect("idx_name").columns,
+        ["last_name", "first_name"]
+    );
+    let parent_indexes = connection
+        .table_indexes(db, "sondasql_parent")
+        .await
+        .expect("parent indexes");
+    assert!(parent_indexes
+        .iter()
+        .any(|i| i.name == "uq_code" && i.unique));
+
+    let keys = connection
+        .table_foreign_keys(db, "sondasql_child")
+        .await
+        .expect("foreign keys");
+    assert_eq!(keys.len(), 1, "{keys:?}");
+    assert_eq!(keys[0].name, "fk_parent");
+    assert_eq!(keys[0].columns, ["parent_id"]);
+    assert_eq!(keys[0].referenced_table, "sondasql_parent");
+    assert_eq!(keys[0].referenced_columns, ["id"]);
+    assert_eq!(keys[0].on_delete, "CASCADE");
+
+    let table = connection
+        .create_statement(db, "sondasql_child", ObjectKind::Table)
+        .await
+        .expect("create table");
+    assert!(
+        table.starts_with("CREATE TABLE `sondasql_child`"),
+        "{table}"
+    );
+    assert!(table.contains("fk_parent"));
+    let view = connection
+        .create_statement(db, "sondasql_v", ObjectKind::View)
+        .await
+        .expect("create view");
+    assert!(view.contains("VIEW `sondasql_v`"), "{view}");
+    let procedure = connection
+        .create_statement(db, "sondasql_p", ObjectKind::Procedure)
+        .await
+        .expect("create procedure");
+    assert!(procedure.contains("PROCEDURE `sondasql_p`"), "{procedure}");
+    let view_columns = connection
+        .table_columns(db, "sondasql_v")
+        .await
+        .expect("view columns");
+    assert_eq!(view_columns.len(), 2);
+
+    connection.close().await.expect("close");
+    setup.query_drop(cleanup).await.expect("cleanup after");
+    setup.disconnect().await.expect("disconnect");
+}
+
+#[tokio::test]
+#[ignore = "needs the DBDock MariaDB database"]
+async fn mariadb_reads_structure() {
+    reads_structure("mariadb").await;
+}
+
+#[tokio::test]
+#[ignore = "needs the DBDock MySQL database"]
+async fn mysql_reads_structure() {
+    reads_structure("mysql").await;
+}
