@@ -350,6 +350,13 @@ pub trait Connection: Send {
         max_rows: usize,
     ) -> BoxFuture<'a, Result<Vec<QueryOutcome>, Error>>;
 
+    /// Every (table, column) of `database`, for completing names in the
+    /// editor: tables by name, columns in their order.
+    fn database_columns<'a>(
+        &'a mut self,
+        database: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<(String, String)>, Error>>;
+
     /// Columns of a table or view, in their order.
     fn table_columns<'a>(
         &'a mut self,

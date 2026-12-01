@@ -366,6 +366,18 @@ impl Connection for MySqlConnection {
         })
     }
 
+    fn database_columns<'a>(
+        &'a mut self,
+        database: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<(String, String)>, Error>> {
+        Box::pin(async move {
+            self.conn
+                .exec(structure::DATABASE_COLUMNS_SQL, (database,))
+                .await
+                .map_err(|e| map_error(e, &self.address))
+        })
+    }
+
     fn table_columns<'a>(
         &'a mut self,
         database: &'a str,

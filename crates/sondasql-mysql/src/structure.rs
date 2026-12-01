@@ -8,6 +8,11 @@ pub(crate) const COLUMNS_SQL: &str =
      EXTRA, COLLATION_NAME, COLUMN_COMMENT FROM information_schema.COLUMNS \
      WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? ORDER BY ORDINAL_POSITION";
 
+/// Every column of a database, for name completion.
+pub(crate) const DATABASE_COLUMNS_SQL: &str =
+    "SELECT TABLE_NAME, COLUMN_NAME FROM information_schema.COLUMNS \
+     WHERE TABLE_SCHEMA = ? ORDER BY TABLE_NAME, ORDINAL_POSITION";
+
 /// `COLUMN_NAME` is empty for expression indexes of MySQL 8, which keep
 /// the expression in `EXPRESSION`; MariaDB has no such column, so the
 /// expression is not read and shown as `(expression)`.

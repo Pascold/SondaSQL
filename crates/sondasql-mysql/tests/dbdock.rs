@@ -541,6 +541,18 @@ async fn reads_structure(engine: &str) {
         .await
         .expect("create procedure");
     assert!(procedure.contains("PROCEDURE `sondasql_p`"), "{procedure}");
+    let all = connection
+        .database_columns(db)
+        .await
+        .expect("database columns");
+    let child: Vec<&str> = all
+        .iter()
+        .filter(|(table, _)| table == "sondasql_child")
+        .map(|(_, column)| column.as_str())
+        .collect();
+    assert_eq!(child, ["id", "parent_id", "last_name", "first_name"]);
+    assert!(all.iter().any(|(table, _)| table == "sondasql_v"));
+
     let view_columns = connection
         .table_columns(db, "sondasql_v")
         .await

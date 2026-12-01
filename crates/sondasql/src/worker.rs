@@ -86,6 +86,12 @@ pub enum Command {
         name: String,
         kind: ObjectKind,
     },
+    /// Tables and columns of `database`, for completing names.
+    LoadCompletions {
+        conn: ConnId,
+        request: RequestId,
+        database: String,
+    },
     /// Runs the statements of edited rows in one transaction. Each must
     /// change exactly one row, or everything is rolled back.
     ApplyEdits {
@@ -153,6 +159,13 @@ pub enum Event {
         request: RequestId,
         result: Result<TableStructure, String>,
     },
+    Completions {
+        conn: ConnId,
+        request: RequestId,
+        database: String,
+        /// (table, column) pairs.
+        result: Result<Vec<(String, String)>, String>,
+    },
     EditsApplied {
         conn: ConnId,
         request: RequestId,
@@ -196,6 +209,10 @@ enum ConnCommand {
         database: String,
         name: String,
         kind: ObjectKind,
+    },
+    LoadCompletions {
+        request: RequestId,
+        database: String,
     },
     ApplyEdits {
         request: RequestId,
@@ -422,6 +439,24 @@ async fn dispatch(
                     });
                 }
             }
+            Command::LoadCompletions {
+                conn,
+                request,
+                database,
+            } => {
+                let work = ConnCommand::LoadCompletions {
+                    request,
+                    database: database.clone(),
+                };
+                if !queue(&connections, conn, work) {
+                    emitter.emit(Event::Completions {
+                        conn,
+                        request,
+                        database,
+                        result: Err(NOT_CONNECTED.into()),
+                    });
+                }
+            }
             Command::ApplyEdits {
                 conn,
                 request,
@@ -551,6 +586,18 @@ async fn run_connection(
                 emitter.emit(Event::Page {
                     conn,
                     request,
+                    result,
+                });
+            }
+            ConnCommand::LoadCompletions { request, database } => {
+                let result = connection
+                    .database_columns(&database)
+                    .await
+                    .map_err(|e| e.to_string());
+                emitter.emit(Event::Completions {
+                    conn,
+                    request,
+                    database,
                     result,
                 });
             }
@@ -746,6 +793,7 @@ async fn handle(command: Command, secrets: Arc<dyn SecretStore>) -> Option<Event
         | Command::Execute { .. }
         | Command::LoadStructure { .. }
         | Command::ApplyEdits { .. }
+        | Command::LoadCompletions { .. }
         | Command::Cancel { .. } => return None,
     };
     Some(event)
