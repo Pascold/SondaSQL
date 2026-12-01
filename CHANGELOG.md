@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Name completion** in the Query tab: **Ctrl+Space** lists the tables,
+  columns and keywords that start with the word under the cursor, and a
+  dot after a table name lists its columns. **Up**, **Down**, **Enter** or
+  **Tab** and **Esc** work the list; names that need it are put in
+  backticks. The names load in the background for the database the editor
+  runs in and again after `CREATE`, `ALTER`, `DROP` or `RENAME` and F5.
+- **Query history** (View > Query history, **Ctrl+H**, or **History…** in
+  the Query tab): every statement run, with session, database and age,
+  newest first, with a filter. A click adds the statement to the end of
+  the editor. The last 500 are kept in `history.toml` in the data folder.
+- Shortcuts **Ctrl+O** (session manager) and **Ctrl+T** (Query tab of the
+  current connection); the menus show them.
+- Quitting with unsaved changes in the Data tab asks first.
+- Connections are closed properly when SondaSQL quits, so the server does
+  not log them as aborted.
 - **Export…** in the Data tab (the rows of the shown page) and next to a
   query result: **CSV** with comma, semicolon or tab, column names in the
   first line, NULL as an empty field or the word NULL, and optionally a

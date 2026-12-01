@@ -58,7 +58,10 @@ look at its data, or write SQL and run it.
 - **Export**: the rows of the Data tab or a query result to CSV (comma,
   semicolon or tab, optionally with a BOM for Excel) or SQL `INSERT`
   statements, as a file or to the clipboard.
-- **Query history** and basic autocompletion of table and column names.
+- **Query history** (Ctrl+H): every statement run, with session, database
+  and time, searchable; a click puts it back into the editor.
+- **Name completion** (Ctrl+Space, or a dot after a table name): tables,
+  columns and keywords of the database the editor runs in.
 - **Large tables** stay smooth: only the visible rows of the grid are drawn.
 - English and Polish UI, light and dark theme, one executable, no installer.
 
@@ -66,8 +69,8 @@ look at its data, or write SQL and run it.
 
 | Database | Versions | Status |
 |---|---|---|
-| MariaDB | 10.6 and newer | In development (0.1.0) |
-| MySQL | 8.0 and newer | In development (0.1.0) |
+| MariaDB | 10.6 and newer | Supported |
+| MySQL | 8.0 and newer | Supported |
 | PostgreSQL | — | Planned |
 | SQLite | — | Planned |
 | MS SQL Server | — | Planned |
@@ -121,7 +124,8 @@ gh attestation verify sondasql-vX.Y.Z-windows-x86_64.exe --repo Pascold/SondaSQL
    the connection.
 4. Expand a database and click a table. **Data** shows its rows,
    **Structure** its columns, indexes and foreign keys.
-5. Open the **Query** tab, write SQL and press **F9** to run it.
+5. Open the **Query** tab (Ctrl+T), write SQL and press **F9** to run it.
+   **Ctrl+Space** completes table and column names.
 
 > **Never use production credentials while you try SondaSQL.** Point it at a
 > test database first, for example one started with
@@ -136,8 +140,9 @@ gh attestation verify sondasql-vX.Y.Z-windows-x86_64.exe --repo Pascold/SondaSQL
 | macOS | `~/Library/Application Support/SondaSQL` |
 | Linux | `~/.config/sondasql` |
 
-It contains `config.toml` with the settings and the sessions, and
-`window.ron` with the window size and position. Passwords are not stored
+It contains `config.toml` with the settings and the sessions,
+`history.toml` with the last 500 statements run, and `window.ron` with the
+window size and position. Passwords are not stored
 there; they are in the system password store under the service name
 `SondaSQL`. Set the environment variable `SONDASQL_HOME` to use another
 folder.
@@ -154,8 +159,10 @@ says so in the status bar and keeps the old file as `config.toml.bak`.
 | **Ctrl+Enter** | Run the statement under the cursor |
 | **Esc** (while running) | Cancel the running query |
 | **F5** | Refresh the selected tree node or the Data tab |
-| **Ctrl+T** | New query tab |
-| **Ctrl+W** | Close the current tab |
+| **Ctrl+Space** | Complete a table, column or keyword name in the editor |
+| **Ctrl+T** | Show the Query tab of the current connection |
+| **Ctrl+H** | Query history |
+| **Ctrl+O** | Session manager |
 | **Ctrl+C** | Copy the selected cell or rows |
 | **Click**, **Shift+click**, **Ctrl+click** on a row number | Select rows |
 | **Ctrl+,** | Settings (language, theme) |
@@ -270,7 +277,7 @@ too. See [CONTRIBUTING.md](CONTRIBUTING.md).
 - [x] Structure tab
 - [x] Data editing by primary key
 - [x] Export to CSV and SQL
-- [ ] History, autocompletion, first release `v0.1.0`
+- [x] History, autocompletion, first release `v0.1.0`
 
 Later: PostgreSQL, SQLite, MS SQL Server, Firebird / InterBase, MongoDB,
 Redis, SSH tunnel, database dump and import.
