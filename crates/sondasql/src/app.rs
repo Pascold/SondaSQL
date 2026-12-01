@@ -62,6 +62,10 @@ pub struct SondaApp {
     pub(crate) export_options: ExportOptions,
     pub(crate) history: History,
     pub(crate) history_window: HistoryWindow,
+    /// Quitting waits for an answer about unsaved changes.
+    quit_asked: bool,
+    /// The user chose to quit anyway.
+    quit_confirmed: bool,
 }
 
 impl SondaApp {
@@ -104,6 +108,8 @@ impl SondaApp {
             export_options: ExportOptions::default(),
             history: History::load(paths_history),
             history_window: HistoryWindow::default(),
+            quit_asked: false,
+            quit_confirmed: false,
         };
         crate::ui::theme::apply_style(&cc.egui_ctx);
         app.apply_theme(&cc.egui_ctx);
@@ -161,6 +167,57 @@ impl SondaApp {
         }
     }
 
+    /// Keeps the window open while the Data tab has unsaved changes and
+    /// asks first.
+    fn guard_quit(&mut self, ctx: &egui::Context) {
+        let closing = ctx.input(|input| input.viewport().close_requested());
+        let unsaved = self
+            .connections
+            .data
+            .as_ref()
+            .is_some_and(|view| view.has_edits());
+        if closing && unsaved && !self.quit_confirmed {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.quit_asked = true;
+        }
+    }
+
+    fn quit_modal(&mut self, ctx: &egui::Context) {
+        if !self.quit_asked {
+            return;
+        }
+        let mut choice = None;
+        let modal = egui::Modal::new(egui::Id::unique("quit-unsaved")).show(ctx, |ui| {
+            ui.set_max_width(420.0);
+            ui.heading(t("quit.title"));
+            ui.add_space(6.0);
+            ui.label(t("quit.text"));
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                let quit = egui::Button::new(
+                    egui::RichText::new(t("quit.discard")).color(crate::ui::theme::ERROR_COLOR),
+                );
+                if ui.add(quit).clicked() {
+                    choice = Some(true);
+                }
+                if ui.button(t("common.cancel")).clicked() {
+                    choice = Some(false);
+                }
+            });
+        });
+        if modal.should_close() && choice.is_none() {
+            choice = Some(false);
+        }
+        match choice {
+            Some(true) => {
+                self.quit_asked = false;
+                self.quit_confirmed = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            Some(false) => self.quit_asked = false,
+            None => {}
+        }
+    }
     fn apply(&mut self, ctx: &egui::Context, action: Action) {
         match action {
             Action::OpenSettings => self.settings_open = true,
@@ -235,6 +292,7 @@ impl eframe::App for SondaApp {
         let ctx = ui.ctx().clone();
         let mut actions = Vec::new();
         self.process_events();
+        self.guard_quit(&ctx);
 
         crate::ui::shortcuts(&ctx, &mut actions);
         self.menu_bar(ui, &mut actions);
@@ -249,6 +307,7 @@ impl eframe::App for SondaApp {
         self.about_window(&ctx);
         self.export_window(&ctx);
         self.history_window(&ctx);
+        self.quit_modal(&ctx);
 
         for action in actions {
             self.apply(&ctx, action);

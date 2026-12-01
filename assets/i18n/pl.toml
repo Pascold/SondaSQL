@@ -284,3 +284,8 @@ hours_ago = "{n} godz. temu"
 days_ago = "{n} dni temu"
 no_connection = "Najpierw otwórz połączenie; zapytanie trafi do jego karty Zapytanie."
 save_failed = "Nie udało się zapisać historii zapytań: {error}"
+
+[quit]
+title = "Zamknąć bez zapisania zmian?"
+text = "Karta Dane ma niezapisane zmiany. Zamknięcie programu je odrzuci."
+discard = "Odrzuć i zamknij"
