@@ -563,3 +563,99 @@ async fn mariadb_reads_structure() {
 async fn mysql_reads_structure() {
     reads_structure("mysql").await;
 }
+
+/// Generated INSERT, UPDATE and DELETE statements write exactly what was
+/// asked, also for texts with quotes, backslashes and line breaks.
+async fn applies_row_edits(engine: &str) {
+    use sondasql_core::edit::{statement, RowEdit};
+    use sondasql_core::{QueryOutcome, Value};
+
+    let target = target(engine);
+    let mut connection = MySqlDriver
+        .connect(&params(&target, TlsMode::Disabled))
+        .await
+        .unwrap_or_else(|e| panic!("{engine}: {e}"));
+    let db = target.database.clone();
+    let table = "sondasql_edit_test";
+    let dialect = MySqlDriver.dialect();
+    connection
+        .execute(&format!("DROP TABLE IF EXISTS {table}"), 1)
+        .await
+        .expect("drop before");
+    connection
+        .execute(
+            &format!(
+                "CREATE TABLE {db}.{table} (id INT PRIMARY KEY, txt TEXT, n INT) \
+                 DEFAULT CHARSET = utf8mb4"
+            ),
+            1,
+        )
+        .await
+        .expect("create");
+    let tricky = "it's \\ a \"test\"\nZażółć";
+    let affected = |outcomes: Vec<QueryOutcome>| match outcomes.as_slice() {
+        [QueryOutcome::Affected { rows, .. }] => *rows,
+        other => panic!("{other:?}"),
+    };
+    let sql = |edit: RowEdit| statement(dialect, &db, table, &edit);
+
+    let insert = sql(RowEdit::Insert {
+        values: vec![
+            ("id".into(), Value::Int(1)),
+            ("txt".into(), Value::Text(tricky.into())),
+        ],
+    });
+    assert_eq!(
+        affected(connection.execute(&insert, 1).await.expect("insert")),
+        1
+    );
+    let key = vec![("id".to_owned(), Value::Int(1))];
+    // Same value again: found rows count, so this is still one row.
+    let update = sql(RowEdit::Update {
+        key: key.clone(),
+        set: vec![("txt".into(), Value::Text(tricky.into()))],
+    });
+    assert_eq!(
+        affected(connection.execute(&update, 1).await.expect("update")),
+        1
+    );
+    let set_null = sql(RowEdit::Update {
+        key: key.clone(),
+        set: vec![("n".into(), Value::Null)],
+    });
+    connection.execute(&set_null, 1).await.expect("set null");
+
+    let outcomes = connection
+        .execute(&format!("SELECT txt, n FROM {db}.{table} WHERE id = 1"), 1)
+        .await
+        .expect("select");
+    match &outcomes[0] {
+        QueryOutcome::Rows { rows, .. } => {
+            assert_eq!(rows.rows[0], vec![Value::Text(tricky.into()), Value::Null]);
+        }
+        other => panic!("{other:?}"),
+    }
+
+    let delete = sql(RowEdit::Delete { key });
+    assert_eq!(
+        affected(connection.execute(&delete, 1).await.expect("delete")),
+        1
+    );
+    connection
+        .execute(&format!("DROP TABLE {db}.{table}"), 1)
+        .await
+        .expect("drop after");
+    connection.close().await.expect("close");
+}
+
+#[tokio::test]
+#[ignore = "needs the DBDock MariaDB database"]
+async fn mariadb_applies_row_edits() {
+    applies_row_edits("mariadb").await;
+}
+
+#[tokio::test]
+#[ignore = "needs the DBDock MySQL database"]
+async fn mysql_applies_row_edits() {
+    applies_row_edits("mysql").await;
+}
