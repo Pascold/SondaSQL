@@ -18,6 +18,7 @@ use sondasql_core::{
     TableStructure,
 };
 use tokio::sync::mpsc as tokio_mpsc;
+use tokio::task::JoinSet;
 
 use crate::secrets::SecretStore;
 
@@ -53,6 +54,8 @@ pub enum Command {
     Disconnect {
         conn: ConnId,
     },
+    /// Closes every connection and stops the worker.
+    Shutdown,
     ListDatabases {
         conn: ConnId,
         request: RequestId,
@@ -255,6 +258,8 @@ impl Emitter {
 pub struct Worker {
     commands: tokio_mpsc::UnboundedSender<Command>,
     events: mpsc::Receiver<Event>,
+    /// Signals that the runtime thread has closed the connections.
+    stopped: mpsc::Receiver<()>,
 }
 
 impl Worker {
@@ -271,16 +276,21 @@ impl Worker {
             .build()?;
         let (command_tx, command_rx) = tokio_mpsc::unbounded_channel::<Command>();
         let (event_tx, event_rx) = mpsc::channel();
+        let (stopped_tx, stopped_rx) = mpsc::channel();
         let emitter = Emitter {
             events: event_tx,
             wake: Arc::new(wake),
         };
         std::thread::Builder::new()
             .name("sondasql-runtime".into())
-            .spawn(move || runtime.block_on(dispatch(command_rx, emitter, secrets)))?;
+            .spawn(move || {
+                runtime.block_on(dispatch(command_rx, emitter, secrets));
+                let _ = stopped_tx.send(());
+            })?;
         Ok(Self {
             commands: command_tx,
             events: event_rx,
+            stopped: stopped_rx,
         })
     }
 
@@ -303,7 +313,22 @@ impl Worker {
     }
 }
 
+impl Drop for Worker {
+    /// Closes the connections properly, so the server does not log them
+    /// as aborted when the app quits.
+    fn drop(&mut self) {
+        if self.commands.send(Command::Shutdown).is_ok() {
+            let _ = self
+                .stopped
+                .recv_timeout(SHUTDOWN_WAIT + Duration::from_secs(1));
+        }
+    }
+}
+
 const NOT_CONNECTED: &str = "the connection is closed";
+
+/// How long the exit waits for the connections to close.
+const SHUTDOWN_WAIT: Duration = Duration::from_secs(2);
 
 /// Hands every command to a task. Connections keep a queue each; when the
 /// UI goes away, the loop ends and the runtime closes everything.
@@ -313,8 +338,11 @@ async fn dispatch(
     secrets: Arc<dyn SecretStore>,
 ) {
     let mut connections: HashMap<ConnId, ConnHandle> = HashMap::new();
+    let mut tasks = JoinSet::new();
     while let Some(command) = commands.recv().await {
+        while tasks.try_join_next().is_some() {}
         match command {
+            Command::Shutdown => break,
             Command::Connect {
                 conn,
                 driver,
@@ -338,7 +366,7 @@ async fn dispatch(
                     emitter.clone(),
                 );
                 connections.insert(conn, handle);
-                tokio::spawn(task);
+                tasks.spawn(task);
             }
             Command::Disconnect { conn } => {
                 // Dropping the queue ends the task, which then disconnects.
@@ -502,6 +530,16 @@ async fn dispatch(
                 });
             }
         }
+    }
+    // Dropping the queues ends the connection tasks, which close their
+    // connections; a statement still running is not waited for long.
+    connections.clear();
+    let all_closed = async { while tasks.join_next().await.is_some() {} };
+    if tokio::time::timeout(SHUTDOWN_WAIT, all_closed)
+        .await
+        .is_err()
+    {
+        tracing::warn!("connections still busy at exit are cut off");
     }
 }
 
@@ -787,6 +825,7 @@ async fn handle(command: Command, secrets: Arc<dyn SecretStore>) -> Option<Event
         }
         Command::Connect { .. }
         | Command::Disconnect { .. }
+        | Command::Shutdown
         | Command::ListDatabases { .. }
         | Command::ListObjects { .. }
         | Command::SelectPage { .. }
