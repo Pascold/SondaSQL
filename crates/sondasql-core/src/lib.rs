@@ -3,6 +3,7 @@
 //! interface only knows this crate.
 
 pub mod edit;
+pub mod export;
 
 use std::fmt;
 use std::future::Future;
