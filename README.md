@@ -23,9 +23,6 @@ databases, in the spirit of HeidiSQL. It starts fast, never freezes while a
 query runs and needs no installer or runtime. You connect, pick a table and
 look at its data, or write SQL and run it.
 
-> **SondaSQL is in early development.** There is no release yet. This README
-> describes version 0.1.0; the [Roadmap](#roadmap) shows which parts are done.
-
 ## Features
 
 - **Session manager**: save connections with host, port, user, default
