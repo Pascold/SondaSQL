@@ -574,7 +574,7 @@ fn update_popup(
                 editor.popup = None;
             }
         }
-        None if changed && editor.text[..cursor].ends_with('.') => {
+        None if changed && after_dot(&editor.text[..cursor]) => {
             let names = editor.names_of(database);
             editor.popup =
                 complete::suggest(&editor.text, cursor, &names, false).map(|suggestions| Popup {
@@ -585,6 +585,14 @@ fn update_popup(
         }
         None => {}
     }
+}
+
+/// Whether the word being typed follows a dot, as in `orders.st`. Fast
+/// typing can bring the dot and the next letters in one frame.
+fn after_dot(before_cursor: &str) -> bool {
+    before_cursor
+        .trim_end_matches(|c: char| c.is_alphanumeric() || c == '_' || c == '$')
+        .ends_with('.')
 }
 
 /// The completion list under the word being completed.
@@ -868,6 +876,16 @@ mod tests {
 
     fn texts(statements: Vec<RunStatement>) -> Vec<(String, usize)> {
         statements.into_iter().map(|s| (s.text, s.line)).collect()
+    }
+
+    #[test]
+    fn completion_opens_after_a_dot() {
+        assert!(after_dot("SELECT orders."));
+        assert!(after_dot("SELECT orders.st"));
+        assert!(!after_dot("SELECT st"));
+        assert!(!after_dot("SELECT orders. "));
+        assert!(changes_names("  alter TABLE t ADD c INT"));
+        assert!(!changes_names("SELECT 1"));
     }
 
     #[test]
