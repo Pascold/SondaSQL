@@ -4,6 +4,7 @@ pub mod about;
 pub mod data;
 pub mod export;
 pub mod grid;
+pub mod history;
 pub mod query;
 pub mod sessions;
 pub mod settings;
@@ -90,6 +91,9 @@ impl SondaApp {
                         .clicked()
                     {
                         actions.push(Action::Refresh);
+                    }
+                    if ui.button(t("history.menu")).clicked() {
+                        actions.push(Action::OpenHistory);
                     }
                     ui.separator();
                     ui.menu_button(t("menu.theme"), |ui| {

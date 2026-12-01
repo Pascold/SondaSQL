@@ -35,6 +35,11 @@ impl AppPaths {
         self.base.join("config.toml")
     }
 
+    /// Statements run in the Query tab.
+    pub fn history_file(&self) -> PathBuf {
+        self.base.join("history.toml")
+    }
+
     /// Window size and position, written by eframe.
     pub fn window_file(&self) -> PathBuf {
         self.base.join("window.ron")

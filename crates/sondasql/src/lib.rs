@@ -6,6 +6,7 @@ pub mod app;
 pub mod clipboard;
 pub mod config;
 pub mod drivers;
+pub mod history;
 pub mod i18n;
 pub mod paths;
 pub mod secrets;

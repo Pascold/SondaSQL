@@ -38,6 +38,7 @@ pub enum QueryRequest {
     Cancel,
     /// Open the export window with result number `k` (counted from 0).
     Export(usize),
+    OpenHistory,
 }
 
 /// A statement as it is sent, with the editor line it starts on.
@@ -236,6 +237,19 @@ impl QueryEditor {
         }
     }
 
+    /// Adds `sql` as a statement at the end of the editor.
+    pub fn append(&mut self, sql: &str) {
+        if !self.text.is_empty() && !self.text.ends_with('\n') {
+            self.text.push('\n');
+        }
+        let sql = sql.trim_end();
+        self.text.push_str(sql);
+        if !sql.ends_with(';') {
+            self.text.push(';');
+        }
+        self.text.push('\n');
+    }
+
     /// Result number `k` with rows of the last run, for exporting.
     pub fn result(&self, k: usize) -> Option<&sondasql_core::ResultSet> {
         let run = self.run.as_ref()?;
@@ -298,6 +312,13 @@ pub fn show(
             .clicked()
         {
             requests.push(QueryRequest::Cancel);
+        }
+        if ui
+            .button(t("history.open"))
+            .on_hover_text(t("history.open_hint"))
+            .clicked()
+        {
+            requests.push(QueryRequest::OpenHistory);
         }
         ui.separator();
         let database = database.map_or_else(|| t("query.no_database").to_owned(), str::to_owned);
@@ -613,6 +634,17 @@ mod tests {
             texts(selected.statements(RunMode::Selection)),
             [("SELECT\n 3".to_owned(), 3)]
         );
+    }
+
+    #[test]
+    fn appending_statements() {
+        let mut full = editor("SELECT 1", (0, 0));
+        full.append("SELECT 2  ");
+        full.append("SELECT 3;");
+        assert_eq!(full.text, "SELECT 1\nSELECT 2;\nSELECT 3;\n");
+        let mut empty = editor("", (0, 0));
+        empty.append("SELECT 4");
+        assert_eq!(empty.text, "SELECT 4;\n");
     }
 
     #[test]

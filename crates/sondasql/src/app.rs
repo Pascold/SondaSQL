@@ -3,10 +3,12 @@
 use std::sync::Arc;
 
 use crate::config::{self, AppConfig, ConfigError, Language, Theme};
+use crate::history::History;
 use crate::i18n::{self, t, tf};
 use crate::paths::AppPaths;
 use crate::secrets::KeyringStore;
 use crate::ui::export::{ExportDialog, ExportOptions};
+use crate::ui::history::HistoryWindow;
 use crate::ui::sessions::SessionManager;
 use crate::ui::tree::Connections;
 use crate::worker::{Command, Event, Worker};
@@ -18,6 +20,7 @@ const LOGO: &[u8] = include_bytes!("../../../assets/icon/sondasql-128.png");
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     OpenSessionManager,
+    OpenHistory,
     /// F5: reload what the selected tree node shows.
     Refresh,
     /// Close the connection of the selected tree node.
@@ -55,6 +58,8 @@ pub struct SondaApp {
     /// The open export window, if any.
     pub(crate) export: Option<ExportDialog>,
     pub(crate) export_options: ExportOptions,
+    pub(crate) history: History,
+    pub(crate) history_window: HistoryWindow,
 }
 
 impl SondaApp {
@@ -82,6 +87,7 @@ impl SondaApp {
                 }
             };
 
+        let paths_history = paths.as_ref().map(AppPaths::history_file);
         let mut app = Self {
             paths,
             config,
@@ -94,6 +100,8 @@ impl SondaApp {
             connections: Connections::default(),
             export: None,
             export_options: ExportOptions::default(),
+            history: History::load(paths_history),
+            history_window: HistoryWindow::default(),
         };
         crate::ui::theme::apply_style(&cc.egui_ctx);
         app.apply_theme(&cc.egui_ctx);
@@ -156,6 +164,7 @@ impl SondaApp {
             Action::OpenSettings => self.settings_open = true,
             Action::OpenAbout => self.about_open = true,
             Action::OpenSessionManager => self.open_session_manager(),
+            Action::OpenHistory => self.history_window.open = true,
             Action::Refresh => self.refresh(),
             Action::Disconnect => self.disconnect_selected(),
             Action::SetLanguage(language) => {
@@ -234,6 +243,7 @@ impl eframe::App for SondaApp {
         self.settings_window(&ctx, &mut actions);
         self.about_window(&ctx);
         self.export_window(&ctx);
+        self.history_window(&ctx);
 
         for action in actions {
             self.apply(&ctx, action);

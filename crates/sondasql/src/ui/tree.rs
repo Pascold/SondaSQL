@@ -903,6 +903,7 @@ impl SondaApp {
         };
         let conn = selection.conn();
         match request {
+            QueryRequest::OpenHistory => self.history_window.open = true,
             QueryRequest::Export(k) => {
                 let Some(rows) = self
                     .connections
@@ -950,11 +951,21 @@ impl SondaApp {
                 let statements = editor.statements(mode);
                 let texts: Vec<String> = statements.iter().map(|s| s.text.clone()).collect();
                 let nothing = texts.is_empty();
+                let session = self
+                    .connections
+                    .list
+                    .iter()
+                    .find(|c| c.id == conn)
+                    .map(|c| c.session.name.clone())
+                    .unwrap_or_default();
                 editor.start(QueryRun::new(request, database.clone(), statements));
                 if nothing {
                     editor.finished(request, false);
                     return;
                 }
+                self.history
+                    .add(crate::history::now(), &session, database.as_deref(), &texts);
+                self.save_history();
                 self.send(Command::Execute {
                     conn,
                     request,
@@ -964,6 +975,27 @@ impl SondaApp {
                 });
             }
         }
+    }
+
+    /// Puts `sql` at the end of the current connection's editor and shows
+    /// the Query tab.
+    pub(crate) fn insert_into_editor(&mut self, sql: &str) {
+        let Some(conn) = self.connections.current().map(|c| c.id) else {
+            self.notice = Some(Notice {
+                text: t("history.no_connection").to_owned(),
+                error: false,
+            });
+            return;
+        };
+        if self.connections.selected.is_none() {
+            self.connections.selected = Some(Selection::Server(conn));
+        }
+        self.connections
+            .queries
+            .entry(conn)
+            .or_insert_with(|| QueryEditor::new(conn))
+            .append(sql);
+        self.connections.tab = ObjectTab::Query;
     }
 
     /// Status bar text for the current connection.
