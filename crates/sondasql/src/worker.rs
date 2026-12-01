@@ -86,6 +86,13 @@ pub enum Command {
         name: String,
         kind: ObjectKind,
     },
+    /// Runs the statements of edited rows in one transaction. Each must
+    /// change exactly one row, or everything is rolled back.
+    ApplyEdits {
+        conn: ConnId,
+        request: RequestId,
+        statements: Vec<String>,
+    },
     /// Stops the statement the connection runs and skips the rest of the
     /// running [`Command::Execute`].
     Cancel {
@@ -146,10 +153,28 @@ pub enum Event {
         request: RequestId,
         result: Result<TableStructure, String>,
     },
+    EditsApplied {
+        conn: ConnId,
+        request: RequestId,
+        /// How many statements ran.
+        result: Result<usize, EditError>,
+    },
     CancelFailed {
         conn: ConnId,
         error: String,
     },
+}
+
+/// Why saving edits failed; everything was rolled back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EditError {
+    /// The server refused a statement (`index` counts from 0).
+    Statement { index: usize, message: String },
+    /// A statement changed another number of rows than one, for example
+    /// because someone else changed or deleted the row meanwhile.
+    RowCount { index: usize, rows: u64 },
+    /// Starting, committing or the connection itself failed.
+    Other(String),
 }
 
 /// Work for one open connection.
@@ -171,6 +196,10 @@ enum ConnCommand {
         database: String,
         name: String,
         kind: ObjectKind,
+    },
+    ApplyEdits {
+        request: RequestId,
+        statements: Vec<String>,
     },
     Execute {
         request: RequestId,
@@ -393,6 +422,26 @@ async fn dispatch(
                     });
                 }
             }
+            Command::ApplyEdits {
+                conn,
+                request,
+                statements,
+            } => {
+                if !queue(
+                    &connections,
+                    conn,
+                    ConnCommand::ApplyEdits {
+                        request,
+                        statements,
+                    },
+                ) {
+                    emitter.emit(Event::EditsApplied {
+                        conn,
+                        request,
+                        result: Err(EditError::Other(NOT_CONNECTED.into())),
+                    });
+                }
+            }
             Command::Cancel { conn } => {
                 if let Some(handle) = connections.get(&conn) {
                     handle.cancelled.store(true, Ordering::SeqCst);
@@ -505,6 +554,17 @@ async fn run_connection(
                     result,
                 });
             }
+            ConnCommand::ApplyEdits {
+                request,
+                statements,
+            } => {
+                let result = apply_edits(connection.as_mut(), &statements).await;
+                emitter.emit(Event::EditsApplied {
+                    conn,
+                    request,
+                    result,
+                });
+            }
             ConnCommand::LoadStructure {
                 request,
                 database,
@@ -540,6 +600,43 @@ async fn run_connection(
     if let Err(error) = connection.close().await {
         tracing::debug!("closing connection {conn} failed: {error}");
     }
+}
+
+/// Runs `statements` in a transaction; each must change exactly one row.
+async fn apply_edits(
+    connection: &mut dyn Connection,
+    statements: &[String],
+) -> Result<usize, EditError> {
+    connection
+        .execute("START TRANSACTION", 0)
+        .await
+        .map_err(|e| EditError::Other(e.to_string()))?;
+    for (index, sql) in statements.iter().enumerate() {
+        let failure = match connection.execute(sql, 0).await {
+            Ok(outcomes) => match outcomes.as_slice() {
+                [QueryOutcome::Affected { rows: 1, .. }] => None,
+                [QueryOutcome::Affected { rows, .. }] => {
+                    Some(EditError::RowCount { index, rows: *rows })
+                }
+                _ => Some(EditError::RowCount { index, rows: 0 }),
+            },
+            Err(error) => Some(EditError::Statement {
+                index,
+                message: error.to_string(),
+            }),
+        };
+        if let Some(failure) = failure {
+            if let Err(error) = connection.execute("ROLLBACK", 0).await {
+                tracing::error!("rolling back the edits failed: {error}");
+            }
+            return Err(failure);
+        }
+    }
+    connection
+        .execute("COMMIT", 0)
+        .await
+        .map_err(|e| EditError::Other(e.to_string()))?;
+    Ok(statements.len())
 }
 
 /// What the Structure tab shows of an object: tables have everything,
@@ -648,6 +745,7 @@ async fn handle(command: Command, secrets: Arc<dyn SecretStore>) -> Option<Event
         | Command::SelectPage { .. }
         | Command::Execute { .. }
         | Command::LoadStructure { .. }
+        | Command::ApplyEdits { .. }
         | Command::Cancel { .. } => return None,
     };
     Some(event)
