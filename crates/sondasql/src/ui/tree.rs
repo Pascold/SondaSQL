@@ -1007,22 +1007,30 @@ impl SondaApp {
     /// Puts `sql` at the end of the current connection's editor and shows
     /// the Query tab.
     pub(crate) fn insert_into_editor(&mut self, sql: &str) {
+        if let Some(editor) = self.show_query_tab() {
+            editor.append(sql);
+        }
+    }
+
+    /// Shows the Query tab of the current connection (Ctrl+T).
+    pub(crate) fn show_query_tab(&mut self) -> Option<&mut QueryEditor> {
         let Some(conn) = self.connections.current().map(|c| c.id) else {
             self.notice = Some(Notice {
                 text: t("history.no_connection").to_owned(),
                 error: false,
             });
-            return;
+            return None;
         };
         if self.connections.selected.is_none() {
             self.connections.selected = Some(Selection::Server(conn));
         }
-        self.connections
-            .queries
-            .entry(conn)
-            .or_insert_with(|| QueryEditor::new(conn))
-            .append(sql);
         self.connections.tab = ObjectTab::Query;
+        Some(
+            self.connections
+                .queries
+                .entry(conn)
+                .or_insert_with(|| QueryEditor::new(conn)),
+        )
     }
 
     /// Status bar text for the current connection.

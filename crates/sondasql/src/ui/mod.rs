@@ -25,6 +25,12 @@ pub const SETTINGS_SHORTCUT: KeyboardShortcut =
 pub const QUIT_SHORTCUT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Q);
 /// F5 reloads the selected tree node.
 pub const REFRESH_SHORTCUT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::F5);
+/// Ctrl+O opens the session manager.
+pub const SESSIONS_SHORTCUT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
+/// Ctrl+T shows the Query tab.
+pub const QUERY_SHORTCUT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::T);
+/// Ctrl+H opens the query history.
+pub const HISTORY_SHORTCUT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::H);
 
 /// Keyboard shortcuts that work everywhere in the window.
 pub fn shortcuts(ctx: &egui::Context, actions: &mut Vec<Action>) {
@@ -34,6 +40,15 @@ pub fn shortcuts(ctx: &egui::Context, actions: &mut Vec<Action>) {
         }
         if input.consume_shortcut(&REFRESH_SHORTCUT) {
             actions.push(Action::Refresh);
+        }
+        if input.consume_shortcut(&SESSIONS_SHORTCUT) {
+            actions.push(Action::OpenSessionManager);
+        }
+        if input.consume_shortcut(&QUERY_SHORTCUT) {
+            actions.push(Action::ShowQuery);
+        }
+        if input.consume_shortcut(&HISTORY_SHORTCUT) {
+            actions.push(Action::OpenHistory);
         }
         if input.consume_shortcut(&QUIT_SHORTCUT) {
             actions.push(Action::Quit);
@@ -60,7 +75,9 @@ impl SondaApp {
         egui::Panel::top("menu-bar").show(ui, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
                 ui.menu_button(t("menu.file"), |ui| {
-                    if ui.button(t("menu.sessions")).clicked() {
+                    let sessions = egui::Button::new(t("menu.sessions"))
+                        .shortcut_text(ui.ctx().format_shortcut(&SESSIONS_SHORTCUT));
+                    if ui.add(sessions).clicked() {
                         actions.push(Action::OpenSessionManager);
                     }
                     let connected = self.connections.current().is_some();
@@ -92,7 +109,15 @@ impl SondaApp {
                     {
                         actions.push(Action::Refresh);
                     }
-                    if ui.button(t("history.menu")).clicked() {
+                    let connected = self.connections.current().is_some();
+                    let query = egui::Button::new(t("menu.query"))
+                        .shortcut_text(ui.ctx().format_shortcut(&QUERY_SHORTCUT));
+                    if ui.add_enabled(connected, query).clicked() {
+                        actions.push(Action::ShowQuery);
+                    }
+                    let history = egui::Button::new(t("history.menu"))
+                        .shortcut_text(ui.ctx().format_shortcut(&HISTORY_SHORTCUT));
+                    if ui.add(history).clicked() {
                         actions.push(Action::OpenHistory);
                     }
                     ui.separator();

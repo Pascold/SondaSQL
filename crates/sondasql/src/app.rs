@@ -21,6 +21,8 @@ const LOGO: &[u8] = include_bytes!("../../../assets/icon/sondasql-128.png");
 pub enum Action {
     OpenSessionManager,
     OpenHistory,
+    /// Show the Query tab of the current connection.
+    ShowQuery,
     /// F5: reload what the selected tree node shows.
     Refresh,
     /// Close the connection of the selected tree node.
@@ -165,6 +167,9 @@ impl SondaApp {
             Action::OpenAbout => self.about_open = true,
             Action::OpenSessionManager => self.open_session_manager(),
             Action::OpenHistory => self.history_window.open = true,
+            Action::ShowQuery => {
+                self.show_query_tab();
+            }
             Action::Refresh => self.refresh(),
             Action::Disconnect => self.disconnect_selected(),
             Action::SetLanguage(language) => {
