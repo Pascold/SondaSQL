@@ -33,6 +33,10 @@ impl Driver for MySqlDriver {
         3306
     }
 
+    fn dialect(&self) -> &'static dyn sondasql_core::edit::Dialect {
+        &sql::MySqlDialect
+    }
+
     fn connect<'a>(
         &'a self,
         params: &'a ConnectParams,
@@ -119,6 +123,9 @@ fn options(params: &ConnectParams) -> mysql_async::Opts {
         // TCP only: a local socket would bypass the host and port the user
         // entered.
         .prefer_socket(false)
+        // Affected rows of an UPDATE count matched rows, also when the new
+        // values equal the old ones; saving edits relies on it.
+        .client_found_rows(true)
         .ssl_opts(ssl)
         .into()
 }

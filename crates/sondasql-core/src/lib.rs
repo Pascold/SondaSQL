@@ -2,6 +2,8 @@
 //! interface. Database specific crates implement the interface; the user
 //! interface only knows this crate.
 
+pub mod edit;
+
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
@@ -395,6 +397,9 @@ pub trait Driver: Send + Sync {
         &'a self,
         params: &'a ConnectParams,
     ) -> BoxFuture<'a, Result<Box<dyn Connection>, Error>>;
+
+    /// How this database writes names and values in SQL.
+    fn dialect(&self) -> &'static dyn edit::Dialect;
 
     /// Stops the running statement of the connection `connection_id`,
     /// using a short extra connection with `params`.

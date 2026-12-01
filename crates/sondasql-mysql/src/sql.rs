@@ -1,10 +1,72 @@
 //! SQL text for MariaDB and MySQL.
 
-use sondasql_core::PageQuery;
+use sondasql_core::edit::Dialect;
+use sondasql_core::{PageQuery, Value};
 
 /// `name` as an identifier: in backticks, with backticks doubled.
 pub(crate) fn quote_ident(name: &str) -> String {
     format!("`{}`", name.replace('`', "``"))
+}
+
+/// Names and values for MariaDB and MySQL.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct MySqlDialect;
+
+impl Dialect for MySqlDialect {
+    fn quote_identifier(&self, name: &str) -> String {
+        quote_ident(name)
+    }
+
+    fn literal(&self, value: &Value) -> String {
+        literal(value)
+    }
+
+    fn single_row_suffix(&self) -> &'static str {
+        " LIMIT 1"
+    }
+}
+
+/// `value` as a literal. Texts with a backslash or a control character are
+/// written in hex, which means the same with and without the
+/// `NO_BACKSLASH_ESCAPES` mode; other texts in quotes with `'` doubled.
+pub(crate) fn literal(value: &Value) -> String {
+    match value {
+        Value::Null => "NULL".into(),
+        Value::Int(v) => v.to_string(),
+        Value::UInt(v) => v.to_string(),
+        Value::Float(v) if v.is_finite() => v.to_string(),
+        Value::Float(_) => "NULL".into(),
+        Value::Decimal(s) if is_decimal(s) => s.clone(),
+        Value::Bytes(bytes) => hex(bytes),
+        Value::Decimal(s)
+        | Value::Text(s)
+        | Value::Date(s)
+        | Value::Time(s)
+        | Value::DateTime(s) => {
+            if s.chars().any(|c| c == '\\' || c.is_control()) {
+                hex(s.as_bytes())
+            } else {
+                format!("'{}'", s.replace('\'', "''"))
+            }
+        }
+    }
+}
+
+fn is_decimal(s: &str) -> bool {
+    let digits = s.strip_prefix('-').unwrap_or(s);
+    !digits.is_empty()
+        && digits.chars().all(|c| c.is_ascii_digit() || c == '.')
+        && digits.matches('.').count() <= 1
+}
+
+fn hex(bytes: &[u8]) -> String {
+    let mut text = String::with_capacity(3 + bytes.len() * 2);
+    text.push_str("X'");
+    for byte in bytes {
+        text.push_str(&format!("{byte:02X}"));
+    }
+    text.push('\'');
+    text
 }
 
 /// `SELECT` of one page. It asks for one row more than the page holds, so
@@ -52,6 +114,39 @@ mod tests {
             offset: 0,
             limit: 1000,
         }
+    }
+
+    #[test]
+    fn literals() {
+        assert_eq!(literal(&Value::Null), "NULL");
+        assert_eq!(literal(&Value::Int(-3)), "-3");
+        assert_eq!(literal(&Value::UInt(u64::MAX)), "18446744073709551615");
+        assert_eq!(literal(&Value::Float(0.25)), "0.25");
+        assert_eq!(literal(&Value::Float(f64::NAN)), "NULL");
+        assert_eq!(literal(&Value::Decimal("-12.50".into())), "-12.50");
+        assert_eq!(literal(&Value::Text("it's Zoë".into())), "'it''s Zoë'");
+        assert_eq!(literal(&Value::Text("a\\b".into())), "X'615C62'");
+        assert_eq!(
+            literal(&Value::Text("line\nnext".into())),
+            "X'6C696E650A6E657874'"
+        );
+        assert_eq!(literal(&Value::Bytes(vec![0, 255])), "X'00FF'");
+        assert_eq!(literal(&Value::Bytes(vec![])), "X''");
+        assert_eq!(literal(&Value::Date("2026-12-01".into())), "'2026-12-01'");
+        // Not a number after all: quoted like text.
+        assert_eq!(literal(&Value::Decimal("1e5".into())), "'1e5'");
+    }
+
+    #[test]
+    fn edit_statements_use_backticks_and_limit() {
+        use sondasql_core::edit::{statement, RowEdit};
+        let edit = RowEdit::Delete {
+            key: vec![("id".into(), Value::Int(1))],
+        };
+        assert_eq!(
+            statement(&MySqlDialect, "db", "t`x", &edit),
+            "DELETE FROM `db`.`t``x` WHERE `id` = 1 LIMIT 1"
+        );
     }
 
     #[test]
