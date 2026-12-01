@@ -51,9 +51,10 @@ look at its data, or write SQL and run it.
   comment), indexes, foreign keys and the highlighted `CREATE` statement of
   a table; columns and statement of a view; the statement of a procedure
   or function. The lists can be selected and copied like data.
-- **Data editing**: edit cells, add and delete rows. SondaSQL generates the
-  `UPDATE`, `INSERT` and `DELETE` statements by primary key and shows them
-  before saving. Tables without a primary key are read-only.
+- **Data editing**: edit cells, set them to `NULL` or `DEFAULT`, add and
+  delete rows. SondaSQL generates the `UPDATE`, `INSERT` and `DELETE`
+  statements by primary key, shows them before saving and runs them in one
+  transaction. Tables without a primary key and views are read-only.
 - **Export**: results to CSV, SQL `INSERT` statements or the clipboard.
 - **Query history** and basic autocompletion of table and column names.
 - **Large tables** stay smooth: only the visible rows of the grid are drawn.
@@ -157,6 +158,7 @@ says so in the status bar and keeps the old file as `config.toml.bak`.
 | **Click**, **Shift+click**, **Ctrl+click** on a row number | Select rows |
 | **Ctrl+,** | Settings (language, theme) |
 | **Ctrl+Q** | Quit |
+| **Double-click**, **F2** or **Enter** on a cell | Edit it (Data tab); **Enter** keeps the text, **Esc** throws it away |
 
 On macOS, use **Cmd** instead of **Ctrl**.
 
@@ -202,8 +204,15 @@ as tab-separated lines; `NULL` becomes an empty field, and fields with tabs,
 line breaks or quotes are quoted the way spreadsheets expect.
 
 **Why can I not edit this table?** — SondaSQL edits rows by their primary
-key. Tables without one are shown read-only, so an edit never changes more
-rows than you see.
+key. Tables without one (or with a key over a column prefix) and views are
+shown read-only, so an edit never changes more rows than you see.
+
+**"Nothing was saved" after Save** — the changes run in one transaction,
+and every statement must change exactly one row (`LIMIT 1` makes sure it
+never changes more). If a row was changed or deleted by someone else in the
+meantime, nothing is saved. **Discard**, press **F5** and edit again.
+Tables of an engine without transactions, such as MyISAM, keep the
+statements that ran before the failing one.
 
 **Linux: the window does not open** — install the OpenGL and xkbcommon
 libraries of your distribution, for example `libgl1` and `libxkbcommon0` on
@@ -257,7 +266,7 @@ too. See [CONTRIBUTING.md](CONTRIBUTING.md).
 - [x] Data tab with paging, sorting and filter
 - [x] Query tab with highlighting, several result sets and cancel
 - [x] Structure tab
-- [ ] Data editing by primary key
+- [x] Data editing by primary key
 - [ ] Export to CSV and SQL
 - [ ] History, autocompletion, first release `v0.1.0`
 

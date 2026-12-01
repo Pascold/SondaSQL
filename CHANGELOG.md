@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Editing in the Data tab** for tables with a primary key: double-click a
+  cell (or press **F2** or **Enter**) to type a new value; the context
+  menu sets `NULL` or `DEFAULT`, undoes a change and deletes or keeps
+  rows. **Add row** adds a row whose columns keep their defaults until
+  edited. Changed cells, new and deleted rows are colored.
+- **Save** shows the generated `DELETE`, `UPDATE` and `INSERT` statements
+  first and runs them in one transaction. Each must change exactly one row
+  (`LIMIT 1` included), otherwise everything is rolled back and the
+  statement and reason are shown. Texts with a backslash or control
+  characters are written in hex, so they arrive unchanged in every SQL
+  mode.
+- Tables without a primary key and views stay read-only and say why.
+  Paging, sorting, filtering and F5 wait while changes are unsaved, and
+  leaving the table asks to discard them or stay.
 - **Structure tab** for tables, views, procedures and functions:
   **Columns** with type, null, default, extra, collation and comment;
   **Indexes** with kind (primary key, unique, index, fulltext), columns
