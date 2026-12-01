@@ -6,6 +6,7 @@ use crate::config::{self, AppConfig, ConfigError, Language, Theme};
 use crate::i18n::{self, t, tf};
 use crate::paths::AppPaths;
 use crate::secrets::KeyringStore;
+use crate::ui::export::{ExportDialog, ExportOptions};
 use crate::ui::sessions::SessionManager;
 use crate::ui::tree::Connections;
 use crate::worker::{Command, Event, Worker};
@@ -51,6 +52,9 @@ pub struct SondaApp {
     worker: Option<Worker>,
     pub(crate) sessions: SessionManager,
     pub(crate) connections: Connections,
+    /// The open export window, if any.
+    pub(crate) export: Option<ExportDialog>,
+    pub(crate) export_options: ExportOptions,
 }
 
 impl SondaApp {
@@ -88,6 +92,8 @@ impl SondaApp {
             worker,
             sessions: SessionManager::default(),
             connections: Connections::default(),
+            export: None,
+            export_options: ExportOptions::default(),
         };
         crate::ui::theme::apply_style(&cc.egui_ctx);
         app.apply_theme(&cc.egui_ctx);
@@ -227,6 +233,7 @@ impl eframe::App for SondaApp {
         self.session_manager(&ctx);
         self.settings_window(&ctx, &mut actions);
         self.about_window(&ctx);
+        self.export_window(&ctx);
 
         for action in actions {
             self.apply(&ctx, action);

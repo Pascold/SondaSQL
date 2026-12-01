@@ -15,6 +15,7 @@ use crate::i18n::{t, tf};
 use crate::worker::{Command, ConnId, EditError, Event, RequestId};
 
 use super::data::{self, DataRequest, DataView, KeyState};
+use super::export::ExportDialog;
 use super::query::{self, QueryEditor, QueryRequest, QueryRun, MAX_QUERY_ROWS};
 use super::structure::{self, StructureView};
 use super::theme;
@@ -619,6 +620,7 @@ impl SondaApp {
         for request in data_requests {
             match request {
                 DataRequest::Preview => self.preview_edits(),
+                DataRequest::Export => self.export_page(),
                 DataRequest::Save => self.save_edits(),
                 other => {
                     if let Some(view) = &mut self.connections.data {
@@ -633,6 +635,44 @@ impl SondaApp {
         self.unsaved_edits_modal(ui.ctx());
         self.sync_data_view();
         self.sync_structure_view();
+    }
+
+    /// Opens the export window with the rows of the Data tab.
+    fn export_page(&mut self) {
+        let Some(view) = &self.connections.data else {
+            return;
+        };
+        let Some(page) = &view.page else {
+            return;
+        };
+        let Some(driver) = self.driver_of(view.conn) else {
+            return;
+        };
+        let count = page.rows.rows.len() as u64;
+        let what = tf(
+            "export.what_page",
+            &[
+                ("table", &format!("{}.{}", view.database, view.table)),
+                ("from", &(view.offset + 1)),
+                ("to", &(view.offset + count)),
+            ],
+        );
+        self.export = Some(ExportDialog::new(
+            page.rows.clone(),
+            Some(view.database.clone()),
+            view.table.clone(),
+            driver,
+            what,
+        ));
+    }
+
+    /// Driver id of an open connection.
+    fn driver_of(&self, conn: ConnId) -> Option<String> {
+        self.connections
+            .list
+            .iter()
+            .find(|c| c.id == conn)
+            .map(|c| c.session.driver.clone())
     }
 
     /// Builds the statements for the pending changes and shows them.
@@ -863,6 +903,29 @@ impl SondaApp {
         };
         let conn = selection.conn();
         match request {
+            QueryRequest::Export(k) => {
+                let Some(rows) = self
+                    .connections
+                    .queries
+                    .get(&conn)
+                    .and_then(|editor| editor.result(k))
+                    .cloned()
+                else {
+                    return;
+                };
+                let Some(driver) = self.driver_of(conn) else {
+                    return;
+                };
+                let what = tf("export.what_result", &[("number", &(k + 1))]);
+                let database = selection_database(&selection);
+                self.export = Some(ExportDialog::new(
+                    rows,
+                    database,
+                    "result".into(),
+                    driver,
+                    what,
+                ));
+            }
             QueryRequest::Cancel => {
                 if let Some(run) = self
                     .connections

@@ -31,6 +31,7 @@ eframe = { version = "0.37", default-features = false, features = [
 egui = "0.37"
 egui_extras = { version = "0.37", default-features = false }
 keyring = "4.2"
+rfd = "0.18"
 serde = { version = "1.0.229", features = ["derive"] }
 sondasql-core = { version = "0.1.0", path = "../sondasql-core" }
 sondasql-mysql = { version = "0.1.0", path = "../sondasql-mysql" }

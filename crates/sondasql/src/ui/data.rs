@@ -73,6 +73,8 @@ pub enum DataRequest {
     Save,
     ClosePreview,
     Discard,
+    /// Open the export window with the shown rows.
+    Export,
 }
 
 impl DataView {
@@ -207,7 +209,7 @@ impl DataView {
                 return false;
             }
             // Handled by the app, which knows the database's dialect.
-            DataRequest::Preview | DataRequest::Save => return false,
+            DataRequest::Preview | DataRequest::Save | DataRequest::Export => return false,
         }
         self.saved = None;
         true
@@ -388,6 +390,19 @@ fn toolbar(
                 ))
                 .weak(),
             );
+        }
+        if let Some(page) = &view.page {
+            ui.separator();
+            if ui
+                .add_enabled(
+                    !page.rows.rows.is_empty(),
+                    egui::Button::new(t("export.open")),
+                )
+                .on_hover_text(t("export.open_hint"))
+                .clicked()
+            {
+                requests.push(DataRequest::Export);
+            }
         }
         if view.loading.is_some() {
             ui.spinner();

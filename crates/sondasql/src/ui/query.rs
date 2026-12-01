@@ -36,6 +36,8 @@ pub enum RunMode {
 pub enum QueryRequest {
     Run(RunMode),
     Cancel,
+    /// Open the export window with result number `k` (counted from 0).
+    Export(usize),
 }
 
 /// A statement as it is sent, with the editor line it starts on.
@@ -234,6 +236,16 @@ impl QueryEditor {
         }
     }
 
+    /// Result number `k` with rows of the last run, for exporting.
+    pub fn result(&self, k: usize) -> Option<&sondasql_core::ResultSet> {
+        let run = self.run.as_ref()?;
+        let (d, o) = *run.row_results().get(k)?;
+        match &run.done[d].outcomes[o] {
+            QueryOutcome::Rows { rows, .. } => Some(rows),
+            QueryOutcome::Affected { .. } => None,
+        }
+    }
+
     pub fn start(&mut self, run: QueryRun) {
         self.run = Some(run);
         self.tab = ResultTab::Messages;
@@ -297,7 +309,7 @@ pub fn show(
         .default_size(260.0)
         .min_size(80.0)
         .show(ui, |ui| editor_area(ui, editor));
-    egui::CentralPanel::default().show(ui, |ui| results(ui, editor));
+    egui::CentralPanel::default().show(ui, |ui| results(ui, editor, &mut requests));
     if editor.is_running() {
         // Keep the elapsed time ticking.
         ui.ctx().request_repaint_after(Duration::from_millis(200));
@@ -387,7 +399,7 @@ pub(crate) fn highlight(
     job
 }
 
-fn results(ui: &mut egui::Ui, editor: &mut QueryEditor) {
+fn results(ui: &mut egui::Ui, editor: &mut QueryEditor, requests: &mut Vec<QueryRequest>) {
     let Some(run) = editor.run.as_mut() else {
         ui.label(RichText::new(t("query.shortcuts")).weak());
         return;
@@ -428,6 +440,16 @@ fn results(ui: &mut egui::Ui, editor: &mut QueryEditor) {
             .clicked()
         {
             editor.tab = ResultTab::Messages;
+        }
+        if let ResultTab::Rows(k) = editor.tab {
+            ui.separator();
+            if ui
+                .button(t("export.open"))
+                .on_hover_text(t("export.open_hint"))
+                .clicked()
+            {
+                requests.push(QueryRequest::Export(k));
+            }
         }
     });
     ui.separator();

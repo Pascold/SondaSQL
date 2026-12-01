@@ -2,6 +2,7 @@
 
 pub mod about;
 pub mod data;
+pub mod export;
 pub mod grid;
 pub mod query;
 pub mod sessions;
