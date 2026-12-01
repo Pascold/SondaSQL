@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Export…** in the Data tab (the rows of the shown page) and next to a
+  query result: **CSV** with comma, semicolon or tab, column names in the
+  first line, NULL as an empty field or the word NULL, and optionally a
+  byte order mark so Excel reads accented letters; or **SQL INSERT**
+  statements with a table name of your choice, optionally with the
+  database, and a chosen number of rows per statement. **Save to file…**
+  or **Copy to clipboard**; the choices stay for the next export.
 - **Editing in the Data tab** for tables with a primary key: double-click a
   cell (or press **F2** or **Enter**) to type a new value; the context
   menu sets `NULL` or `DEFAULT`, undoes a change and deletes or keeps

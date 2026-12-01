@@ -55,7 +55,9 @@ look at its data, or write SQL and run it.
   delete rows. SondaSQL generates the `UPDATE`, `INSERT` and `DELETE`
   statements by primary key, shows them before saving and runs them in one
   transaction. Tables without a primary key and views are read-only.
-- **Export**: results to CSV, SQL `INSERT` statements or the clipboard.
+- **Export**: the rows of the Data tab or a query result to CSV (comma,
+  semicolon or tab, optionally with a BOM for Excel) or SQL `INSERT`
+  statements, as a file or to the clipboard.
 - **Query history** and basic autocompletion of table and column names.
 - **Large tables** stay smooth: only the visible rows of the grid are drawn.
 - English and Polish UI, light and dark theme, one executable, no installer.
@@ -267,7 +269,7 @@ too. See [CONTRIBUTING.md](CONTRIBUTING.md).
 - [x] Query tab with highlighting, several result sets and cancel
 - [x] Structure tab
 - [x] Data editing by primary key
-- [ ] Export to CSV and SQL
+- [x] Export to CSV and SQL
 - [ ] History, autocompletion, first release `v0.1.0`
 
 Later: PostgreSQL, SQLite, MS SQL Server, Firebird / InterBase, MongoDB,
