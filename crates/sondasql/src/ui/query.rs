@@ -451,7 +451,7 @@ fn results(ui: &mut egui::Ui, editor: &mut QueryEditor) {
                     );
                 }
                 let id = ("query-result", editor.conn, run.request, k);
-                grid::show(ui, id, rows, &mut run.grids[k], 1, false, None);
+                grid::show(ui, id, rows, &mut run.grids[k], 1, false, None, None);
             }
         }
         _ => messages(ui, run),

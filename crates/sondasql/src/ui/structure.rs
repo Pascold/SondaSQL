@@ -290,6 +290,7 @@ pub fn show(ui: &mut egui::Ui, view: &mut StructureView) {
         1,
         false,
         None,
+        None,
     );
 }
 

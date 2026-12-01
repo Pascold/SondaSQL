@@ -6,14 +6,15 @@ use std::collections::HashMap;
 
 use egui::collapsing_header::CollapsingState;
 use egui::RichText;
-use sondasql_core::{DbObject, ObjectKind, ServerInfo, TlsMode};
+use sondasql_core::edit::statement;
+use sondasql_core::{DbObject, ObjectKind, ServerInfo, TableStructure, TlsMode};
 
 use crate::app::{Notice, SondaApp};
 use crate::config::Session;
 use crate::i18n::{t, tf};
-use crate::worker::{Command, ConnId, Event, RequestId};
+use crate::worker::{Command, ConnId, EditError, Event, RequestId};
 
-use super::data::{self, DataView};
+use super::data::{self, DataRequest, DataView, KeyState};
 use super::query::{self, QueryEditor, QueryRequest, QueryRun, MAX_QUERY_ROWS};
 use super::structure::{self, StructureView};
 use super::theme;
@@ -121,6 +122,9 @@ pub struct Connections {
     pub list: Vec<OpenConnection>,
     pub selected: Option<Selection>,
     pub connecting: Option<PendingConnection>,
+    /// A node chosen while the Data tab has unsaved changes; waits for
+    /// the user to discard them or stay.
+    pub pending_selection: Option<Selection>,
     /// The rows of the selected table or view.
     pub data: Option<DataView>,
     /// The structure of the selected object.
@@ -255,7 +259,15 @@ impl SondaApp {
         if let Some(selection) = &self.connections.selected {
             match shown_tab(selection, self.connections.tab) {
                 ObjectTab::Data => {
-                    self.load_page();
+                    // Reloading would throw away unsaved changes.
+                    if !self
+                        .connections
+                        .data
+                        .as_ref()
+                        .is_some_and(|v| v.has_edits())
+                    {
+                        self.load_page();
+                    }
                     return;
                 }
                 ObjectTab::Structure => {
@@ -357,6 +369,50 @@ impl SondaApp {
             } => {
                 if let Some(editor) = self.connections.queries.get_mut(&conn) {
                     editor.statement_done(request, index, result);
+                }
+            }
+            Event::Structure {
+                conn,
+                request,
+                result,
+            } if self
+                .connections
+                .data
+                .as_ref()
+                .is_some_and(|v| v.conn == conn && v.key == KeyState::Loading(request)) =>
+            {
+                if let Some(view) = &mut self.connections.data {
+                    view.set_key(match result {
+                        Ok(structure) => primary_key(&structure),
+                        Err(error) => KeyState::Failed(error),
+                    });
+                }
+            }
+            Event::EditsApplied {
+                conn,
+                request,
+                result,
+            } => {
+                let Some(view) = self
+                    .connections
+                    .data
+                    .as_mut()
+                    .filter(|v| v.conn == conn && v.saving == Some(request))
+                else {
+                    return;
+                };
+                view.saving = None;
+                match result {
+                    Ok(count) => {
+                        view.preview = None;
+                        view.edits.clear();
+                        view.saved = Some(count);
+                        self.load_page();
+                    }
+                    Err(error) => {
+                        view.preview = None;
+                        view.save_error = Some(edit_error_text(&error));
+                    }
                 }
             }
             Event::Structure {
@@ -528,6 +584,16 @@ impl SondaApp {
         for request in requests {
             match request {
                 TreeRequest::Select(selection) => {
+                    // Leaving a table with unsaved changes asks first.
+                    let leaves_edits = self.connections.data.as_ref().is_some_and(|view| {
+                        view.has_edits()
+                            && !matches!(&selection, Selection::Object(conn, database, object)
+                                if view.is_for(*conn, database, &object.name))
+                    });
+                    if leaves_edits {
+                        self.connections.pending_selection = Some(selection);
+                        continue;
+                    }
                     // A database shows its object counts, so load them.
                     if let Selection::Database(conn, name) = &selection {
                         let not_loaded = self
@@ -550,16 +616,113 @@ impl SondaApp {
         }
 
         let mut load = false;
-        if let Some(view) = &mut self.connections.data {
-            for request in data_requests {
-                load |= view.apply(request, page_size);
+        for request in data_requests {
+            match request {
+                DataRequest::Preview => self.preview_edits(),
+                DataRequest::Save => self.save_edits(),
+                other => {
+                    if let Some(view) = &mut self.connections.data {
+                        load |= view.apply(other, page_size);
+                    }
+                }
             }
         }
         if load {
             self.load_page();
         }
+        self.unsaved_edits_modal(ui.ctx());
         self.sync_data_view();
         self.sync_structure_view();
+    }
+
+    /// Builds the statements for the pending changes and shows them.
+    fn preview_edits(&mut self) {
+        let Some(view) = &mut self.connections.data else {
+            return;
+        };
+        let Some(driver) = self
+            .connections
+            .list
+            .iter()
+            .find(|c| c.id == view.conn)
+            .and_then(|c| crate::drivers::find(&c.session.driver))
+        else {
+            return;
+        };
+        match view.row_edits() {
+            Ok(edits) => {
+                let statements = edits
+                    .iter()
+                    .map(|edit| statement(driver.dialect(), &view.database, &view.table, edit))
+                    .collect();
+                view.preview = Some(statements);
+                view.save_error = None;
+            }
+            Err(error) => view.save_error = Some(error),
+        }
+    }
+
+    /// Runs the previewed statements.
+    fn save_edits(&mut self) {
+        let request = self.connections.request_id();
+        let Some(view) = &mut self.connections.data else {
+            return;
+        };
+        let Some(statements) = view.preview.clone() else {
+            return;
+        };
+        view.saving = Some(request);
+        view.save_error = None;
+        let command = Command::ApplyEdits {
+            conn: view.conn,
+            request,
+            statements,
+        };
+        self.send(command);
+    }
+
+    /// Asks before leaving a table with unsaved changes.
+    fn unsaved_edits_modal(&mut self, ctx: &egui::Context) {
+        let Some(next) = self.connections.pending_selection.clone() else {
+            return;
+        };
+        let table = self
+            .connections
+            .data
+            .as_ref()
+            .map(|v| v.table.clone())
+            .unwrap_or_default();
+        let mut choice = None;
+        let modal = egui::Modal::new(egui::Id::unique("unsaved-edits")).show(ctx, |ui| {
+            ui.set_max_width(420.0);
+            ui.heading(tf("edit.unsaved_title", &[("table", &table)]));
+            ui.add_space(6.0);
+            ui.label(t("edit.unsaved_text"));
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                let discard = egui::Button::new(
+                    RichText::new(t("edit.discard_and_leave")).color(theme::ERROR_COLOR),
+                );
+                if ui.add(discard).clicked() {
+                    choice = Some(true);
+                }
+                if ui.button(t("edit.stay")).clicked() {
+                    choice = Some(false);
+                }
+            });
+        });
+        if modal.should_close() && choice.is_none() {
+            choice = Some(false);
+        }
+        match choice {
+            Some(true) => {
+                self.connections.pending_selection = None;
+                self.connections.data = None;
+                self.connections.selected = Some(next);
+            }
+            Some(false) => self.connections.pending_selection = None,
+            None => {}
+        }
     }
 
     /// Opens the rows of a selected table or view the first time the Data
@@ -580,9 +743,22 @@ impl SondaApp {
             .as_ref()
             .is_some_and(|view| view.is_for(*conn, database, &object.name));
         if !current {
-            self.connections.data =
-                Some(DataView::new(*conn, database.clone(), object.name.clone()));
+            let (conn, database, name, kind) =
+                (*conn, database.clone(), object.name.clone(), object.kind);
+            // Views are read-only; a table needs its primary key first.
+            let key_request = (kind == ObjectKind::Table).then(|| self.connections.request_id());
+            let key = key_request.map_or(KeyState::View, KeyState::Loading);
+            self.connections.data = Some(DataView::new(conn, database.clone(), name.clone(), key));
             self.load_page();
+            if let Some(request) = key_request {
+                self.send(Command::LoadStructure {
+                    conn,
+                    request,
+                    database,
+                    name,
+                    kind,
+                });
+            }
         }
     }
 
@@ -867,6 +1043,31 @@ fn selection_label(selection: &Selection, connections: &Connections) -> String {
         Selection::Object(_, database, object) => {
             format!("{session} / {database}.{}", object.name)
         }
+    }
+}
+
+/// Edits find rows by the primary key. A key over a column prefix
+/// (`name(10)`) does not identify a row, so it counts as none.
+fn primary_key(structure: &TableStructure) -> KeyState {
+    match structure.indexes.iter().find(|index| index.primary) {
+        Some(index) if index.columns.iter().all(|c| !c.contains('(')) => {
+            KeyState::Primary(index.columns.clone())
+        }
+        _ => KeyState::NoKey,
+    }
+}
+
+fn edit_error_text(error: &EditError) -> String {
+    match error {
+        EditError::Statement { index, message } => tf(
+            "edit.failed_statement",
+            &[("number", &(index + 1)), ("message", message)],
+        ),
+        EditError::RowCount { index, rows } => tf(
+            "edit.failed_rows",
+            &[("number", &(index + 1)), ("rows", rows)],
+        ),
+        EditError::Other(message) => tf("edit.failed", &[("message", message)]),
     }
 }
 
