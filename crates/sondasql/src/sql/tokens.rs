@@ -29,7 +29,7 @@ pub struct Token {
 }
 
 /// Reserved and common words, upper case and sorted for binary search.
-const KEYWORDS: &[&str] = &[
+pub(crate) const KEYWORDS: &[&str] = &[
     "ADD",
     "AFTER",
     "ALL",

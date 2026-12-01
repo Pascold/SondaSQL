@@ -275,7 +275,13 @@ impl SondaApp {
                     self.load_structure();
                     return;
                 }
-                ObjectTab::Info | ObjectTab::Query => {}
+                ObjectTab::Query => {
+                    let conn = selection.conn();
+                    if let Some(editor) = self.connections.queries.get_mut(&conn) {
+                        editor.forget_names();
+                    }
+                }
+                ObjectTab::Info => {}
             }
         }
         match self.connections.selected.clone() {
@@ -442,6 +448,16 @@ impl SondaApp {
             } => {
                 if let Some(editor) = self.connections.queries.get_mut(&conn) {
                     editor.finished(request, cancelled);
+                }
+            }
+            Event::Completions {
+                conn,
+                request,
+                database,
+                result,
+            } => {
+                if let Some(editor) = self.connections.queries.get_mut(&conn) {
+                    editor.names_loaded(request, database, result);
                 }
             }
             Event::CancelFailed { conn, error } => {
@@ -904,6 +920,17 @@ impl SondaApp {
         let conn = selection.conn();
         match request {
             QueryRequest::OpenHistory => self.history_window.open = true,
+            QueryRequest::LoadNames(database) => {
+                let request = self.connections.request_id();
+                if let Some(editor) = self.connections.queries.get_mut(&conn) {
+                    editor.names_requested(request, &database);
+                    self.send(Command::LoadCompletions {
+                        conn,
+                        request,
+                        database,
+                    });
+                }
+            }
             QueryRequest::Export(k) => {
                 let Some(rows) = self
                     .connections

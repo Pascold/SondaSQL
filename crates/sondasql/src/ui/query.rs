@@ -4,11 +4,12 @@
 
 use std::time::{Duration, Instant};
 
-use egui::text::{LayoutJob, TextFormat};
+use egui::text::{CCursor, CCursorRange, LayoutJob, TextFormat};
 use egui::{Color32, Key, Modifiers, RichText};
 use sondasql_core::QueryOutcome;
 
 use crate::i18n::{t, tf};
+use crate::sql::complete::{self, Names, Suggestions};
 use crate::sql::split::{self, Statement};
 use crate::sql::tokens::{tokenize, TokenKind};
 use crate::worker::{ConnId, RequestId};
@@ -39,6 +40,8 @@ pub enum QueryRequest {
     /// Open the export window with result number `k` (counted from 0).
     Export(usize),
     OpenHistory,
+    /// Load the table and column names of a database for completion.
+    LoadNames(String),
 }
 
 /// A statement as it is sent, with the editor line it starts on.
@@ -94,6 +97,21 @@ pub struct QueryEditor {
     selection: (usize, usize),
     pub run: Option<QueryRun>,
     tab: ResultTab,
+    /// Names for completion and the database they belong to.
+    names: Option<(String, Names)>,
+    /// The names asked for and not come yet.
+    names_request: Option<(RequestId, String)>,
+    /// The names are out of date and loaded again when shown.
+    names_stale: bool,
+    popup: Option<Popup>,
+}
+
+/// The completion list under the cursor.
+struct Popup {
+    suggestions: Suggestions,
+    selected: usize,
+    /// Opened with Ctrl+Space: stays open without a prefix.
+    explicit: bool,
 }
 
 impl QueryRun {
@@ -142,6 +160,10 @@ impl QueryEditor {
             selection: (0, 0),
             run: None,
             tab: ResultTab::Messages,
+            names: None,
+            names_request: None,
+            names_stale: false,
+            popup: None,
         }
     }
 
@@ -151,13 +173,10 @@ impl QueryEditor {
 
     /// The statements `mode` runs, with their editor lines.
     pub fn statements(&self, mode: RunMode) -> Vec<RunStatement> {
-        let byte = |char_index: usize| {
-            self.text
-                .char_indices()
-                .nth(char_index)
-                .map_or(self.text.len(), |(b, _)| b)
-        };
-        let (start, end) = (byte(self.selection.0), byte(self.selection.1));
+        let (start, end) = (
+            byte_index(&self.text, self.selection.0),
+            byte_index(&self.text, self.selection.1),
+        );
         let to_run = |statement: &Statement, line_offset: usize| RunStatement {
             text: statement.text.clone(),
             line: statement.line + line_offset,
@@ -261,9 +280,106 @@ impl QueryEditor {
     }
 
     pub fn start(&mut self, run: QueryRun) {
+        if run.statements.iter().any(|s| changes_names(&s.text)) {
+            self.names_stale = true;
+        }
         self.run = Some(run);
         self.tab = ResultTab::Messages;
     }
+
+    /// Whether the names of `database` have to be loaded.
+    fn wants_names(&self, database: &str) -> bool {
+        let have = !self.names_stale && self.names.as_ref().is_some_and(|(d, _)| d == database);
+        let asked = self
+            .names_request
+            .as_ref()
+            .is_some_and(|(_, d)| d == database);
+        !have && !asked
+    }
+
+    pub fn names_requested(&mut self, request: RequestId, database: &str) {
+        self.names_request = Some((request, database.to_owned()));
+        self.names_stale = false;
+    }
+
+    pub fn names_loaded(
+        &mut self,
+        request: RequestId,
+        database: String,
+        result: Result<Vec<(String, String)>, String>,
+    ) {
+        if self.names_request.as_ref().map(|(r, _)| *r) != Some(request) {
+            return;
+        }
+        self.names_request = None;
+        match result {
+            Ok(columns) => self.names = Some((database, Names::from_columns(columns))),
+            Err(error) => {
+                tracing::warn!("cannot load names of {database} for completion: {error}");
+                // Keywords still complete; the names are not asked for
+                // again until F5.
+                if self.names.as_ref().is_none_or(|(d, _)| *d != database) {
+                    self.names = Some((database, Names::default()));
+                }
+            }
+        }
+    }
+
+    /// F5: loads the names again.
+    pub fn forget_names(&mut self) {
+        self.names_stale = true;
+    }
+
+    fn names_of(&self, database: Option<&str>) -> Names {
+        match (&self.names, database) {
+            (Some((d, names)), Some(database)) if d == database => names.clone(),
+            _ => Names::default(),
+        }
+    }
+
+    /// Puts suggestion `index` in place of the word and moves the cursor
+    /// after it.
+    fn accept(&mut self, ctx: &egui::Context, index: usize) {
+        let Some(popup) = self.popup.take() else {
+            return;
+        };
+        let Some(item) = popup.suggestions.items.get(index) else {
+            return;
+        };
+        let (text, cursor) = complete::apply(&self.text, &popup.suggestions, item);
+        let chars = text[..cursor].chars().count();
+        self.text = text;
+        self.selection = (chars, chars);
+        let id = text_id(self.conn);
+        let mut state = egui::text_edit::TextEditState::load(ctx, id).unwrap_or_default();
+        state
+            .cursor
+            .set_char_range(Some(CCursorRange::one(CCursor::new(chars))));
+        state.store(ctx, id);
+        ctx.memory_mut(|memory| memory.request_focus(id));
+    }
+}
+
+/// Whether a statement can add, rename or remove tables or columns.
+fn changes_names(sql: &str) -> bool {
+    let first = sql
+        .split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .to_ascii_uppercase();
+    matches!(first.as_str(), "CREATE" | "ALTER" | "DROP" | "RENAME")
+}
+
+/// Id of the editor's text field.
+fn text_id(conn: ConnId) -> egui::Id {
+    egui::Id::unique(("query-text", conn))
+}
+
+/// Byte offset of character `index` in `text`.
+fn byte_index(text: &str, index: usize) -> usize {
+    text.char_indices()
+        .nth(index)
+        .map_or(text.len(), |(b, _)| b)
 }
 
 /// Draws the Query tab; `database` is where statements run.
@@ -274,6 +390,45 @@ pub fn show(
 ) -> Vec<QueryRequest> {
     let mut requests = Vec::new();
     let running = editor.is_running();
+    if let Some(database) = database.filter(|d| editor.wants_names(d)) {
+        requests.push(QueryRequest::LoadNames(database.to_owned()));
+    }
+
+    // The completion list takes its keys before anything else.
+    let mut accept = None;
+    let mut open = false;
+    ui.input_mut(|input| {
+        if let Some(popup) = editor.popup.as_mut() {
+            let count = popup.suggestions.items.len();
+            if input.consume_key(Modifiers::NONE, Key::Escape) {
+                editor.popup = None;
+            } else if input.consume_key(Modifiers::NONE, Key::ArrowDown) {
+                popup.selected = (popup.selected + 1) % count;
+            } else if input.consume_key(Modifiers::NONE, Key::ArrowUp) {
+                popup.selected = (popup.selected + count - 1) % count;
+            } else if input.consume_key(Modifiers::NONE, Key::Enter)
+                || input.consume_key(Modifiers::NONE, Key::Tab)
+            {
+                accept = Some(popup.selected);
+            }
+        }
+        if input.consume_key(Modifiers::COMMAND, Key::Space) {
+            open = true;
+        }
+    });
+    if let Some(index) = accept {
+        editor.accept(ui.ctx(), index);
+    }
+    if open {
+        let cursor = byte_index(&editor.text, editor.selection.1);
+        let names = editor.names_of(database);
+        editor.popup =
+            complete::suggest(&editor.text, cursor, &names, true).map(|suggestions| Popup {
+                suggestions,
+                selected: 0,
+                explicit: true,
+            });
+    }
 
     // The editor's shortcuts work while the tab is shown.
     ui.input_mut(|input| {
@@ -329,7 +484,7 @@ pub fn show(
         .resizable(true)
         .default_size(260.0)
         .min_size(80.0)
-        .show(ui, |ui| editor_area(ui, editor));
+        .show(ui, |ui| editor_area(ui, editor, database));
     egui::CentralPanel::default().show(ui, |ui| results(ui, editor, &mut requests));
     if editor.is_running() {
         // Keep the elapsed time ticking.
@@ -338,7 +493,7 @@ pub fn show(
     requests
 }
 
-fn editor_area(ui: &mut egui::Ui, editor: &mut QueryEditor) {
+fn editor_area(ui: &mut egui::Ui, editor: &mut QueryEditor, database: Option<&str>) {
     let dark = ui.visuals().dark_mode;
     let font = egui::TextStyle::Monospace.resolve(ui.style());
     egui::ScrollArea::both()
@@ -362,7 +517,7 @@ fn editor_area(ui: &mut egui::Ui, editor: &mut QueryEditor) {
                     ui.fonts_mut(|fonts| fonts.layout_job(job))
                 };
                 let output = egui::TextEdit::multiline(&mut editor.text)
-                    .id(egui::Id::unique(("query-text", editor.conn)))
+                    .id(text_id(editor.conn))
                     .code_editor()
                     .frame(egui::Frame::NONE)
                     .margin(egui::Margin::ZERO)
@@ -376,8 +531,119 @@ fn editor_area(ui: &mut egui::Ui, editor: &mut QueryEditor) {
                     let sorted = range.as_sorted_char_range();
                     editor.selection = (sorted.start.0, sorted.end.0);
                 }
+                update_popup(editor, &output, database);
+                completion_popup(ui, editor, &output);
             });
         });
+}
+
+/// Opens the completion list after `table.`, follows the typing while it
+/// is open and closes it when the cursor leaves the word.
+fn update_popup(
+    editor: &mut QueryEditor,
+    output: &egui::text_edit::TextEditOutput,
+    database: Option<&str>,
+) {
+    let (start, end) = editor.selection;
+    let cursor = byte_index(&editor.text, end);
+    if start != end {
+        editor.popup = None;
+        return;
+    }
+    let explicit = editor.popup.as_ref().map(|p| p.explicit);
+    let changed = output.response.changed();
+    match explicit {
+        Some(explicit) if changed => {
+            let selected = editor.popup.as_ref().map_or(0, |p| p.selected);
+            let names = editor.names_of(database);
+            editor.popup =
+                complete::suggest(&editor.text, cursor, &names, explicit).map(|suggestions| {
+                    Popup {
+                        selected: selected.min(suggestions.items.len() - 1),
+                        suggestions,
+                        explicit,
+                    }
+                });
+        }
+        Some(_) => {
+            let moved = editor
+                .popup
+                .as_ref()
+                .is_some_and(|p| p.suggestions.end != cursor);
+            if moved {
+                editor.popup = None;
+            }
+        }
+        None if changed && editor.text[..cursor].ends_with('.') => {
+            let names = editor.names_of(database);
+            editor.popup =
+                complete::suggest(&editor.text, cursor, &names, false).map(|suggestions| Popup {
+                    suggestions,
+                    selected: 0,
+                    explicit: false,
+                });
+        }
+        None => {}
+    }
+}
+
+/// The completion list under the word being completed.
+fn completion_popup(
+    ui: &egui::Ui,
+    editor: &mut QueryEditor,
+    output: &egui::text_edit::TextEditOutput,
+) {
+    let Some(popup) = &editor.popup else {
+        return;
+    };
+    let start = editor.text[..popup.suggestions.start].chars().count();
+    let pos = output.galley_pos
+        + output
+            .galley
+            .pos_from_cursor(CCursor::new(start))
+            .left_bottom()
+            .to_vec2();
+    let mut clicked = None;
+    egui::Area::new(egui::Id::unique(("query-completion", editor.conn)))
+        .order(egui::Order::Foreground)
+        .fixed_pos(pos)
+        .show(ui.ctx(), |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.set_min_width(220.0);
+                egui::ScrollArea::vertical()
+                    .max_height(240.0)
+                    .show(ui, |ui| {
+                        for (index, item) in popup.suggestions.items.iter().enumerate() {
+                            let selected = index == popup.selected;
+                            ui.horizontal(|ui| {
+                                let response = ui.selectable_label(
+                                    selected,
+                                    RichText::new(&item.label).monospace(),
+                                );
+                                ui.label(RichText::new(t(kind_key(item.kind))).weak().small());
+                                if selected {
+                                    response.scroll_to_me(None);
+                                }
+                                if response.clicked() {
+                                    clicked = Some(index);
+                                }
+                            });
+                        }
+                    });
+                ui.label(RichText::new(t("query.complete_hint")).weak().small());
+            });
+        });
+    if let Some(index) = clicked {
+        editor.accept(ui.ctx(), index);
+    }
+}
+
+fn kind_key(kind: complete::Kind) -> &'static str {
+    match kind {
+        complete::Kind::Table => "query.complete_table",
+        complete::Kind::Column => "query.complete_column",
+        complete::Kind::Keyword => "query.complete_keyword",
+    }
 }
 
 /// Colors of the token kinds.
