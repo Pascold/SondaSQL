@@ -143,6 +143,97 @@ impl Session {
             tls: self.tls_mode(),
         }
     }
+
+    /// The session as it is saved: names trimmed and the port, typed as
+    /// text, checked. Otherwise every field that is wrong.
+    pub fn checked(&self, port: &str) -> Result<Session, Vec<SessionProblem>> {
+        let mut problems = Vec::new();
+        let mut session = self.clone();
+        session.name = session.name.trim().to_owned();
+        session.host = session.host.trim().to_owned();
+        session.database = session.database.trim().to_owned();
+        if session.name.is_empty() {
+            problems.push(SessionProblem::Name);
+        }
+        if session.host.is_empty() {
+            problems.push(SessionProblem::Host);
+        }
+        match port.trim().parse::<u16>() {
+            Ok(port) if port > 0 => session.port = port,
+            _ => problems.push(SessionProblem::Port),
+        }
+        if session.user.is_empty() {
+            problems.push(SessionProblem::User);
+        }
+        if problems.is_empty() {
+            Ok(session)
+        } else {
+            Err(problems)
+        }
+    }
+}
+
+/// A field of a session that cannot be saved as it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SessionProblem {
+    /// The name is empty.
+    Name,
+    /// The host is empty.
+    Host,
+    /// The port is not a number from 1 to 65535.
+    Port,
+    /// The user is empty.
+    User,
+}
+
+impl SessionProblem {
+    /// Key of the message in `assets/i18n`.
+    pub fn text_key(self) -> &'static str {
+        match self {
+            SessionProblem::Name => "sessions.problem_name",
+            SessionProblem::Host => "sessions.problem_host",
+            SessionProblem::Port => "sessions.problem_port",
+            SessionProblem::User => "sessions.problem_user",
+        }
+    }
+}
+
+/// What saving a session does with its password in the system password
+/// store.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PasswordAction {
+    /// Leave the store alone.
+    Keep,
+    Store(String),
+    Remove,
+}
+
+impl PasswordAction {
+    /// `session` is saved; `before` is the saved version (`None` for a new
+    /// session) and `changed` tells whether the password was typed in since
+    /// then.
+    pub fn on_save(
+        session: &Session,
+        before: Option<&Session>,
+        changed: bool,
+        password: &str,
+    ) -> Self {
+        if session.save_password {
+            if !changed && before.is_some() {
+                PasswordAction::Keep
+            } else if password.is_empty() {
+                PasswordAction::Remove
+            } else {
+                PasswordAction::Store(password.to_owned())
+            }
+        } else if before.is_some_and(|b| b.save_password) {
+            // The password is no longer kept.
+            PasswordAction::Remove
+        } else {
+            PasswordAction::Keep
+        }
+    }
 }
 
 /// True if `id` can identify a session and its saved password.
@@ -522,6 +613,70 @@ mod tests {
         }
         assert!(!valid_session_id(""));
         assert!(!valid_session_id("with space"));
+    }
+
+    #[test]
+    fn sessions_are_checked_and_trimmed() {
+        let mut draft = session("abc");
+        draft.name = "  Local ".into();
+        draft.host = " localhost".into();
+        draft.database = " testdb ".into();
+        let checked = draft.checked(" 3307 ").unwrap();
+        assert_eq!(checked.name, "Local");
+        assert_eq!(checked.host, "localhost");
+        assert_eq!(checked.database, "testdb");
+        assert_eq!(checked.port, 3307);
+
+        draft.name = " ".into();
+        draft.host = String::new();
+        draft.user = String::new();
+        assert_eq!(
+            draft.checked("70000").unwrap_err(),
+            vec![
+                SessionProblem::Name,
+                SessionProblem::Host,
+                SessionProblem::Port,
+                SessionProblem::User,
+            ]
+        );
+        assert!(session("abc").checked("0").is_err());
+        assert_eq!(SessionProblem::Port.text_key(), "sessions.problem_port");
+    }
+
+    #[test]
+    fn password_actions_on_save() {
+        let saved = session("abc");
+        let not_kept = Session {
+            save_password: false,
+            ..saved.clone()
+        };
+        let on_save = PasswordAction::on_save;
+        assert_eq!(
+            on_save(&saved, None, false, "pw"),
+            PasswordAction::Store("pw".into())
+        );
+        assert_eq!(on_save(&saved, None, false, ""), PasswordAction::Remove);
+        assert_eq!(
+            on_save(&saved, Some(&saved), false, "pw"),
+            PasswordAction::Keep
+        );
+        assert_eq!(
+            on_save(&saved, Some(&saved), true, "new"),
+            PasswordAction::Store("new".into())
+        );
+        assert_eq!(
+            on_save(&saved, Some(&saved), true, ""),
+            PasswordAction::Remove
+        );
+        assert_eq!(
+            on_save(&not_kept, Some(&saved), false, "pw"),
+            PasswordAction::Remove
+        );
+        assert_eq!(
+            on_save(&not_kept, Some(&not_kept), true, "pw"),
+            PasswordAction::Keep
+        );
+        assert_eq!(on_save(&not_kept, None, true, "pw"), PasswordAction::Keep);
     }
 
     #[test]

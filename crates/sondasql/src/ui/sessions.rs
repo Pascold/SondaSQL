@@ -7,7 +7,7 @@ use sondasql_core::ServerInfo;
 use crate::app::{Notice, SondaApp};
 use crate::drivers;
 use crate::i18n::{t, tf};
-use sondasql_core::config::{self, AppConfig, Session};
+use sondasql_core::config::{self, AppConfig, PasswordAction, Session, SessionProblem};
 use sondasql_core::worker::{Command, Event, RequestId};
 
 use super::theme;
@@ -90,29 +90,9 @@ impl Draft {
 
     /// The edited session, or the translation keys of what is wrong.
     fn build(&self) -> Result<Session, Vec<&'static str>> {
-        let mut problems = Vec::new();
-        let mut session = self.session.clone();
-        session.name = session.name.trim().to_owned();
-        session.host = session.host.trim().to_owned();
-        session.database = session.database.trim().to_owned();
-        if session.name.is_empty() {
-            problems.push("sessions.problem_name");
-        }
-        if session.host.is_empty() {
-            problems.push("sessions.problem_host");
-        }
-        match self.port.trim().parse::<u16>() {
-            Ok(port) if port > 0 => session.port = port,
-            _ => problems.push("sessions.problem_port"),
-        }
-        if session.user.is_empty() {
-            problems.push("sessions.problem_user");
-        }
-        if problems.is_empty() {
-            Ok(session)
-        } else {
-            Err(problems)
-        }
+        self.session
+            .checked(&self.port)
+            .map_err(|problems| problems.into_iter().map(SessionProblem::text_key).collect())
     }
 
     fn dirty(&self) -> bool {
@@ -327,22 +307,21 @@ impl SondaApp {
         let Ok(session) = draft.build() else {
             return false;
         };
-        let password_command = if session.save_password {
-            (draft.password_changed || draft.original.is_none()).then(|| Command::StorePassword {
-                session: session.id.clone(),
-                password: (!draft.password.is_empty()).then(|| draft.password.clone()),
-            })
-        } else {
-            // The password is no longer kept.
-            draft
-                .original
-                .as_ref()
-                .is_some_and(|o| o.save_password)
-                .then(|| Command::StorePassword {
-                    session: session.id.clone(),
-                    password: None,
-                })
-        };
+        let action = PasswordAction::on_save(
+            &session,
+            draft.original.as_ref(),
+            draft.password_changed,
+            &draft.password,
+        );
+        let password_command = match action {
+            PasswordAction::Keep => None,
+            PasswordAction::Store(password) => Some(Some(password)),
+            PasswordAction::Remove => Some(None),
+        }
+        .map(|password| Command::StorePassword {
+            session: session.id.clone(),
+            password,
+        });
         self.config.upsert_session(session.clone());
         self.save_config();
         if let Some(command) = password_command {
