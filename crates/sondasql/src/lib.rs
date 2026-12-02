@@ -3,7 +3,6 @@
 //! The binary in `main.rs` is a thin wrapper around this library.
 
 pub mod app;
-pub mod clipboard;
 pub mod drivers;
 pub mod i18n;
 pub mod ui;

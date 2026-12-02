@@ -30,12 +30,8 @@ eframe = { version = "0.37", default-features = false, features = [
 egui = "0.37"
 egui_extras = { version = "0.37", default-features = false }
 rfd = "0.18"
-serde = { version = "1.0.229", features = ["derive"] }
 sondasql-core = { version = "0.1.0", path = "../sondasql-core" }
 sondasql-mysql = { version = "0.1.0", path = "../sondasql-mysql" }
-sys-locale = "0.3.2"
-thiserror = "2.0.21"
-toml = "1.2.3"
 tracing = "0.1.41"
 tracing-subscriber = { version = "0.3.20", default-features = false, features = [
   "ansi",
@@ -43,6 +39,3 @@ tracing-subscriber = { version = "0.3.20", default-features = false, features = 
   "fmt",
   "std",
 ] }
-
-[dev-dependencies]
-tempfile = "3.27.0"

@@ -9,8 +9,8 @@ use egui::{Color32, Key, RichText, Sense};
 use egui_extras::{Column as GridColumn, TableBuilder};
 use sondasql_core::{ResultSet, SortOrder, Value};
 
-use crate::clipboard;
 use crate::i18n::t;
+use sondasql_core::clipboard;
 
 /// Longest text shown in a cell; the full value is copied.
 const CELL_CHARS: usize = 200;

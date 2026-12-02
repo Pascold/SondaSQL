@@ -1,7 +1,7 @@
 //! Text for the clipboard: single values and tab-separated rows that paste
 //! into spreadsheets.
 
-use sondasql_core::Value;
+use crate::Value;
 
 /// One value as text. `NULL` is copied as the word, so a single copied
 /// cell never looks empty.

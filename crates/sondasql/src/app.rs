@@ -3,11 +3,12 @@
 use std::sync::Arc;
 
 use crate::i18n::{self, t, tf};
-use crate::ui::export::{ExportDialog, ExportOptions};
+use crate::ui::export::ExportDialog;
 use crate::ui::history::HistoryWindow;
 use crate::ui::sessions::SessionManager;
 use crate::ui::tree::Connections;
 use sondasql_core::config::{self, AppConfig, ConfigError, Language, Theme};
+use sondasql_core::export::ExportOptions;
 use sondasql_core::history::History;
 use sondasql_core::paths::AppPaths;
 use sondasql_core::secrets::KeyringStore;

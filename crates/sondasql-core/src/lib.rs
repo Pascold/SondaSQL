@@ -1,15 +1,18 @@
 //! Shared types, the `Driver` interface and everything else of SondaSQL
 //! that is not user interface: settings, saved sessions, passwords, query
-//! history, SQL text handling and the background worker that talks to the
+//! history, texts of the user interface, SQL text handling, export and the
+//! background worker that talks to the
 //! servers.
 //! Database specific crates implement the interface; the user interface
 //! only knows this crate.
 
+pub mod clipboard;
 pub mod config;
 pub mod drivers;
 pub mod edit;
 pub mod export;
 pub mod history;
+pub mod i18n;
 pub mod paths;
 pub mod secrets;
 pub mod sql;

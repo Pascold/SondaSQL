@@ -102,10 +102,149 @@ pub fn inserts(
     text
 }
 
+/// Export format.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Format {
+    Csv,
+    Sql,
+}
+
+impl Format {
+    /// File name extension, without the dot.
+    pub fn extension(self) -> &'static str {
+        match self {
+            Format::Csv => "csv",
+            Format::Sql => "sql",
+        }
+    }
+}
+
+/// Everything the user chooses for an export.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ExportOptions {
+    pub format: Format,
+    pub csv: CsvOptions,
+    pub rows_per_insert: usize,
+    /// Name the database in `INSERT` statements.
+    pub with_database: bool,
+}
+
+impl Default for ExportOptions {
+    fn default() -> Self {
+        Self {
+            format: Format::Csv,
+            csv: CsvOptions::default(),
+            rows_per_insert: 100,
+            with_database: true,
+        }
+    }
+}
+
+/// `result` in the chosen format. `database` and `table` name the target
+/// of `INSERT` statements.
+pub fn render(
+    result: &ResultSet,
+    options: &ExportOptions,
+    dialect: &dyn Dialect,
+    database: Option<&str>,
+    table: &str,
+) -> String {
+    match options.format {
+        Format::Csv => csv(result, &options.csv),
+        Format::Sql => {
+            let database = database.filter(|_| options.with_database);
+            inserts(
+                dialect,
+                database,
+                table.trim(),
+                result,
+                options.rows_per_insert,
+            )
+        }
+    }
+}
+
+/// A file name from a table name: letters, digits, `-`, `_` and `.`.
+pub fn file_name(table: &str, format: Format) -> String {
+    let base: String = table
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || "-_.".contains(c) {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let base = if base.is_empty() {
+        "export".into()
+    } else {
+        base
+    };
+    format!("{base}.{}", format.extension())
+}
+
+/// Writes an export to `path`.
+pub fn write_file(path: &std::path::Path, text: &str) -> std::io::Result<()> {
+    std::fs::write(path, text.as_bytes())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::Column;
+
+    #[test]
+    fn file_names_are_safe() {
+        assert_eq!(file_name("orders", Format::Csv), "orders.csv");
+        assert_eq!(file_name("a/b:c", Format::Sql), "a_b_c.sql");
+        assert_eq!(file_name("zażółć", Format::Csv), "zażółć.csv");
+        assert_eq!(file_name("", Format::Csv), "export.csv");
+    }
+
+    #[test]
+    fn rendering_follows_the_options() {
+        let result = ResultSet {
+            columns: vec![Column {
+                name: "id".into(),
+                type_name: "INT".into(),
+            }],
+            rows: vec![vec![Value::Int(1)], vec![Value::Null]],
+        };
+        let render = |options: &ExportOptions| render(&result, options, &Plain, Some("db"), "t ");
+        let mut options = ExportOptions::default();
+        assert_eq!(render(&options), "id\r\n1\r\n\r\n");
+        options.format = Format::Sql;
+        assert_eq!(
+            render(&options),
+            "INSERT INTO `db`.`t` (`id`) VALUES\n  (1),\n  (NULL);\n"
+        );
+        options.with_database = false;
+        options.rows_per_insert = 1;
+        assert_eq!(
+            render(&options),
+            "INSERT INTO `t` (`id`) VALUES\n  (1);\nINSERT INTO `t` (`id`) VALUES\n  (NULL);\n"
+        );
+    }
+
+    #[test]
+    fn files_are_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("out.csv");
+        write_file(&path, "a,b\r\n").unwrap();
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "a,b\r\n");
+    }
+
+    #[test]
+    fn export_options_from_json() {
+        let options: ExportOptions =
+            serde_json::from_str(r#"{"format":"sql","rowsPerInsert":5}"#).unwrap();
+        assert_eq!(options.format, Format::Sql);
+        assert_eq!(options.rows_per_insert, 5);
+        assert!(options.with_database);
+    }
 
     fn result() -> ResultSet {
         ResultSet {

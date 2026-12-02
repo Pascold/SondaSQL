@@ -1,43 +1,14 @@
 //! Export window: shown rows as CSV or `INSERT` statements, to a file or
 //! the clipboard.
 
-use std::path::Path;
-
 use egui::RichText;
-use sondasql_core::export::{self, CsvOptions};
+use sondasql_core::export::{self, CsvOptions, ExportOptions, Format};
 use sondasql_core::ResultSet;
 
 use crate::app::SondaApp;
 use crate::i18n::{t, tf};
 
 use super::theme;
-
-/// Export format.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Format {
-    Csv,
-    Sql,
-}
-
-/// Choices that stay for the next export.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ExportOptions {
-    pub format: Format,
-    pub csv: CsvOptions,
-    pub rows_per_insert: usize,
-    pub with_database: bool,
-}
-
-impl Default for ExportOptions {
-    fn default() -> Self {
-        Self {
-            format: Format::Csv,
-            csv: CsvOptions::default(),
-            rows_per_insert: 100,
-            with_database: true,
-        }
-    }
-}
 
 /// An open export window.
 pub struct ExportDialog {
@@ -72,48 +43,15 @@ impl ExportDialog {
     }
 
     fn render(&self, options: &ExportOptions) -> Option<String> {
-        match options.format {
-            Format::Csv => Some(export::csv(&self.result, &options.csv)),
-            Format::Sql => {
-                let driver = crate::drivers::find(&self.driver)?;
-                let database = self.database.as_deref().filter(|_| options.with_database);
-                Some(export::inserts(
-                    driver.dialect(),
-                    database,
-                    self.table.trim(),
-                    &self.result,
-                    options.rows_per_insert,
-                ))
-            }
-        }
+        let driver = crate::drivers::find(&self.driver)?;
+        Some(export::render(
+            &self.result,
+            options,
+            driver.dialect(),
+            self.database.as_deref(),
+            &self.table,
+        ))
     }
-}
-
-/// A file name from a table name: letters, digits, `-`, `_` and `.`.
-fn file_name(table: &str, format: Format) -> String {
-    let base: String = table
-        .chars()
-        .map(|c| {
-            if c.is_alphanumeric() || "-_.".contains(c) {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    let base = if base.is_empty() {
-        "export".into()
-    } else {
-        base
-    };
-    match format {
-        Format::Csv => format!("{base}.csv"),
-        Format::Sql => format!("{base}.sql"),
-    }
-}
-
-fn write(path: &Path, text: &str) -> std::io::Result<()> {
-    std::fs::write(path, text.as_bytes())
 }
 
 impl SondaApp {
@@ -244,16 +182,16 @@ fn sql_options(ui: &mut egui::Ui, dialog: &mut ExportDialog, options: &mut Expor
 /// Asks for a file and writes the export; the answer for the window.
 fn save_to_file(dialog: &ExportDialog, options: &ExportOptions) -> Option<(bool, String)> {
     let text = dialog.render(options)?;
-    let (filter, extension) = match options.format {
-        Format::Csv => ("CSV", "csv"),
-        Format::Sql => ("SQL", "sql"),
+    let filter = match options.format {
+        Format::Csv => "CSV",
+        Format::Sql => "SQL",
     };
     let path = rfd::FileDialog::new()
         .set_title(t("export.title"))
-        .set_file_name(file_name(&dialog.table, options.format))
-        .add_filter(filter, &[extension])
+        .set_file_name(export::file_name(&dialog.table, options.format))
+        .add_filter(filter, &[options.format.extension()])
         .save_file()?;
-    Some(match write(&path, &text) {
+    Some(match export::write_file(&path, &text) {
         Ok(()) => (
             true,
             tf(
@@ -297,14 +235,6 @@ mod tests {
     }
 
     #[test]
-    fn file_names_are_safe() {
-        assert_eq!(file_name("orders", Format::Csv), "orders.csv");
-        assert_eq!(file_name("a/b:c", Format::Sql), "a_b_c.sql");
-        assert_eq!(file_name("zażółć", Format::Csv), "zażółć.csv");
-        assert_eq!(file_name("", Format::Csv), "export.csv");
-    }
-
-    #[test]
     fn rendering_follows_the_options() {
         let dialog = dialog();
         let mut options = ExportOptions::default();
@@ -320,13 +250,5 @@ mod tests {
             dialog.render(&options).unwrap(),
             "INSERT INTO `orders` (`id`) VALUES\n  (1);\nINSERT INTO `orders` (`id`) VALUES\n  (NULL);\n"
         );
-    }
-
-    #[test]
-    fn files_are_written() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("out.csv");
-        write(&path, "a,b\r\n").unwrap();
-        assert_eq!(std::fs::read_to_string(path).unwrap(), "a,b\r\n");
     }
 }
