@@ -1,9 +1,11 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { Database, Home, Info, PanelLeftOpen, Server, Table2 } from "lucide-react";
+import { Database, Home, Info, PanelLeftOpen, Server, SquareTerminal, Table2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PanelImperativeHandle } from "react-resizable-panels";
 
 import { ExportDialog } from "@/components/export/ExportDialog";
+import { HistoryDialog } from "@/components/query/HistoryDialog";
+import { QueryTab } from "@/components/query/QueryTab";
 import { SessionManager } from "@/components/sessions/SessionManager";
 import { AboutDialog } from "@/components/shell/AboutDialog";
 import { MenuBar, type MenuActions } from "@/components/shell/MenuBar";
@@ -25,6 +27,7 @@ import { listenToWorker, onWorkerEvent } from "@/lib/worker";
 import { useApp, type AppNotice } from "@/stores/app";
 import { connectionOf, useConnections, type Node } from "@/stores/connections";
 import { useData } from "@/stores/data";
+import { useQueries } from "@/stores/query";
 import { useTabs, type Tab } from "@/stores/tabs";
 
 const SIDEBAR_KEY = "sondasql.sidebar";
@@ -77,6 +80,7 @@ function Shell({ startup }: { startup: Startup }) {
       onWorkerEvent((event) => {
         useConnections.getState().handle(event);
         useData.getState().handle(event);
+        useQueries.getState().handle(event);
         if (event.type === "connected" && "Ok" in event.result) {
           const opened = useConnections.getState().list.some((c) => c.id === event.conn);
           if (opened) useTabs.getState().openNode({ kind: "server", conn: event.conn });
@@ -128,9 +132,26 @@ function Shell({ startup }: { startup: Startup }) {
   const activeTab = tabs.find((tab) => tab.id === active);
   /** The node commands like Refresh work on: the active tab's, else the
    *  selected one. */
-  const currentNode: Node | null =
-    activeTab && activeTab.kind !== "welcome" ? activeTab.node : selected;
+  const currentNode: Node | null = !activeTab || activeTab.kind === "welcome"
+    ? selected
+    : activeTab.kind === "query"
+      ? { kind: "server", conn: activeTab.conn }
+      : activeTab.node;
   const currentConnection = connectionOf(connections, currentNode?.conn);
+  const queryTab = activeTab?.kind === "query" ? activeTab.id : null;
+  const queryRun = useQueries((s) => (queryTab ? s.tabs[queryTab]?.run : null));
+
+  /** Ctrl+T: a new query editor for the current connection, in the
+   *  database of the selected node. */
+  const openQuery = () => {
+    if (!currentConnection) {
+      setNotice({ key: "shell.query_needs_connection", args: {} });
+      return;
+    }
+    const node = activeTab?.kind === "info" || activeTab?.kind === "object" ? activeTab.node : selected;
+    const database = node && node.kind !== "server" && node.conn === currentConnection.id ? node.database : null;
+    useTabs.getState().openQuery(currentConnection.id, database);
+  };
 
   const quit = useCallback(() => {
     getCurrentWindow().close().catch(() => {});
@@ -143,8 +164,18 @@ function Shell({ startup }: { startup: Startup }) {
   const dataView = useData((s) => (dataTab ? s.views[dataTab] : undefined));
   const refresh = dataTab
     ? () => useData.getState().reload(dataTab)
-    : currentNode
-      ? () => useConnections.getState().refresh(currentNode)
+    : queryTab
+      ? () => useQueries.getState().loadNames(queryTab, true)
+      : currentNode
+        ? () => useConnections.getState().refresh(currentNode)
+        : null;
+  const queryStatus =
+    queryRun && !queryRun.running && queryRun.statements.length > 0
+      ? i18n.tf("query.finished", {
+          done: queryRun.done.length,
+          count: queryRun.statements.length,
+          seconds: (queryRun.seconds ?? 0).toFixed(3),
+        })
       : null;
   const page = dataView?.page;
   const pageStatus = page
@@ -160,6 +191,8 @@ function Shell({ startup }: { startup: Startup }) {
 
   const actions: MenuActions = {
     openSessions: () => useApp.getState().setSessionManagerOpen(true),
+    openQuery,
+    openHistory: () => useApp.setState({ historyOpen: true }),
     disconnect,
     refresh,
     openSettings: () => setSettingsOpen(true),
@@ -176,7 +209,15 @@ function Shell({ startup }: { startup: Startup }) {
     "mod+b": toggleSidebar,
     "mod+o": actions.openSessions,
     "mod+w": () => active && closeTab(active),
+    "mod+t": openQuery,
+    "mod+h": actions.openHistory,
     f5: () => refresh?.(),
+    // The editor handles these itself; here they work when the focus is
+    // elsewhere in a query tab.
+    f9: () => queryTab && useQueries.getState().run(queryTab, "all"),
+    "mod+f9": () => queryTab && useQueries.getState().run(queryTab, "selection"),
+    "mod+enter": () => queryTab && useQueries.getState().run(queryTab, "current"),
+    escape: () => queryTab && useQueries.getState().cancel(queryTab),
   });
 
   const tabInfos: TabInfo[] = useMemo(
@@ -239,8 +280,18 @@ function Shell({ startup }: { startup: Startup }) {
                   )
                 }
               />
-              <div className="min-h-0 flex-1">
-                {activeTab ? (
+              <div className="relative min-h-0 flex-1">
+                {/* Query editors stay mounted, so their undo history and
+                    scroll position survive switching tabs. */}
+                {tabs.map(
+                  (tab) =>
+                    tab.kind === "query" && (
+                      <div key={tab.id} className={tab.id === active ? "h-full" : "hidden"}>
+                        <QueryTab id={tab.id} />
+                      </div>
+                    ),
+                )}
+                {activeTab?.kind === "query" ? null : activeTab ? (
                   <TabContent tab={activeTab} name={app.name} version={app.version} />
                 ) : (
                   <div className="grid h-full place-items-center text-muted-foreground">
@@ -253,7 +304,7 @@ function Shell({ startup }: { startup: Startup }) {
         </ResizablePanelGroup>
         <StatusBar
           connection={currentConnection}
-          detail={pageStatus}
+          detail={pageStatus ?? queryStatus}
           notice={noticeText}
           onDismiss={() => setNotice(null)}
           version={app.version}
@@ -263,8 +314,7 @@ function Shell({ startup }: { startup: Startup }) {
       <SessionManager />
       <ExportDialog />
       <UnsavedDialogs />
-
-
+      <HistoryDialog />
       <SettingsDialog
         open={settingsOpen}
         onOpenChange={setSettingsOpen}
@@ -285,6 +335,8 @@ function TabContent({ tab, name, version }: { tab: Tab; name: string; version: s
       return <InfoView node={tab.node} />;
     case "object":
       return <ObjectTab id={tab.id} node={tab.node} view={tab.view} />;
+    case "query":
+      return null;
   }
 }
 
@@ -309,7 +361,15 @@ function describeTab(tab: Tab, i18n: I18n, connections: ReturnType<typeof useCon
         preview: tab.preview,
         hint: `${tab.node.database}.${tab.node.object.name}`,
       };
+    case "query":
+      return {
+        id: tab.id,
+        title: i18n.tf("shell.query_tab", { number: tab.number }),
+        icon: <SquareTerminal className={icon} />,
+        hint: connectionOf(connections, tab.conn)?.session.name,
+      };
   }
+
 }
 
 function translateNotice(notice: AppNotice, i18n: I18n): string {

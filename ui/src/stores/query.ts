@@ -1,0 +1,244 @@
+// The query tabs: the text of each editor, its last run and the names for
+// completion. Rows of results stay on the Rust side.
+import { create } from "zustand";
+
+import { queriesApi, type OutcomeInfo, type RunMode, type RunStatement, type StatementError, type StatementInfo } from "@/lib/queries";
+import { resultsApi, type ResultInfo } from "@/lib/results";
+import { requestId, sendToWorker, type ConnId, type RequestId, type WorkerEvent } from "@/lib/worker";
+
+import { showError, useApp } from "./app";
+import { connectionOf, useConnections } from "./connections";
+
+export interface QueryRun {
+  request: RequestId;
+  statements: RunStatement[];
+  changesNames: boolean;
+  /** When the run started (`Date.now()`). */
+  startedAt: number;
+  /** Seconds the whole run took, once it is over. */
+  seconds: number | null;
+  running: boolean;
+  cancelRequested: boolean;
+  cancelled: boolean;
+  cancelError: string | null;
+  /** Finished statements in order. */
+  done: { index: number; info: StatementInfo }[];
+  error: (StatementError & { index: number }) | null;
+}
+
+/** A result with rows of a run. */
+export interface RowsResult {
+  result: ResultInfo;
+  truncated: boolean;
+  total: number;
+  /** Editor line of its statement, from 0. */
+  line: number;
+}
+
+export interface QueryTabState {
+  conn: ConnId;
+  /** The database statements run in; `null` is the session's default. */
+  database: string | null;
+  text: string;
+  /** The editor's selection (or cursor) in UTF-16 units. */
+  selection: { from: number; to: number };
+  run: QueryRun | null;
+  /** The shown result: a number into the results with rows, or the
+   *  messages. */
+  view: number | "messages";
+}
+
+/** Results with rows of a run, in order. */
+export function rowsResults(run: QueryRun | null): RowsResult[] {
+  if (!run) return [];
+  return run.done.flatMap(({ index, info }) =>
+    info.outcomes
+      .filter((o): o is Extract<OutcomeInfo, { kind: "rows" }> => o.kind === "rows")
+      .map((o) => ({ result: o.result, truncated: o.truncated, total: o.total, line: run.statements[index]?.line ?? 0 })),
+  );
+}
+
+type NamesState = "loading" | "loaded" | "failed";
+
+interface QueryStore {
+  tabs: Record<string, QueryTabState>;
+  /** Names for completion by `conn/database`. */
+  names: Record<string, { state: NamesState; request: RequestId }>;
+  create: (id: string, conn: ConnId, database: string | null, text?: string) => void;
+  setText: (id: string, text: string) => void;
+  setSelection: (id: string, from: number, to: number) => void;
+  setDatabase: (id: string, database: string | null) => void;
+  setView: (id: string, view: number | "messages") => void;
+  /** Runs statements: all, the selection or the one at the cursor. */
+  run: (id: string, mode: RunMode) => void;
+  /** Stops the running statement; false when nothing runs. */
+  cancel: (id: string) => boolean;
+  /** Adds `sql` as a statement at the end of the editor. */
+  append: (id: string, sql: string) => void;
+  /** Reads the names of the tab's database (again with `force`). */
+  loadNames: (id: string, force?: boolean) => void;
+  close: (id: string) => void;
+  handle: (event: WorkerEvent) => void;
+}
+
+const namesKey = (conn: ConnId, database: string) => `${conn}/${database}`;
+
+function release(run: QueryRun | null) {
+  for (const result of rowsResults(run)) resultsApi.release(result.result.id);
+}
+
+export const useQueries = create<QueryStore>((set, get) => {
+  const patch = (id: string, change: Partial<QueryTabState>) =>
+    set((s) => (s.tabs[id] ? { tabs: { ...s.tabs, [id]: { ...s.tabs[id], ...change } } } : s));
+  const patchRun = (request: RequestId, change: (run: QueryRun, tab: QueryTabState) => Partial<QueryTabState>) => {
+    const entry = Object.entries(get().tabs).find(([, tab]) => tab.run?.request === request);
+    if (entry && entry[1].run) patch(entry[0], change(entry[1].run, entry[1]));
+  };
+
+  return {
+    tabs: {},
+    names: {},
+
+    create(id, conn, database, text = "") {
+      if (get().tabs[id]) return;
+      set((s) => ({
+        tabs: { ...s.tabs, [id]: { conn, database, text, selection: { from: 0, to: 0 }, run: null, view: "messages" } },
+      }));
+      get().loadNames(id);
+    },
+
+    setText: (id, text) => patch(id, { text }),
+    setSelection: (id, from, to) => patch(id, { selection: { from, to } }),
+    setDatabase(id, database) {
+      patch(id, { database });
+      get().loadNames(id);
+    },
+    setView: (id, view) => patch(id, { view }),
+
+    run(id, mode) {
+      const tab = get().tabs[id];
+      if (!tab || tab.run?.running) return;
+      const { from, to } = tab.selection;
+
+      const session = connectionOf(useConnections.getState().list, tab.conn)?.session.name ?? "";
+      const request = requestId();
+      queriesApi
+        .run({ conn: tab.conn, request, database: tab.database, session, script: tab.text, mode, from, to })
+        .then((plan) => {
+          release(get().tabs[id]?.run ?? null);
+          const nothing = plan.statements.length === 0;
+          patch(id, {
+            view: "messages",
+            run: {
+              request,
+              statements: plan.statements,
+              changesNames: plan.changesNames,
+              startedAt: Date.now(),
+              seconds: nothing ? 0 : null,
+              running: !nothing,
+              cancelRequested: false,
+              cancelled: false,
+              cancelError: null,
+              done: [],
+              error: null,
+            },
+          });
+          if (plan.historyError) useApp.getState().setNotice({ text: plan.historyError });
+        }, showError);
+    },
+
+    cancel(id) {
+      const tab = get().tabs[id];
+      if (!tab?.run?.running) return false;
+      patch(id, { run: { ...tab.run, cancelRequested: true } });
+      sendToWorker({ type: "cancel", conn: tab.conn }).catch(showError);
+      return true;
+    },
+
+    append(id, sql) {
+      const tab = get().tabs[id];
+      if (!tab) return;
+      queriesApi.append(tab.text, sql).then((text) => patch(id, { text }), showError);
+    },
+
+    loadNames(id, force = false) {
+      const tab = get().tabs[id];
+      if (!tab?.database) return;
+      const key = namesKey(tab.conn, tab.database);
+      const known = get().names[key];
+      if (known && !force && known.state !== "failed") return;
+      const request = requestId();
+      set((s) => ({ names: { ...s.names, [key]: { state: "loading", request } } }));
+      sendToWorker({ type: "loadCompletions", conn: tab.conn, request, database: tab.database }).catch(() =>
+        set((s) => ({ names: { ...s.names, [key]: { state: "failed", request } } })),
+      );
+    },
+
+    close(id) {
+      const tab = get().tabs[id];
+      if (!tab) return;
+      if (tab.run?.running) sendToWorker({ type: "cancel", conn: tab.conn }).catch(() => {});
+      release(tab.run);
+      set((s) => {
+        const tabs = { ...s.tabs };
+        delete tabs[id];
+        return { tabs };
+      });
+    },
+
+    handle(event) {
+      switch (event.type) {
+        case "statement": {
+          const entry = Object.entries(get().tabs).find(([, tab]) => tab.run?.request === event.request);
+          if (!entry) {
+            // A run nobody shows any more: its rows are not needed.
+            if ("Ok" in event.result) {
+              for (const o of event.result.Ok.outcomes) if (o.kind === "rows") resultsApi.release(o.result.id);
+            }
+            return;
+          }
+          patchRun(event.request, (run, tab) => {
+            if ("Err" in event.result) {
+              const error = { ...event.result.Err, index: event.index };
+              return { run: { ...run, error } };
+            }
+            const done = [...run.done, { index: event.index, info: event.result.Ok }];
+            const next = { ...run, done };
+            // The first result with rows is shown as soon as it arrives.
+            const firstRows = rowsResults(run).length === 0 && rowsResults(next).length > 0;
+            return { run: next, view: firstRows ? 0 : tab.view };
+          });
+          return;
+        }
+        case "executed": {
+          const entry = Object.entries(get().tabs).find(([, tab]) => tab.run?.request === event.request);
+          patchRun(event.request, (run) => ({
+            run: {
+              ...run,
+              running: false,
+              cancelled: event.cancelled,
+              seconds: (Date.now() - run.startedAt) / 1000,
+            },
+          }));
+          // Tables or columns may have changed: their names are read again.
+          if (entry?.[1].run?.changesNames) get().loadNames(entry[0], true);
+          return;
+        }
+        case "cancelFailed": {
+          const entry = Object.entries(get().tabs).find(([, tab]) => tab.conn === event.conn && tab.run?.running);
+          if (entry?.[1].run) patch(entry[0], { run: { ...entry[1].run, cancelError: event.error } });
+          return;
+        }
+        case "completions": {
+          const key = namesKey(event.conn, event.database);
+          if (get().names[key]?.request !== event.request) return;
+          const state: NamesState = "Ok" in event.result ? "loaded" : "failed";
+          set((s) => ({ names: { ...s.names, [key]: { state, request: event.request } } }));
+          return;
+        }
+        default:
+          return;
+      }
+    },
+  };
+});

@@ -1,0 +1,413 @@
+//! The query editor: running scripts, their results, the query history
+//! and name completion. Everything is decided by the core; rows stay in
+//! the [`ResultStore`].
+
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+use serde::Serialize;
+use sondasql_core::history::{self, History, HistoryEntry};
+use sondasql_core::paths::AppPaths;
+use sondasql_core::sql::complete::{self, Names, Suggestion};
+use sondasql_core::sql::run::{self, RunMode, RunStatement};
+use sondasql_core::worker::{Command, ConnId, Event, RequestId};
+use sondasql_core::QueryOutcome;
+use tauri::{AppHandle, Emitter, Manager, State};
+
+use crate::commands::{text_with, AppState};
+use crate::results::{ResultInfo, ResultStore};
+use crate::worker::WorkerState;
+
+/// Most rows kept of one result of the query editor.
+const MAX_QUERY_ROWS: usize = 100_000;
+
+/// Runs in progress and the names for completion.
+#[derive(Default)]
+pub struct QueryState {
+    /// Editor line of every statement of a running request.
+    runs: Mutex<HashMap<RequestId, Vec<usize>>>,
+    /// Tables and columns, by connection and database.
+    names: Mutex<HashMap<(ConnId, String), Names>>,
+}
+
+impl QueryState {
+    pub fn release_connection(&self, conn: ConnId) {
+        lock(&self.names).retain(|(c, _), _| *c != conn);
+    }
+}
+
+/// The query history, kept in `history.toml`.
+pub struct HistoryState(Mutex<History>);
+
+impl HistoryState {
+    pub fn load() -> Self {
+        Self(Mutex::new(History::load(
+            AppPaths::detect().map(|paths| paths.history_file()),
+        )))
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// What a run takes; the results come as worker events.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunPlan {
+    statements: Vec<RunStatement>,
+    /// A statement may change tables or columns: names are read again
+    /// once the run is over.
+    changes_names: bool,
+    /// The history could not be saved (a translated message).
+    history_error: Option<String>,
+}
+
+/// Runs statements of `script`: all of them, the selection or the one at
+/// the cursor. `from` and `to` are the selection in UTF-16 units.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub fn run_query(
+    state: State<'_, AppState>,
+    worker: State<'_, WorkerState>,
+    queries: State<'_, QueryState>,
+    history: State<'_, HistoryState>,
+    conn: ConnId,
+    request: RequestId,
+    database: Option<String>,
+    session: String,
+    script: String,
+    mode: RunMode,
+    from: usize,
+    to: usize,
+) -> Result<RunPlan, String> {
+    let start = run::byte_offset(&script, from);
+    let end = run::byte_offset(&script, to);
+    let statements = run::statements(&script, mode, start, end);
+    let mut plan = RunPlan {
+        changes_names: statements.iter().any(|s| run::changes_names(&s.text)),
+        history_error: None,
+        statements,
+    };
+    if plan.statements.is_empty() {
+        return Ok(plan);
+    }
+    let texts: Vec<String> = plan.statements.iter().map(|s| s.text.clone()).collect();
+    {
+        let mut history = lock(&history.0);
+        history.add(history::now(), &session, database.as_deref(), &texts);
+        if let Err(error) = history.save() {
+            tracing::error!("cannot save the query history: {error}");
+            plan.history_error = Some(text_with(
+                state.language(),
+                "history.save_failed",
+                &[("error", &error.to_string())],
+            ));
+        }
+    }
+    lock(&queries.runs).insert(request, plan.statements.iter().map(|s| s.line).collect());
+    let command = Command::Execute {
+        conn,
+        request,
+        database,
+        statements: texts,
+        max_rows: MAX_QUERY_ROWS,
+    };
+    if !worker.send(command) {
+        lock(&queries.runs).remove(&request);
+        return Err(text_with(state.language(), "status.worker_missing", &[]));
+    }
+    Ok(plan)
+}
+
+/// One result of a statement, as the web view gets it.
+#[derive(Debug, Clone, Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum OutcomeInfo {
+    Rows {
+        result: ResultInfo,
+        /// The server sent more rows than were kept.
+        truncated: bool,
+        total: u64,
+    },
+    Affected {
+        rows: u64,
+        last_insert_id: Option<u64>,
+        warnings: u16,
+    },
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StatementInfo {
+    outcomes: Vec<OutcomeInfo>,
+    seconds: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StatementError {
+    message: String,
+    /// Editor line of the error, counted from 0.
+    line: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+enum QueryEvent {
+    Statement {
+        conn: ConnId,
+        request: RequestId,
+        index: usize,
+        result: Result<StatementInfo, StatementError>,
+    },
+    Completions {
+        conn: ConnId,
+        request: RequestId,
+        database: String,
+        /// How many columns are known, or why they could not be read.
+        result: Result<usize, String>,
+    },
+}
+
+/// Hands events of the query editor to the web view; others are passed
+/// on as they are.
+pub fn forward(app: &AppHandle, event: Event) -> tauri::Result<()> {
+    let queries = app.state::<QueryState>();
+    match event {
+        Event::Statement {
+            conn,
+            request,
+            index,
+            result,
+        } => {
+            let result = match result {
+                Ok((outcomes, elapsed)) => {
+                    let store = app.state::<ResultStore>();
+                    let outcomes = outcomes
+                        .into_iter()
+                        .map(|outcome| match outcome {
+                            QueryOutcome::Rows {
+                                rows,
+                                truncated,
+                                total,
+                            } => OutcomeInfo::Rows {
+                                result: store.keep(conn, rows),
+                                truncated,
+                                total,
+                            },
+                            QueryOutcome::Affected {
+                                rows,
+                                last_insert_id,
+                                warnings,
+                            } => OutcomeInfo::Affected {
+                                rows,
+                                last_insert_id,
+                                warnings,
+                            },
+                        })
+                        .collect();
+                    Ok(StatementInfo {
+                        outcomes,
+                        seconds: elapsed.as_secs_f64(),
+                    })
+                }
+                Err(message) => {
+                    let first = lock(&queries.runs)
+                        .get(&request)
+                        .and_then(|lines| lines.get(index).copied())
+                        .unwrap_or(0);
+                    Err(StatementError {
+                        line: run::error_line(first, &message),
+                        message,
+                    })
+                }
+            };
+            app.emit(
+                crate::worker::EVENT,
+                QueryEvent::Statement {
+                    conn,
+                    request,
+                    index,
+                    result,
+                },
+            )
+        }
+        Event::Completions {
+            conn,
+            request,
+            database,
+            result,
+        } => {
+            let result = result.map(|columns| {
+                let count = columns.len();
+                lock(&queries.names).insert((conn, database.clone()), Names::from_columns(columns));
+                count
+            });
+            app.emit(
+                crate::worker::EVENT,
+                QueryEvent::Completions {
+                    conn,
+                    request,
+                    database,
+                    result,
+                },
+            )
+        }
+        Event::Executed {
+            conn,
+            request,
+            cancelled,
+        } => {
+            lock(&queries.runs).remove(&request);
+            app.emit(
+                crate::worker::EVENT,
+                Event::Executed {
+                    conn,
+                    request,
+                    cancelled,
+                },
+            )
+        }
+        other => app.emit(crate::worker::EVENT, &other),
+    }
+}
+
+/// Suggestions for the word before the cursor, in UTF-16 units.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Completions {
+    from: usize,
+    to: usize,
+    items: Vec<Suggestion>,
+}
+
+/// Tables, columns and keywords for the word before `cursor` (UTF-16
+/// units); after `table.` that table's columns. Without a word only when
+/// `explicit` (Ctrl+Space).
+#[tauri::command]
+pub fn complete(
+    queries: State<'_, QueryState>,
+    conn: ConnId,
+    database: Option<String>,
+    text: String,
+    cursor: usize,
+    explicit: bool,
+) -> Option<Completions> {
+    let names = database
+        .and_then(|database| lock(&queries.names).get(&(conn, database)).cloned())
+        .unwrap_or_default();
+    let cursor = run::byte_offset(&text, cursor);
+    let suggestions = complete::suggest(&text, cursor, &names, explicit)?;
+    Some(Completions {
+        from: run::utf16_offset(&text, suggestions.start),
+        to: run::utf16_offset(&text, suggestions.end),
+        items: suggestions.items,
+    })
+}
+
+/// `text` with `sql` added as a statement at its end.
+#[tauri::command]
+pub fn append_statement(text: String, sql: String) -> String {
+    run::append_statement(&text, &sql)
+}
+
+/// An entry of the query history as the window shows it.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryItem {
+    #[serde(flatten)]
+    entry: HistoryEntry,
+    /// How long ago, as a text key and its number.
+    age: (&'static str, u64),
+}
+
+/// Entries whose SQL contains `filter`, newest first, and how many there
+/// are in all.
+#[tauri::command]
+pub fn history_entries(
+    history: State<'_, HistoryState>,
+    filter: String,
+) -> (Vec<HistoryItem>, usize) {
+    let history = lock(&history.0);
+    let now = history::now();
+    let items = history
+        .search(&filter)
+        .map(|entry| HistoryItem {
+            entry: entry.clone(),
+            age: history::age(now, entry.time),
+        })
+        .collect();
+    (items, history.len())
+}
+
+#[tauri::command]
+pub fn history_clear(
+    state: State<'_, AppState>,
+    history: State<'_, HistoryState>,
+) -> Result<(), String> {
+    let mut history = lock(&history.0);
+    history.clear();
+    history.save().map_err(|error| {
+        text_with(
+            state.language(),
+            "history.save_failed",
+            &[("error", &error.to_string())],
+        )
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn outcomes_as_json() {
+        let affected = OutcomeInfo::Affected {
+            rows: 2,
+            last_insert_id: Some(7),
+            warnings: 0,
+        };
+        let json = serde_json::to_value(&affected).unwrap();
+        assert_eq!(json["kind"], "affected");
+        assert_eq!(json["lastInsertId"], 7);
+        let event = QueryEvent::Statement {
+            conn: 1,
+            request: 2,
+            index: 0,
+            result: Err(StatementError {
+                message: "bad".into(),
+                line: 3,
+            }),
+        };
+        let json = serde_json::to_value(&event).unwrap();
+        assert_eq!(json["type"], "statement");
+        assert_eq!(json["result"]["Err"]["line"], 3);
+    }
+
+    #[test]
+    fn history_items_as_json() {
+        let item = HistoryItem {
+            entry: HistoryEntry {
+                time: 5,
+                session: "Local".into(),
+                database: None,
+                sql: "SELECT 1".into(),
+            },
+            age: ("history.just_now", 0),
+        };
+        let json = serde_json::to_value(&item).unwrap();
+        assert_eq!(json["sql"], "SELECT 1");
+        assert_eq!(json["age"][0], "history.just_now");
+        let _: std::collections::BTreeMap<String, serde_json::Value> =
+            serde_json::from_value(json).unwrap();
+    }
+}

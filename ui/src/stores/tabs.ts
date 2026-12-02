@@ -6,6 +6,7 @@ import type { ConnId } from "@/lib/worker";
 
 import { nodeKey, type Node } from "./connections";
 import { useData } from "./data";
+import { useQueries } from "./query";
 
 /** What an object tab shows. */
 export type ObjectView = "data" | "structure" | "info";
@@ -15,7 +16,9 @@ export type Tab =
   /** Server or database details. */
   | { id: string; kind: "info"; node: Node; preview: boolean }
   /** A table, view or routine. */
-  | { id: string; kind: "object"; node: Extract<Node, { kind: "object" }>; view: ObjectView; preview: boolean };
+  | { id: string; kind: "object"; node: Extract<Node, { kind: "object" }>; view: ObjectView; preview: boolean }
+  /** A query editor; `number` names it ("Query 2"). */
+  | { id: string; kind: "query"; conn: ConnId; number: number; preview: false };
 
 interface TabsStore {
   tabs: Tab[];
@@ -27,6 +30,8 @@ interface TabsStore {
   /** Closes every tab of a connection. */
   closeConnection: (conn: ConnId) => void;
   setView: (id: string, view: ObjectView) => void;
+  /** Opens a new query editor for `conn`, running in `database`. */
+  openQuery: (conn: ConnId, database: string | null, text?: string) => string;
   keep: (id: string) => void;
 }
 
@@ -40,7 +45,10 @@ function tabFor(node: Node, preview: boolean): Tab {
   return { id, kind: "info", node, preview };
 }
 
+let nextQuery = 0;
+
 export const useTabs = create<TabsStore>((set, get) => ({
+
   tabs: [{ id: "welcome", kind: "welcome", preview: false }],
   active: "welcome",
 
@@ -74,6 +82,7 @@ export const useTabs = create<TabsStore>((set, get) => ({
     if (index < 0) return;
     const rest = tabs.filter((t) => t.id !== id);
     useData.getState().close(id);
+    useQueries.getState().close(id);
 
     set({
       tabs: rest,
@@ -83,7 +92,8 @@ export const useTabs = create<TabsStore>((set, get) => ({
 
   closeConnection(conn) {
     for (const tab of get().tabs) {
-      if ((tab.kind === "info" || tab.kind === "object") && tab.node.conn === conn) get().close(tab.id);
+      const tabConn = tab.kind === "query" ? tab.conn : tab.kind === "welcome" ? null : tab.node.conn;
+      if (tabConn === conn) get().close(tab.id);
     }
   },
 
@@ -91,6 +101,15 @@ export const useTabs = create<TabsStore>((set, get) => ({
     set((s) => ({
       tabs: s.tabs.map((t) => (t.id === id && t.kind === "object" ? { ...t, view, preview: false } : t)),
     })),
+
+  openQuery(conn, database, text = "") {
+    nextQuery += 1;
+    const id = `query:${nextQuery}`;
+    const number = get().tabs.filter((t) => t.kind === "query").length + 1;
+    useQueries.getState().create(id, conn, database, text);
+    set((s) => ({ tabs: [...s.tabs, { id, kind: "query", conn, number, preview: false }], active: id }));
+    return id;
+  },
 
   keep: (id) => set((s) => ({ tabs: s.tabs.map((t) => (t.id === id ? { ...t, preview: false } : t)) as Tab[] })),
 }));

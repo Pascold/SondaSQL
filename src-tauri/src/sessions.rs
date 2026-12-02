@@ -238,11 +238,14 @@ pub fn worker_send(
     state: State<'_, AppState>,
     worker: State<'_, WorkerState>,
     results: State<'_, crate::results::ResultStore>,
+    queries: State<'_, crate::queries::QueryState>,
     command: Command,
 ) -> Result<(), String> {
     if let Command::Disconnect { conn } = command {
         results.release_connection(conn);
+        queries.release_connection(conn);
     }
+
     send(&state, &worker, command)
 }
 

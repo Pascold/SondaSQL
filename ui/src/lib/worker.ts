@@ -3,6 +3,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
+import type { StatementError, StatementInfo } from "./queries";
 import type { PageInfo, StructureInfo } from "./results";
 
 export type ConnId = number;
@@ -37,6 +38,9 @@ export type WorkerEvent =
   | { type: "page"; conn: ConnId; request: RequestId; result: Result<PageInfo> }
   | { type: "structure"; conn: ConnId; request: RequestId; result: Result<StructureInfo> }
   | { type: "editsApplied"; conn: ConnId; request: RequestId; result: { Ok: number } | { Err: EditError } }
+  | { type: "statement"; conn: ConnId; request: RequestId; index: number; result: { Ok: StatementInfo } | { Err: StatementError } }
+  | { type: "executed"; conn: ConnId; request: RequestId; cancelled: boolean }
+  | { type: "completions"; conn: ConnId; request: RequestId; database: string; result: Result<number> }
   | { type: "cancelFailed"; conn: ConnId; error: string };
 
 /** Why saving edits failed; nothing was saved. */
@@ -68,7 +72,10 @@ export type WorkerCommand =
   | { type: "listObjects"; conn: ConnId; request: RequestId; database: string }
   | { type: "selectPage"; conn: ConnId; request: RequestId; query: PageQuery }
   | { type: "loadStructure"; conn: ConnId; request: RequestId; database: string; name: string; kind: ObjectKind }
-  | { type: "applyEdits"; conn: ConnId; request: RequestId; statements: string[] };
+  | { type: "applyEdits"; conn: ConnId; request: RequestId; statements: string[] }
+  | { type: "loadCompletions"; conn: ConnId; request: RequestId; database: string }
+  | { type: "cancel"; conn: ConnId };
+
 
 
 export function sendToWorker(command: WorkerCommand): Promise<void> {

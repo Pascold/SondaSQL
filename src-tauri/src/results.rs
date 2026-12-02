@@ -52,6 +52,24 @@ impl ResultStore {
         id
     }
 
+    /// Keeps `rows` and describes them for the web view.
+    pub fn keep(&self, conn: ConnId, rows: ResultSet) -> ResultInfo {
+        let info_of = |id| ResultInfo::of(id, &rows);
+        let mut store = self.lock();
+        store.next += 1;
+        let id = store.next;
+        let info = info_of(id);
+        store.results.insert(
+            id,
+            Kept {
+                conn,
+                rows,
+                edits: Edits::default(),
+            },
+        );
+        info
+    }
+
     fn with<R>(&self, id: ResultId, f: impl FnOnce(&ResultSet) -> R) -> Result<R, String> {
         self.with_kept(id, |kept| f(&kept.rows))
     }
@@ -215,7 +233,7 @@ pub fn forward(app: &AppHandle, event: Event) {
                 }),
             },
         ),
-        other => app.emit(crate::worker::EVENT, &other),
+        other => crate::queries::forward(app, other),
     };
     if let Err(error) = sent {
         tracing::error!("cannot hand an event to the web view: {error}");

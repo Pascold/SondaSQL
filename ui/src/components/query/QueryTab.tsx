@@ -1,0 +1,308 @@
+import type { CompletionResult } from "@codemirror/autocomplete";
+import { CircleAlert, CircleCheck, Download, History, Loader2, Play, Square, TextCursorInput, TextSelect } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+
+
+import { ResultGrid } from "@/components/grid/ResultGrid";
+import { Button } from "@/components/ui/button";
+import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { useI18n, type I18n } from "@/lib/i18n";
+import { shortcutLabel } from "@/lib/platform";
+import { queriesApi, type RunMode } from "@/lib/queries";
+import { cn } from "@/lib/utils";
+import { useApp } from "@/stores/app";
+import { connectionOf, useConnections } from "@/stores/connections";
+import { rowsResults, useQueries, type QueryRun } from "@/stores/query";
+
+import { SqlEditor } from "./SqlEditor";
+
+/** The value of the database list for the session's default database. */
+const DEFAULT_DATABASE = "\u0000default";
+
+/** The SQL editor of a tab and the results of its last run. */
+
+export function QueryTab({ id }: { id: string }) {
+  const i18n = useI18n();
+  const { t, tf } = i18n;
+  const tab = useQueries((s) => s.tabs[id]);
+  const connection = useConnections((s) => connectionOf(s.list, tab?.conn));
+  const queries = useQueries.getState();
+
+  const run = useCallback(
+    (mode: RunMode, from?: number, to?: number) => {
+      const store = useQueries.getState();
+      if (from !== undefined && to !== undefined) store.setSelection(id, from, to);
+      store.run(id, mode);
+    },
+    [id],
+  );
+  const complete = useCallback(
+    async (text: string, cursor: number, explicit: boolean): Promise<CompletionResult | null> => {
+      const current = useQueries.getState().tabs[id];
+      if (!current) return null;
+      const found = await queriesApi.complete(current.conn, current.database, text, cursor, explicit);
+      if (!found) return null;
+      return {
+        from: found.from,
+        to: found.to,
+        options: found.items.map((item) => ({
+          label: item.label,
+          apply: item.text,
+          detail: t(`query.complete_${item.kind}`),
+          type: item.kind === "keyword" ? "keyword" : item.kind === "table" ? "type" : "property",
+        })),
+      };
+    },
+    [id, t],
+  );
+
+  if (!tab) return null;
+  const databases = connection?.databases.state === "loaded" ? connection.databases.value.map((d) => d.name) : [];
+  const runState = tab.run;
+  const running = runState?.running ?? false;
+  const results = rowsResults(runState);
+  const shown = typeof tab.view === "number" ? results[tab.view] : undefined;
+
+  const exportResult = (k: number) => {
+    const target = results[k];
+    if (!target || !connection) return;
+    useApp.getState().setExportSource({
+      result: target.result,
+      database: tab.database,
+      table: "result",
+      driver: connection.session.driver,
+      what: tf("export.what_result", { number: k + 1 }),
+    });
+  };
+
+  return (
+    <div className="flex h-full flex-col">
+      {/* Run, cancel, database, history. */}
+      <div className="flex h-10 shrink-0 items-center gap-1 border-b px-2">
+        <ToolButton label={`${t("query.run_all")} (F9)`} disabled={running} onClick={() => run("all")} primary>
+          <Play className="size-3.5" />
+          {t("query.run_all")}
+        </ToolButton>
+        <ToolButton label={`${t("query.run_current")} (${shortcutLabel("Ctrl+Enter")})`} disabled={running} onClick={() => run("current")}>
+          <TextCursorInput className="size-3.5" />
+          <span className="hidden lg:inline">{t("query.run_current")}</span>
+        </ToolButton>
+        <ToolButton label={`${t("query.run_selection")} (${shortcutLabel("Ctrl+F9")})`} disabled={running} onClick={() => run("selection")}>
+          <TextSelect className="size-3.5" />
+          <span className="hidden lg:inline">{t("query.run_selection")}</span>
+        </ToolButton>
+        <ToolButton label={`${t("query.cancel")} (Esc)`} disabled={!running} onClick={() => queries.cancel(id)}>
+          <Square className="size-3.5" />
+        </ToolButton>
+        <div className="mx-1 h-4 w-px bg-border" />
+        <Select
+          value={tab.database ?? DEFAULT_DATABASE}
+          onValueChange={(value) => queries.setDatabase(id, value === DEFAULT_DATABASE ? null : value)}
+        >
+          <SelectTrigger size="sm" className="h-7 max-w-64 min-w-40 text-xs">
+            <SelectValue placeholder={tf("query.database", { database: t("query.no_database") })} />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value={DEFAULT_DATABASE} className="text-xs">
+              {tf("query.database", { database: t("query.no_database") })}
+            </SelectItem>
+            {databases.map((name) => (
+              <SelectItem key={name} value={name} className="text-xs">
+                {tf("query.database", { database: name })}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <ToolButton label={`${t("history.open_hint")} (${shortcutLabel("Ctrl+H")})`} onClick={() => useApp.setState({ historyOpen: true })}>
+          <History className="size-3.5" />
+          <span className="hidden xl:inline">{t("history.open")}</span>
+        </ToolButton>
+        <span className="ml-auto truncate pl-2 text-xs text-muted-foreground">{connection?.session.name}</span>
+      </div>
+
+      <ResizablePanelGroup orientation="vertical" className="min-h-0 flex-1">
+        <ResizablePanel defaultSize="50" minSize={80}>
+          <SqlEditor
+            value={tab.text}
+            onChange={(text) => queries.setText(id, text)}
+            onRun={run}
+            onSelection={(from, to) => queries.setSelection(id, from, to)}
+            onCancel={() => queries.cancel(id)}
+            complete={complete}
+            errorMark={runState?.error ? { line: runState.error.line, key: runState.request } : null}
+            placeholder={t("query.hint")}
+            autoFocus
+          />
+        </ResizablePanel>
+        <ResizableHandle />
+        <ResizablePanel defaultSize="50" minSize={80}>
+          <div className="flex h-full flex-col">
+            <RunStatus run={runState} i18n={i18n} />
+            {runState && (
+              <div className="flex h-8 shrink-0 items-stretch overflow-x-auto border-b bg-sidebar text-xs">
+                {results.map((target, k) => (
+                  <ResultTabButton key={target.result.id} selected={tab.view === k} onClick={() => queries.setView(id, k)}>
+                    {tf("query.result_tab", { number: k + 1, rows: target.result.rowCount })}
+                  </ResultTabButton>
+                ))}
+                <ResultTabButton selected={tab.view === "messages"} onClick={() => queries.setView(id, "messages")}>
+                  {t("query.messages")}
+                </ResultTabButton>
+                {shown && typeof tab.view === "number" && (
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <Button size="sm" variant="ghost" className="my-0.5 ml-auto h-7 gap-1.5" onClick={() => exportResult(tab.view as number)}>
+                        <Download className="size-3.5" />
+                        {t("export.open")}
+                      </Button>
+                    </TooltipTrigger>
+                    <TooltipContent>{t("export.open_hint")}</TooltipContent>
+                  </Tooltip>
+                )}
+              </div>
+            )}
+            <div className="relative min-h-0 flex-1">
+              {shown ? (
+                <div className="flex h-full flex-col">
+                  {shown.truncated && (
+                    <p className="shrink-0 border-b bg-warning/10 px-3 py-1 text-xs text-warning">
+                      {tf("query.truncated", { shown: shown.result.rowCount, total: shown.total })}
+                    </p>
+                  )}
+                  <div className="min-h-0 flex-1">
+                    <ResultGrid key={shown.result.id} result={shown.result} />
+                  </div>
+                </div>
+              ) : runState ? (
+                <Messages run={runState} i18n={i18n} />
+              ) : (
+                <p className="p-4 text-xs text-muted-foreground">{t("query.shortcuts")}</p>
+              )}
+            </div>
+          </div>
+        </ResizablePanel>
+      </ResizablePanelGroup>
+    </div>
+  );
+}
+
+/** Progress of a run, or how it ended. */
+function RunStatus({ run, i18n }: { run: QueryRun | null; i18n: I18n }) {
+  const { t, tf } = i18n;
+  const [, tick] = useState(0);
+  useEffect(() => {
+    if (!run?.running) return;
+    const timer = setInterval(() => tick((n) => n + 1), 100);
+    return () => clearInterval(timer);
+  }, [run?.running]);
+  if (!run) return null;
+  const count = run.statements.length;
+  const done = run.done.length;
+  const seconds = ((run.seconds ?? (Date.now() - run.startedAt) / 1000)).toFixed(3);
+  let icon = <Loader2 className="size-3.5 animate-spin" />;
+  let text: string;
+  let tone = "text-muted-foreground";
+  if (run.running) {
+    text = run.cancelRequested ? t("query.cancelling") : tf("query.running", { current: done + 1, count, seconds });
+  } else if (count === 0) {
+    icon = <CircleAlert className="size-3.5" />;
+    text = t("query.nothing");
+  } else if (run.error) {
+    icon = <CircleAlert className="size-3.5" />;
+    text = tf("query.error", { line: run.error.line + 1, message: run.error.message });
+    tone = "text-destructive";
+  } else if (run.cancelled) {
+    icon = <CircleAlert className="size-3.5" />;
+    text = tf("query.cancelled", { done, count, seconds });
+    tone = "text-warning";
+  } else {
+    icon = <CircleCheck className="size-3.5" />;
+    text = tf("query.finished", { done, count, seconds });
+    tone = "text-success";
+  }
+  return (
+    <div className={cn("selectable flex shrink-0 items-start gap-1.5 border-b px-3 py-1.5 text-xs", tone)}>
+      <span className="mt-px shrink-0">{icon}</span>
+      <span className="min-w-0 break-words">
+        {text}
+        {run.cancelError && <span className="text-destructive"> · {tf("query.cancel_failed", { error: run.cancelError })}</span>}
+      </span>
+    </div>
+  );
+}
+
+/** What every statement did. */
+function Messages({ run, i18n }: { run: QueryRun; i18n: I18n }) {
+  const { t, tf } = i18n;
+  const lines: { text: string; error?: boolean }[] = [];
+  for (const { index, info } of run.done) {
+    const line = (run.statements[index]?.line ?? 0) + 1;
+    const seconds = info.seconds.toFixed(3);
+    for (const outcome of info.outcomes) {
+      if (outcome.kind === "rows") {
+        lines.push({ text: tf("query.message_rows", { line, rows: outcome.total, seconds }) });
+      } else {
+        let text = tf("query.message_affected", { line, rows: outcome.rows, seconds });
+        if (outcome.lastInsertId) text += tf("query.message_insert_id", { id: outcome.lastInsertId });
+        if (outcome.warnings > 0) text += tf("query.message_warnings", { warnings: outcome.warnings });
+        lines.push({ text });
+      }
+    }
+  }
+  if (run.error) lines.push({ text: tf("query.error", { line: run.error.line + 1, message: run.error.message }), error: true });
+  if (lines.length === 0 && !run.running && run.statements.length === 0) lines.push({ text: t("query.nothing") });
+  return (
+    <div className="selectable h-full overflow-auto p-3 font-mono text-xs">
+      {lines.map((line, i) => (
+        <p key={i} className={cn("py-0.5 break-words whitespace-pre-wrap", line.error && "text-destructive")}>
+          {line.text}
+        </p>
+      ))}
+    </div>
+  );
+}
+
+function ResultTabButton(props: { selected: boolean; onClick: () => void; children: React.ReactNode }) {
+  return (
+    <button
+      type="button"
+      onClick={props.onClick}
+      className={cn(
+        "relative shrink-0 border-r px-3 whitespace-nowrap",
+        props.selected ? "bg-background text-foreground" : "text-muted-foreground hover:text-foreground",
+      )}
+    >
+      {props.selected && <span className="absolute inset-x-0 top-0 h-0.5 bg-primary" />}
+      {props.children}
+    </button>
+  );
+}
+
+function ToolButton(props: {
+  label: string;
+  disabled?: boolean;
+  primary?: boolean;
+  onClick: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <span>
+          <Button
+            size="sm"
+            variant={props.primary ? "default" : "ghost"}
+            className="h-7 gap-1.5 px-2"
+            disabled={props.disabled}
+            onClick={props.onClick}
+          >
+            {props.children}
+          </Button>
+        </span>
+      </TooltipTrigger>
+      <TooltipContent>{props.label}</TooltipContent>
+    </Tooltip>
+  );
+}

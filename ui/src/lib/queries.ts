@@ -1,0 +1,75 @@
+// The query editor's commands on the Rust side.
+import { invoke } from "@tauri-apps/api/core";
+
+import type { ResultInfo } from "./results";
+import type { ConnId, RequestId } from "./worker";
+
+export type RunMode = "all" | "selection" | "current";
+
+export interface RunStatement {
+  text: string;
+  /** Line of its first character in the editor, from 0. */
+  line: number;
+}
+
+export interface RunPlan {
+  statements: RunStatement[];
+  /** Names for completion are read again after the run. */
+  changesNames: boolean;
+  historyError: string | null;
+}
+
+export type OutcomeInfo =
+  | { kind: "rows"; result: ResultInfo; truncated: boolean; total: number }
+  | { kind: "affected"; rows: number; lastInsertId: number | null; warnings: number };
+
+export interface StatementInfo {
+  outcomes: OutcomeInfo[];
+  seconds: number;
+}
+
+export interface StatementError {
+  message: string;
+  /** Editor line, from 0. */
+  line: number;
+}
+
+export interface Suggestion {
+  label: string;
+  /** Put in place of the word. */
+  text: string;
+  kind: "table" | "column" | "keyword";
+}
+
+export interface Completions {
+  from: number;
+  to: number;
+  items: Suggestion[];
+}
+
+export interface HistoryItem {
+  time: number;
+  session: string;
+  database?: string;
+  sql: string;
+  /** Text key and its number, for example `["history.minutes_ago", 5]`. */
+  age: [string, number];
+}
+
+export const queriesApi = {
+  run: (args: {
+    conn: ConnId;
+    request: RequestId;
+    database: string | null;
+    session: string;
+    script: string;
+    mode: RunMode;
+    from: number;
+    to: number;
+  }) => invoke<RunPlan>("run_query", args),
+  complete: (conn: ConnId, database: string | null, text: string, cursor: number, explicit: boolean) =>
+    invoke<Completions | null>("complete", { conn, database, text, cursor, explicit }),
+  append: (text: string, sql: string) => invoke<string>("append_statement", { text, sql }),
+  history: (filter: string) => invoke<[HistoryItem[], number]>("history_entries", { filter }),
+  clearHistory: () => invoke<void>("history_clear"),
+};

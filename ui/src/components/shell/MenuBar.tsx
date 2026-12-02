@@ -20,6 +20,8 @@ import { shortcutLabel } from "@/lib/platform";
 
 export interface MenuActions {
   openSessions: () => void;
+  openQuery: () => void;
+  openHistory: () => void;
   /** `null` when no connection is selected. */
   disconnect: (() => void) | null;
   /** `null` when nothing can be refreshed. */
@@ -66,12 +68,13 @@ export function MenuBar({ theme, language, repositoryUrl, actions }: Props) {
             <MenubarShortcut>F5</MenubarShortcut>
           </MenubarItem>
           <MenubarSeparator />
-          <MenubarItem disabled>
+          <MenubarItem onSelect={actions.openQuery}>
             {t("menu.query")}
             <MenubarShortcut>{shortcutLabel("Ctrl+T")}</MenubarShortcut>
           </MenubarItem>
-          <MenubarItem disabled>
+          <MenubarItem onSelect={actions.openHistory}>
             {t("history.menu")}
+
             <MenubarShortcut>{shortcutLabel("Ctrl+H")}</MenubarShortcut>
           </MenubarItem>
           <MenubarSeparator />

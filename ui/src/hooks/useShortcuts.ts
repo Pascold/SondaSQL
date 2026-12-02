@@ -13,6 +13,8 @@ export function useShortcuts(shortcuts: Shortcuts) {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.altKey) return;
+      // The SQL editor handles its keys (F9, Ctrl+Enter, Esc) itself.
+      if (event.defaultPrevented && (event.target as HTMLElement | null)?.closest?.(".cm-editor")) return;
       const key = event.key.toLowerCase();
       const name = hasCommandKey(event) ? `mod+${key}` : event.ctrlKey || event.metaKey ? null : key;
       const action = name ? current.current[name] : undefined;

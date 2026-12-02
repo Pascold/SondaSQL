@@ -34,7 +34,7 @@ export function closeTab(id: string) {
 export function disconnect(conn: number) {
   const ids = useTabs
     .getState()
-    .tabs.filter((tab) => tab.kind !== "welcome" && tab.node.conn === conn)
+    .tabs.filter((tab) => (tab.kind === "query" ? tab.conn : tab.kind === "welcome" ? null : tab.node.conn) === conn)
     .map((tab) => tab.id);
   const tables = tablesWithEdits(ids);
   if (tables.length > 0) {

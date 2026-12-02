@@ -25,6 +25,9 @@ export type Leaving = { kind: "tab"; id: string; table: string } | { kind: "disc
 
 interface AppStore {
   leaving: Leaving | null;
+  /** The query history window. */
+  historyOpen: boolean;
+
   /** Quitting waits for an answer about unsaved changes. */
   quitAsked: boolean;
   notice: AppNotice | null;
@@ -43,6 +46,7 @@ interface AppStore {
 
 export const useApp = create<AppStore>((set) => ({
   leaving: null,
+  historyOpen: false,
   quitAsked: false,
 
   notice: null,

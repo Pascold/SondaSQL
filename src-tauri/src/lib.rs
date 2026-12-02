@@ -3,6 +3,7 @@
 
 mod commands;
 mod drivers;
+mod queries;
 mod results;
 mod sessions;
 mod worker;
@@ -27,6 +28,8 @@ pub fn run() {
         .manage(commands::AppState::load())
         .manage(worker::WorkerState::default())
         .manage(results::ResultStore::default())
+        .manage(queries::QueryState::default())
+        .manage(queries::HistoryState::load())
         .setup(|app| {
             let handle = app.handle().clone();
             if let Err(error) = app.state::<worker::WorkerState>().start(handle) {
@@ -65,6 +68,11 @@ pub fn run() {
             results::edit_toggle_delete,
             results::edit_discard,
             results::edit_preview,
+            queries::run_query,
+            queries::complete,
+            queries::append_statement,
+            queries::history_entries,
+            queries::history_clear,
         ])
         .build(tauri::generate_context!());
     let app = match app {
