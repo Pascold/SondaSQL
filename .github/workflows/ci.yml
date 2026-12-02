@@ -44,7 +44,17 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libxcb-render0-dev libxcb-shape0-dev \
-            libxcb-xfixes0-dev libxkbcommon-dev
+            libxcb-xfixes0-dev libxkbcommon-dev \
+            libwebkit2gtk-4.1-dev librsvg2-dev
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+          cache: npm
+      # The Tauri crate embeds the built frontend, so it is built first.
+      - name: Frontend
+        run: |
+          npm ci
+          npm run build
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy

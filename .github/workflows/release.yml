@@ -66,8 +66,10 @@ jobs:
         with:
           key: ${{ matrix.target }}
 
+      # Until the Tauri user interface replaces it, releases contain the
+      # egui application only.
       - name: Build
-        run: cargo build --release --locked --target ${{ matrix.target }}
+        run: cargo build --release --locked --target ${{ matrix.target }} -p sondasql
 
       - name: Package (Windows)
         if: runner.os == 'Windows'
