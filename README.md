@@ -276,8 +276,9 @@ too. See [CONTRIBUTING.md](CONTRIBUTING.md).
 - [x] Data editing by primary key
 - [x] Export to CSV and SQL
 - [x] History, autocompletion, first release `v0.1.0`
-- [ ] New user interface with Tauri 2 (window, menus, settings and themes
-      are done; sessions, tree and tabs follow)
+- [ ] New user interface with Tauri 2 (window, settings, themes, session
+      manager and object tree are done; data, editing, queries and structure
+      follow)
 
 Later: PostgreSQL, SQLite, MS SQL Server, Firebird / InterBase, MongoDB,
 Redis, SSH tunnel, database dump and import.

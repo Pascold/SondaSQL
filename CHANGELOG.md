@@ -13,9 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ui`). It has the window with its menu, a side panel that can be resized
   and hidden (**Ctrl+B**), tabs that close with **Ctrl+W**, the status bar,
   the settings (language, theme, rows per page), the About window and
-  light and dark themes that follow the system. It shares the settings,
-  texts and data folder with the egui window, which is still the released
-  one.
+  light and dark themes that follow the system. The session manager
+  (**Ctrl+O**) and the object tree work as in the egui window; a click in
+  the tree shows the node in a preview tab, a double click keeps it. It
+  shares the settings, sessions, passwords, texts and data folder with the
+  egui window, which is still the released one.
 
 ### Changed
 
