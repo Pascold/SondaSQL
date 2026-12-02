@@ -289,3 +289,13 @@ save_failed = "Could not save the query history: {error}"
 title = "Quit with unsaved changes?"
 text = "The Data tab has changes that are not saved. Quitting throws them away."
 discard = "Discard and quit"
+
+[shell]
+connections = "Connections"
+no_connections = "No open connections."
+no_connections_hint = "Connections opened from the session manager appear here."
+toggle_sidebar = "Show or hide the side panel"
+welcome_tab = "Start"
+close_tab = "Close tab"
+no_tabs = "No tabs are open."
+dismiss = "Dismiss"

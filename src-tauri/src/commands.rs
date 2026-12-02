@@ -1,0 +1,287 @@
+//! Commands the web view calls. Each one only calls the core.
+
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+
+use serde::{Deserialize, Serialize};
+use sondasql_core::config::{self, AppConfig, Language, Theme};
+use sondasql_core::i18n::{self, Texts};
+use sondasql_core::paths::AppPaths;
+
+/// What the application keeps between commands.
+pub struct AppState {
+    paths: Option<AppPaths>,
+    config: Mutex<AppConfig>,
+    /// A problem found at start, shown once in the status bar.
+    notice: Mutex<Option<Notice>>,
+}
+
+impl AppState {
+    /// Reads the settings from the data folder.
+    pub fn load() -> Self {
+        let paths = AppPaths::detect();
+        let (config, notice) = match &paths {
+            Some(paths) => {
+                let (config, problem) = config::load_or_default(&paths.config_file());
+                (config, problem.map(Notice::from))
+            }
+            None => {
+                tracing::warn!("no data folder found; settings are not saved");
+                (AppConfig::default(), None)
+            }
+        };
+        Self::new(paths, config, notice)
+    }
+
+    fn new(paths: Option<AppPaths>, config: AppConfig, notice: Option<Notice>) -> Self {
+        Self {
+            paths,
+            config: Mutex::new(config),
+            notice: Mutex::new(notice),
+        }
+    }
+
+    fn config(&self) -> std::sync::MutexGuard<'_, AppConfig> {
+        self.config.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// A message for the status bar: a text key with its placeholders, so the
+/// web view shows it in the current language.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Notice {
+    key: &'static str,
+    args: BTreeMap<&'static str, String>,
+}
+
+impl From<config::LoadProblem> for Notice {
+    fn from(problem: config::LoadProblem) -> Self {
+        let mut args = BTreeMap::from([("error", problem.error.to_string())]);
+        let key = match problem.backup {
+            Some(backup) => {
+                args.insert("backup", backup.display().to_string());
+                "status.config_backup"
+            }
+            None => "status.config_unreadable",
+        };
+        Self { key, args }
+    }
+}
+
+/// The settings the web view shows and changes. Sessions are not part of
+/// them; they have commands of their own.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Settings {
+    /// `None` follows the system language.
+    pub language: Option<Language>,
+    pub theme: Theme,
+    pub page_size: u32,
+    /// Smallest and largest page size, for the settings window.
+    #[serde(default, skip_deserializing)]
+    pub page_sizes: (u32, u32),
+}
+
+impl Settings {
+    fn of(config: &AppConfig) -> Self {
+        Self {
+            language: config.language,
+            theme: config.theme,
+            page_size: config.page_size,
+            page_sizes: config::PAGE_SIZES,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppInfo {
+    name: &'static str,
+    version: &'static str,
+    author: &'static str,
+    repository_url: &'static str,
+}
+
+/// The texts of one language.
+#[derive(Debug, Serialize)]
+pub struct TextsReply {
+    language: Language,
+    texts: &'static Texts,
+}
+
+impl TextsReply {
+    fn of(language: Option<Language>) -> Self {
+        let language = language.unwrap_or_else(i18n::system_language);
+        Self {
+            language,
+            texts: i18n::texts(language),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Startup {
+    app: AppInfo,
+    settings: Settings,
+    texts: TextsReply,
+    /// The data folder, `None` when settings cannot be saved.
+    data_folder: Option<String>,
+    notice: Option<Notice>,
+}
+
+/// Everything the web view needs to draw its first frame.
+#[tauri::command]
+pub fn startup(state: tauri::State<'_, AppState>) -> Startup {
+    let settings = Settings::of(&state.config());
+    let notice = state
+        .notice
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take();
+    Startup {
+        app: AppInfo {
+            name: sondasql_core::APP_NAME,
+            version: env!("CARGO_PKG_VERSION"),
+            author: sondasql_core::AUTHOR,
+            repository_url: sondasql_core::REPOSITORY_URL,
+        },
+        texts: TextsReply::of(settings.language),
+        settings,
+        data_folder: state
+            .paths
+            .as_ref()
+            .map(|paths| paths.base().display().to_string()),
+        notice,
+    }
+}
+
+/// The texts of `language`, or of the system language for `None`.
+#[tauri::command]
+pub fn texts(language: Option<Language>) -> TextsReply {
+    TextsReply::of(language)
+}
+
+/// Stores the settings in `config.toml`. Returns the settings as kept (the
+/// page size is limited) or why they could not be saved.
+#[tauri::command]
+pub fn save_settings(
+    state: tauri::State<'_, AppState>,
+    settings: Settings,
+) -> Result<Settings, String> {
+    save(&state, settings)
+}
+
+fn save(state: &AppState, settings: Settings) -> Result<Settings, String> {
+    let mut config = state.config();
+    config.language = settings.language;
+    config.theme = settings.theme;
+    config.page_size = settings
+        .page_size
+        .clamp(config::PAGE_SIZES.0, config::PAGE_SIZES.1);
+    if let Some(paths) = &state.paths {
+        config
+            .save(&paths.config_file())
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(Settings::of(&config))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_are_saved_without_touching_sessions() {
+        let dir = std::env::temp_dir().join(format!("sondasql-tauri-{}", std::process::id()));
+        let paths = AppPaths::new(&dir);
+        let mut config = AppConfig::default();
+        config.sessions.push(config::Session {
+            id: "abc".into(),
+            ..config::Session::default()
+        });
+        let state = AppState::new(Some(paths.clone()), config, None);
+        let saved = save(
+            &state,
+            Settings {
+                language: Some(Language::Pl),
+                theme: Theme::Light,
+                page_size: 5,
+                page_sizes: (0, 0),
+            },
+        )
+        .unwrap();
+        assert_eq!(saved.page_size, config::PAGE_SIZES.0);
+        assert_eq!(saved.page_sizes, config::PAGE_SIZES);
+        let stored = AppConfig::load(&paths.config_file()).unwrap();
+        assert_eq!(stored.language, Some(Language::Pl));
+        assert_eq!(stored.theme, Theme::Light);
+        assert_eq!(stored.sessions.len(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn settings_as_json() {
+        let settings = Settings::of(&AppConfig::default());
+        let json = serde_json::to_value(&settings).unwrap();
+        assert_eq!(json["language"], serde_json::Value::Null);
+        assert_eq!(json["theme"], "system");
+        assert_eq!(json["pageSize"], 1000);
+        let back: Settings =
+            serde_json::from_str(r#"{"language":"pl","theme":"dark","pageSize":50}"#).unwrap();
+        assert_eq!(back.language, Some(Language::Pl));
+        assert_eq!(back.page_size, 50);
+    }
+
+    #[test]
+    fn load_problems_become_notices() {
+        let notice = Notice::from(config::LoadProblem {
+            error: config::ConfigError::TooNew(9),
+            backup: Some("/data/config.toml.bak".into()),
+        });
+        assert_eq!(notice.key, "status.config_backup");
+        assert_eq!(notice.args["backup"], "/data/config.toml.bak");
+        assert!(notice.args["error"].contains("version 9"));
+    }
+
+    /// Every `t("…")` / `tf("…")` key used by the web view exists.
+    #[test]
+    fn all_keys_used_by_the_web_view_exist() {
+        let texts = i18n::texts(Language::En);
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ui/src");
+        let mut missing = Vec::new();
+        let mut stack = vec![root];
+        while let Some(path) = stack.pop() {
+            if path.is_dir() {
+                for entry in std::fs::read_dir(&path).unwrap() {
+                    stack.push(entry.unwrap().path());
+                }
+                continue;
+            }
+            if !path.extension().is_some_and(|e| e == "ts" || e == "tsx") {
+                continue;
+            }
+            let source = std::fs::read_to_string(&path).unwrap();
+            for marker in ["t(\"", "tf(\""] {
+                for (pos, _) in source.match_indices(marker) {
+                    let preceded_by_ident = source[..pos]
+                        .chars()
+                        .next_back()
+                        .is_some_and(|c| c.is_alphanumeric() || c == '_');
+                    if preceded_by_ident {
+                        continue;
+                    }
+                    let start = pos + marker.len();
+                    let Some(len) = source[start..].find('"') else {
+                        continue;
+                    };
+                    let key = &source[start..start + len];
+                    if key.contains('.') && !texts.contains_key(key) {
+                        missing.push(format!("{}: {key}", path.display()));
+                    }
+                }
+            }
+        }
+        assert!(missing.is_empty(), "missing texts:\n{}", missing.join("\n"));
+    }
+}

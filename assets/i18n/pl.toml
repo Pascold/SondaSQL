@@ -289,3 +289,13 @@ save_failed = "Nie udało się zapisać historii zapytań: {error}"
 title = "Zamknąć bez zapisania zmian?"
 text = "Karta Dane ma niezapisane zmiany. Zamknięcie programu je odrzuci."
 discard = "Odrzuć i zamknij"
+
+[shell]
+connections = "Połączenia"
+no_connections = "Brak otwartych połączeń."
+no_connections_hint = "Tu pojawią się połączenia otwarte z menedżera sesji."
+toggle_sidebar = "Pokaż lub ukryj panel boczny"
+welcome_tab = "Start"
+close_tab = "Zamknij kartę"
+no_tabs = "Brak otwartych kart."
+dismiss = "Zamknij"

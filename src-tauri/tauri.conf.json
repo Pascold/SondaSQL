@@ -1,0 +1,41 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "SondaSQL",
+  "mainBinaryName": "sondasql-tauri",
+  "identifier": "io.github.pascold.sondasql",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../ui/dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "SondaSQL",
+        "width": 1280,
+        "height": 800,
+        "minWidth": 760,
+        "minHeight": 480,
+        "visible": false,
+        "dragDropEnabled": false
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": {
+    "active": false,
+    "publisher": "Pascal Walski",
+    "copyright": "© 2026 Pascal Walski (Pascold). MIT OR Apache-2.0",
+    "shortDescription": "Lightweight, fast database client for MariaDB and MySQL",
+    "icon": [
+      "../assets/icon/sondasql-32.png",
+      "../assets/icon/sondasql-128.png",
+      "../assets/icon/sondasql-256.png",
+      "../assets/icon/sondasql.ico"
+    ]
+  }
+}
