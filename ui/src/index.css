@@ -122,6 +122,11 @@
   textarea {
     @apply select-text;
   }
+  /* The web view adds its own buttons to password and text fields. */
+  input::-ms-reveal,
+  input::-ms-clear {
+    display: none;
+  }
   ::-webkit-scrollbar {
     width: 10px;
     height: 10px;

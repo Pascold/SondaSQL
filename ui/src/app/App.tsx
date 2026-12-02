@@ -1,8 +1,9 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { Home, PanelLeftOpen } from "lucide-react";
+import { Database, Home, Info, PanelLeftOpen, Server, Table2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PanelImperativeHandle } from "react-resizable-panels";
 
+import { SessionManager } from "@/components/sessions/SessionManager";
 import { AboutDialog } from "@/components/shell/AboutDialog";
 import { MenuBar, type MenuActions } from "@/components/shell/MenuBar";
 import { SettingsDialog } from "@/components/shell/SettingsDialog";
@@ -10,15 +11,18 @@ import { Sidebar } from "@/components/shell/Sidebar";
 import { StatusBar } from "@/components/shell/StatusBar";
 import { TabBar, type TabInfo } from "@/components/shell/TabBar";
 import { Welcome } from "@/components/shell/Welcome";
+import { InfoView } from "@/components/tabs/InfoView";
+import { ObjectTab } from "@/components/tabs/ObjectTab";
 import { Button } from "@/components/ui/button";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { useShortcuts } from "@/hooks/useShortcuts";
-import { api, type Notice, type Settings, type Startup } from "@/lib/api";
+import { api, type Settings, type Startup } from "@/lib/api";
 import { I18nContext, makeI18n, type I18n } from "@/lib/i18n";
 import { applyTheme } from "@/lib/theme";
-
-/** A tab of the main area. Query, data and structure tabs come later. */
-type Tab = { id: string; kind: "welcome" };
+import { listenToWorker, onWorkerEvent } from "@/lib/worker";
+import { useApp, type AppNotice } from "@/stores/app";
+import { connectionOf, useConnections, type Node } from "@/stores/connections";
+import { useTabs, type Tab } from "@/stores/tabs";
 
 const SIDEBAR_KEY = "sondasql.sidebar";
 
@@ -37,6 +41,7 @@ export function App() {
   const [startup, setStartup] = useState<Startup | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   useEffect(() => {
+    listenToWorker();
     api.startup().then(setStartup, (error) => setFailed(String(error)));
   }, []);
   if (failed) return <p className="selectable p-6 text-destructive">{failed}</p>;
@@ -48,11 +53,33 @@ function Shell({ startup }: { startup: Startup }) {
   const { app, dataFolder } = startup;
   const [settings, setSettings] = useState<Settings>(startup.settings);
   const [i18n, setI18n] = useState<I18n>(() => makeI18n(startup.texts.language, startup.texts.texts));
-  const [notice, setNotice] = useState<Notice | null>(startup.notice);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [aboutOpen, setAboutOpen] = useState(false);
-  const [tabs, setTabs] = useState<Tab[]>([{ id: "welcome", kind: "welcome" }]);
-  const [active, setActive] = useState<string | null>("welcome");
+  const notice = useApp((s) => s.notice);
+  const setNotice = useApp((s) => s.setNotice);
+  const { tabs, active, activate, close: closeTab } = useTabs();
+  const connections = useConnections((s) => s.list);
+  const selected = useConnections((s) => s.selected);
+
+  // Like other clients, SondaSQL starts where a connection is chosen.
+  useEffect(() => {
+    if (startup.notice) setNotice(startup.notice);
+    useApp.getState().setSessionManagerOpen(true);
+  }, [startup.notice, setNotice]);
+
+  // Worker events update the open connections. A new connection shows its
+  // server details, like a click on it.
+  useEffect(
+    () =>
+      onWorkerEvent((event) => {
+        useConnections.getState().handle(event);
+        if (event.type === "connected" && "Ok" in event.result) {
+          const opened = useConnections.getState().list.some((c) => c.id === event.conn);
+          if (opened) useTabs.getState().openNode({ kind: "server", conn: event.conn });
+        }
+      }),
+    [],
+  );
 
   // The window starts hidden and is shown with the right theme, so it never
   // flashes white.
@@ -65,14 +92,12 @@ function Shell({ startup }: { startup: Startup }) {
     (next: Settings) => {
       const languageChanged = next.language !== settings.language;
       setSettings(next);
-      api.saveSettings(next).then(setSettings, (error) =>
-        setNotice({ key: "status.config_save_failed", args: { error: String(error) } }),
-      );
+      api.saveSettings(next).then(setSettings, (error) => setNotice({ text: String(error) }));
       if (languageChanged) {
         api.texts(next.language).then((reply) => setI18n(makeI18n(reply.language, reply.texts)));
       }
     },
-    [settings],
+    [settings, setNotice],
   );
 
   const sidebarRef = useRef<PanelImperativeHandle | null>(null);
@@ -88,22 +113,29 @@ function Shell({ startup }: { startup: Startup }) {
     if (sidebar.collapsed) sidebarRef.current?.collapse();
   }, [sidebar.collapsed]);
 
-  const closeTab = useCallback(
-    (id: string) => {
-      const index = tabs.findIndex((tab) => tab.id === id);
-      if (index < 0) return;
-      const rest = tabs.filter((tab) => tab.id !== id);
-      setTabs(rest);
-      if (active === id) setActive(rest[Math.min(index, rest.length - 1)]?.id ?? null);
-    },
-    [tabs, active],
-  );
+  const activeTab = tabs.find((tab) => tab.id === active);
+  /** The node commands like Refresh work on: the active tab's, else the
+   *  selected one. */
+  const currentNode: Node | null =
+    activeTab && activeTab.kind !== "welcome" ? activeTab.node : selected;
+  const currentConnection = connectionOf(connections, currentNode?.conn);
 
   const quit = useCallback(() => {
     getCurrentWindow().close().catch(() => {});
   }, []);
 
+  const disconnect = currentConnection
+    ? () => {
+        useTabs.getState().closeConnection(currentConnection.id);
+        useConnections.getState().disconnect(currentConnection.id);
+      }
+    : null;
+  const refresh = currentNode ? () => useConnections.getState().refresh(currentNode) : null;
+
   const actions: MenuActions = {
+    openSessions: () => useApp.getState().setSessionManagerOpen(true),
+    disconnect,
+    refresh,
     openSettings: () => setSettingsOpen(true),
     openAbout: () => setAboutOpen(true),
     toggleSidebar,
@@ -113,23 +145,20 @@ function Shell({ startup }: { startup: Startup }) {
   };
 
   useShortcuts({
-    ",": actions.openSettings,
-    q: quit,
-    b: toggleSidebar,
-    w: () => active && closeTab(active),
+    "mod+,": actions.openSettings,
+    "mod+q": quit,
+    "mod+b": toggleSidebar,
+    "mod+o": actions.openSessions,
+    "mod+w": () => active && closeTab(active),
+    f5: () => refresh?.(),
   });
 
   const tabInfos: TabInfo[] = useMemo(
-    () =>
-      tabs.map((tab) => ({
-        id: tab.id,
-        title: i18n.t("shell.welcome_tab"),
-        icon: <Home className="size-3.5 shrink-0" />,
-      })),
-    [tabs, i18n],
+    () => tabs.map((tab) => describeTab(tab, i18n, connections)),
+    [tabs, i18n, connections],
   );
 
-  const noticeText = notice ? i18n.tf(notice.key, notice.args) : null;
+  const noticeText = notice ? translateNotice(notice, i18n) : null;
 
   return (
     <I18nContext.Provider value={i18n}>
@@ -167,8 +196,9 @@ function Shell({ startup }: { startup: Startup }) {
               <TabBar
                 tabs={tabInfos}
                 active={active}
-                onSelect={setActive}
+                onSelect={activate}
                 onClose={closeTab}
+                onKeep={(id) => useTabs.getState().keep(id)}
                 leading={
                   sidebarCollapsed && (
                     <Button
@@ -184,8 +214,8 @@ function Shell({ startup }: { startup: Startup }) {
                 }
               />
               <div className="min-h-0 flex-1">
-                {active === "welcome" ? (
-                  <Welcome name={app.name} version={app.version} />
+                {activeTab ? (
+                  <TabContent tab={activeTab} name={app.name} version={app.version} />
                 ) : (
                   <div className="grid h-full place-items-center text-muted-foreground">
                     {i18n.t("shell.no_tabs")}
@@ -195,8 +225,15 @@ function Shell({ startup }: { startup: Startup }) {
             </main>
           </ResizablePanel>
         </ResizablePanelGroup>
-        <StatusBar notice={noticeText} onDismiss={() => setNotice(null)} version={app.version} name={app.name} />
+        <StatusBar
+          connection={currentConnection}
+          notice={noticeText}
+          onDismiss={() => setNotice(null)}
+          version={app.version}
+          name={app.name}
+        />
       </div>
+      <SessionManager />
       <SettingsDialog
         open={settingsOpen}
         onOpenChange={setSettingsOpen}
@@ -207,4 +244,43 @@ function Shell({ startup }: { startup: Startup }) {
       <AboutDialog open={aboutOpen} onOpenChange={setAboutOpen} app={app} />
     </I18nContext.Provider>
   );
+}
+
+function TabContent({ tab, name, version }: { tab: Tab; name: string; version: string }) {
+  switch (tab.kind) {
+    case "welcome":
+      return <Welcome name={name} version={version} />;
+    case "info":
+      return <InfoView node={tab.node} />;
+    case "object":
+      return <ObjectTab id={tab.id} node={tab.node} view={tab.view} />;
+  }
+}
+
+function describeTab(tab: Tab, i18n: I18n, connections: ReturnType<typeof useConnections.getState>["list"]): TabInfo {
+  const icon = "size-3.5 shrink-0";
+  switch (tab.kind) {
+    case "welcome":
+      return { id: tab.id, title: i18n.t("shell.welcome_tab"), icon: <Home className={icon} /> };
+    case "info": {
+      const node = tab.node;
+      if (node.kind === "database") {
+        return { id: tab.id, title: node.database, icon: <Database className={icon} />, preview: tab.preview };
+      }
+      const session = connectionOf(connections, node.conn)?.session.name ?? "";
+      return { id: tab.id, title: session, icon: <Server className={icon} />, preview: tab.preview };
+    }
+    case "object":
+      return {
+        id: tab.id,
+        title: tab.node.object.name,
+        icon: tab.view === "info" ? <Info className={icon} /> : <Table2 className={icon} />,
+        preview: tab.preview,
+        hint: `${tab.node.database}.${tab.node.object.name}`,
+      };
+  }
+}
+
+function translateNotice(notice: AppNotice, i18n: I18n): string {
+  return "text" in notice ? notice.text : i18n.tf(notice.key, notice.args);
 }

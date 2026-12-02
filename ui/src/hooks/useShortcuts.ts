@@ -2,18 +2,20 @@ import { useEffect, useRef } from "react";
 
 import { hasCommandKey } from "@/lib/platform";
 
-/** Keys after the command key (Ctrl or Cmd), for example `","` or `"w"`. */
+/** `"mod+w"` for Ctrl+W (Cmd+W on macOS), `"f5"` for a key alone. */
 export type Shortcuts = Partial<Record<string, () => void>>;
 
-/** Handles the window-wide shortcuts. Dialogs and editors that handle a
- *  key themselves stop it before it gets here. */
+/** Handles the window-wide shortcuts. Editors that handle a key themselves
+ *  stop its propagation, so it does not get here. */
 export function useShortcuts(shortcuts: Shortcuts) {
   const current = useRef(shortcuts);
   current.current = shortcuts;
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || !hasCommandKey(event) || event.altKey) return;
-      const action = current.current[event.key.toLowerCase()];
+      if (event.altKey) return;
+      const key = event.key.toLowerCase();
+      const name = hasCommandKey(event) ? `mod+${key}` : event.ctrlKey || event.metaKey ? null : key;
+      const action = name ? current.current[name] : undefined;
       if (action) {
         event.preventDefault();
         action();

@@ -1,0 +1,78 @@
+// Commands for the background worker of the core and the events it sends
+// back. The shapes follow `sondasql_core::worker` (serde, camelCase).
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+
+export type ConnId = number;
+export type RequestId = number;
+
+/** A Rust `Result` as serde writes it. */
+export type Result<T> = { Ok: T } | { Err: string };
+
+export type Product = "mariadb" | "mysql";
+export type ObjectKind = "table" | "view" | "procedure" | "function";
+export type TlsMode = "disabled" | "unverified" | "verified";
+
+export interface ServerInfo {
+  product: Product;
+  version: string;
+  versionString: string;
+  tls: boolean;
+}
+
+export interface DbObject {
+  name: string;
+  kind: ObjectKind;
+}
+
+export type WorkerEvent =
+  | { type: "connectionTested"; request: RequestId; result: Result<ServerInfo> }
+  | { type: "passwordLoaded"; session: string; result: Result<string | null> }
+  | { type: "passwordStored"; session: string; result: Result<null> }
+  | { type: "connected"; conn: ConnId; result: Result<ServerInfo> }
+  | { type: "databases"; conn: ConnId; request: RequestId; result: Result<string[]> }
+  | { type: "objects"; conn: ConnId; request: RequestId; database: string; result: Result<DbObject[]> }
+  | { type: "cancelFailed"; conn: ConnId; error: string };
+
+/** Commands the web view sends without a dedicated Tauri command. */
+export type WorkerCommand =
+  | { type: "disconnect"; conn: ConnId }
+  | { type: "listDatabases"; conn: ConnId; request: RequestId }
+  | { type: "listObjects"; conn: ConnId; request: RequestId; database: string };
+
+export function sendToWorker(command: WorkerCommand): Promise<void> {
+  return invoke("worker_send", { command });
+}
+
+const PRODUCT_NAMES: Record<Product, string> = { mariadb: "MariaDB", mysql: "MySQL" };
+
+/** "MariaDB 11.4.4". */
+export function serverLabel(info: ServerInfo): string {
+  return `${PRODUCT_NAMES[info.product]} ${info.version}`;
+}
+
+type Handler = (event: WorkerEvent) => void;
+const handlers = new Set<Handler>();
+
+/** Calls `handler` for every worker event until the returned function is
+ *  called. */
+export function onWorkerEvent(handler: Handler): () => void {
+  handlers.add(handler);
+  return () => handlers.delete(handler);
+}
+
+let listening: Promise<unknown> | null = null;
+
+/** Starts passing worker events to the handlers; once per page. */
+export function listenToWorker() {
+  listening ??= listen<WorkerEvent>("worker", ({ payload }) => {
+    for (const handler of handlers) handler(payload);
+  });
+}
+
+let nextRequest = 1;
+
+/** A new id for a request, so its answer can be matched. */
+export function requestId(): RequestId {
+  return nextRequest++;
+}

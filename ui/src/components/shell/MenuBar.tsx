@@ -19,6 +19,11 @@ import { LANGUAGE_NAMES, useI18n } from "@/lib/i18n";
 import { shortcutLabel } from "@/lib/platform";
 
 export interface MenuActions {
+  openSessions: () => void;
+  /** `null` when no connection is selected. */
+  disconnect: (() => void) | null;
+  /** `null` when nothing can be refreshed. */
+  refresh: (() => void) | null;
   openSettings: () => void;
   openAbout: () => void;
   toggleSidebar: () => void;
@@ -49,12 +54,14 @@ export function MenuBar({ theme, language, repositoryUrl, actions }: Props) {
       <MenubarMenu>
         <MenubarTrigger className="px-2 py-0.5 text-[13px]">{t("menu.file")}</MenubarTrigger>
         <MenubarContent>
-          <MenubarItem disabled>
+          <MenubarItem onSelect={actions.openSessions}>
             {t("menu.sessions")}
             <MenubarShortcut>{shortcutLabel("Ctrl+O")}</MenubarShortcut>
           </MenubarItem>
-          <MenubarItem disabled>{t("menu.disconnect")}</MenubarItem>
-          <MenubarItem disabled>
+          <MenubarItem disabled={!actions.disconnect} onSelect={() => actions.disconnect?.()}>
+            {t("menu.disconnect")}
+          </MenubarItem>
+          <MenubarItem disabled={!actions.refresh} onSelect={() => actions.refresh?.()}>
             {t("menu.refresh")}
             <MenubarShortcut>F5</MenubarShortcut>
           </MenubarItem>

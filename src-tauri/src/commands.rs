@@ -41,17 +41,62 @@ impl AppState {
         }
     }
 
-    fn config(&self) -> std::sync::MutexGuard<'_, AppConfig> {
+    /// Default settings that are never written to disk.
+    #[cfg(test)]
+    pub(crate) fn for_tests() -> Self {
+        Self::new(None, AppConfig::default(), None)
+    }
+
+    pub(crate) fn config(&self) -> std::sync::MutexGuard<'_, AppConfig> {
         self.config.lock().unwrap_or_else(|e| e.into_inner())
     }
+
+    /// Saves `config` (the locked settings) to `config.toml`, if there is a
+    /// data folder. The error is a translated message.
+    pub(crate) fn save_config(&self, config: &AppConfig) -> Result<(), String> {
+        let Some(paths) = &self.paths else {
+            return Ok(());
+        };
+        config.save(&paths.config_file()).map_err(|error| {
+            let language = config.language.unwrap_or_else(i18n::system_language);
+            text_with(
+                language,
+                "status.config_save_failed",
+                &[("error", &error.to_string())],
+            )
+        })
+    }
+
+    /// The language the user chose, or the system language.
+    pub(crate) fn language(&self) -> Language {
+        self.config().language.unwrap_or_else(i18n::system_language)
+    }
+
+    /// Shows `notice` in the status bar when the web view starts, unless
+    /// another one is waiting already.
+    pub(crate) fn set_notice(&self, notice: Notice) {
+        let mut slot = self.notice.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.is_none() {
+            *slot = Some(notice);
+        }
+    }
+}
+
+/// The text of `key` in `language` with `{name}` placeholders filled in.
+pub(crate) fn text_with(language: Language, key: &str, args: &[(&str, &str)]) -> String {
+    let mut text = i18n::text(language, key).unwrap_or(key).to_owned();
+    for (name, value) in args {
+        text = text.replace(&format!("{{{name}}}"), value);
+    }
+    text
 }
 
 /// A message for the status bar: a text key with its placeholders, so the
 /// web view shows it in the current language.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Notice {
-    key: &'static str,
-    args: BTreeMap<&'static str, String>,
+    pub(crate) key: &'static str,
+    pub(crate) args: BTreeMap<&'static str, String>,
 }
 
 impl From<config::LoadProblem> for Notice {
@@ -179,11 +224,7 @@ fn save(state: &AppState, settings: Settings) -> Result<Settings, String> {
     config.page_size = settings
         .page_size
         .clamp(config::PAGE_SIZES.0, config::PAGE_SIZES.1);
-    if let Some(paths) = &state.paths {
-        config
-            .save(&paths.config_file())
-            .map_err(|error| error.to_string())?;
-    }
+    state.save_config(&config)?;
     Ok(Settings::of(&config))
 }
 

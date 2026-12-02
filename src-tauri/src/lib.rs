@@ -2,13 +2,18 @@
 //! commands call `sondasql_core` and hand the answers to the web view.
 
 mod commands;
+mod drivers;
+mod sessions;
+mod worker;
 
+use std::collections::BTreeMap;
+
+use tauri::Manager;
 use tauri_plugin_window_state::StateFlags;
 
 /// Starts the application and blocks until it quits.
 pub fn run() {
-    let state = commands::AppState::load();
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(
             // The frontend shows the window once its theme is applied, so
@@ -17,15 +22,49 @@ pub fn run() {
                 .with_state_flags(StateFlags::all() - StateFlags::VISIBLE)
                 .build(),
         )
-        .manage(state)
+        .manage(commands::AppState::load())
+        .manage(worker::WorkerState::default())
+        .setup(|app| {
+            let handle = app.handle().clone();
+            if let Err(error) = app.state::<worker::WorkerState>().start(handle) {
+                tracing::error!("cannot start the background runtime: {error}");
+                app.state::<commands::AppState>()
+                    .set_notice(commands::Notice {
+                        key: "status.worker_failed",
+                        args: BTreeMap::from([("error", error)]),
+                    });
+            }
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             commands::startup,
             commands::texts,
             commands::save_settings,
+            sessions::drivers,
+            sessions::sessions,
+            sessions::new_session,
+            sessions::new_session_id,
+            sessions::check_session,
+            sessions::save_session,
+            sessions::delete_session,
+            sessions::load_password,
+            sessions::test_session,
+            sessions::connect_session,
+            sessions::worker_send,
         ])
-        .run(tauri::generate_context!())
-        .unwrap_or_else(|error| {
-            tracing::error!("SondaSQL stopped: {error}");
+        .build(tauri::generate_context!());
+    let app = match app {
+        Ok(app) => app,
+        Err(error) => {
+            tracing::error!("SondaSQL cannot start: {error}");
             std::process::exit(1);
-        });
+        }
+    };
+    app.run(|app, event| {
+        // Connections are closed properly, so the server does not log
+        // them as aborted.
+        if let tauri::RunEvent::Exit = event {
+            app.state::<worker::WorkerState>().stop();
+        }
+    });
 }

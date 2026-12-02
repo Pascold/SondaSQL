@@ -13,6 +13,21 @@ document.addEventListener("contextmenu", (event) => {
   if (!target?.closest("input, textarea, .selectable")) event.preventDefault();
 });
 
+// Keys the web view would handle as a browser: reloading (it would lose the
+// open connections), printing, searching the page and so on. SondaSQL
+// gives some of them its own meaning.
+const BROWSER_KEYS = new Set(["f3", "f5", "f7", "mod+r", "mod+shift+r", "mod+p", "mod+f", "mod+g", "mod+u", "mod+j"]);
+window.addEventListener(
+  "keydown",
+  (event) => {
+    const key = event.key.toLowerCase();
+    const mod = event.ctrlKey || event.metaKey;
+    const name = mod ? `mod+${event.shiftKey ? "shift+" : ""}${key}` : key;
+    if (BROWSER_KEYS.has(name)) event.preventDefault();
+  },
+  { capture: true },
+);
+
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <TooltipProvider delayDuration={400}>

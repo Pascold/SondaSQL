@@ -1,0 +1,634 @@
+import { CircleCheck, CircleX, Copy, Eye, EyeOff, Loader2, Plus, Server, Trash2 } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { useI18n } from "@/lib/i18n";
+import { sessionsApi, type DriverInfo, type FormError, type Session, type SessionForm } from "@/lib/sessions";
+import { cn } from "@/lib/utils";
+import { onWorkerEvent, requestId, serverLabel, type RequestId, type Result, type ServerInfo } from "@/lib/worker";
+import { showError, useApp } from "@/stores/app";
+import { useConnections } from "@/stores/connections";
+
+type PasswordState = { state: "ready" } | { state: "loading" } | { state: "failed"; error: string };
+
+interface Draft {
+  session: Session;
+  /** Kept as text while typing; checked by the Rust side. */
+  port: string;
+  password: string;
+  passwordState: PasswordState;
+  passwordChanged: boolean;
+  /** The saved version; `null` for a session that was never saved. */
+  original: Session | null;
+}
+
+/** What to do once unsaved changes are saved or discarded. */
+type Pending = { kind: "select"; id: string } | { kind: "new" } | { kind: "close" };
+
+type TestState =
+  | { state: "idle" }
+  | { state: "running"; request: RequestId }
+  | { state: "done"; result: Result<ServerInfo> };
+
+/** The checked draft: the session as it would be saved, or the problems. */
+type Checked = { ok: Session } | { problems: string[] };
+
+function draftOf(session: Session, original: Session | null): Draft {
+  return {
+    session,
+    port: String(session.port),
+    password: "",
+    passwordState: { state: "ready" },
+    passwordChanged: false,
+    original,
+  };
+}
+
+function formOf(draft: Draft): SessionForm {
+  return {
+    session: draft.session,
+    port: draft.port,
+    password: draft.password,
+    passwordChanged: draft.passwordChanged,
+  };
+}
+
+function isDirty(draft: Draft, checked: Checked | null): boolean {
+  if (!draft.original || draft.passwordChanged) return true;
+  if (!checked || !("ok" in checked)) return true;
+  return JSON.stringify(checked.ok) !== JSON.stringify(draft.original);
+}
+
+export function SessionManager() {
+  const { t, tf } = useI18n();
+  const open = useApp((s) => s.sessionManagerOpen);
+  const setOpen = useApp((s) => s.setSessionManagerOpen);
+  const connect = useConnections((s) => s.connect);
+  const connecting = useConnections((s) => s.connecting !== null);
+  const connectError = useConnections((s) => s.connectError);
+
+  const [sessions, setSessions] = useState<Session[]>([]);
+  const [drivers, setDrivers] = useState<DriverInfo[]>([]);
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const [checked, setChecked] = useState<Checked | null>(null);
+  const [pending, setPending] = useState<Pending | null>(null);
+  const [deleteAsked, setDeleteAsked] = useState(false);
+  const [test, setTest] = useState<TestState>({ state: "idle" });
+  const [showPassword, setShowPassword] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+
+  const dirty = draft !== null && isDirty(draft, checked);
+
+  const selectSession = useCallback((session: Session) => {
+    const next = draftOf(session, session);
+    if (session.save_password) {
+      next.passwordState = { state: "loading" };
+      sessionsApi.loadPassword(session.id).catch((error) => {
+        setDraft((d) => (d?.session.id === session.id ? { ...d, passwordState: { state: "failed", error: String(error) } } : d));
+      });
+    }
+    setDraft(next);
+    setTest({ state: "idle" });
+    setFailure(null);
+    setShowPassword(false);
+    useConnections.setState({ connectError: null });
+  }, []);
+
+  // Loads the list when the window opens and selects the first session.
+  useEffect(() => {
+    if (!open) return;
+    Promise.all([sessionsApi.list(), sessionsApi.drivers()]).then(([list, drivers]) => {
+      setSessions(list);
+      setDrivers(drivers);
+      if (!draftRef.current && list[0]) selectSession(list[0]);
+    }, showError);
+  }, [open, selectSession]);
+
+  // Answers of the worker for this window.
+  useEffect(
+    () =>
+      onWorkerEvent((event) => {
+        if (event.type === "passwordLoaded") {
+          setDraft((d) => {
+            if (!d || d.session.id !== event.session || d.passwordState.state !== "loading") return d;
+            if ("Err" in event.result) return { ...d, passwordState: { state: "failed", error: event.result.Err } };
+            return { ...d, password: event.result.Ok ?? "", passwordState: { state: "ready" } };
+          });
+        } else if (event.type === "connectionTested") {
+          setTest((test) =>
+            test.state === "running" && test.request === event.request ? { state: "done", result: event.result } : test,
+          );
+        }
+      }),
+    [],
+  );
+
+  // The Rust side checks every change, so the form shows what is wrong.
+  useEffect(() => {
+    if (!draft) {
+      setChecked(null);
+      return;
+    }
+    let current = true;
+    sessionsApi.check(draft.session, draft.port).then(
+      (ok) => current && setChecked({ ok }),
+      (error: FormError) => current && setChecked(error.kind === "invalid" ? { problems: error.problems } : null),
+    );
+    return () => {
+      current = false;
+    };
+  }, [draft]);
+
+  const edit = (change: Partial<Session>) =>
+    setDraft((d) => (d ? { ...d, session: { ...d.session, ...change } } : d));
+
+  const newSession = async () => {
+    const session = await sessionsApi.create(t("sessions.new_name"));
+    setDraft(draftOf(session, null));
+    setTest({ state: "idle" });
+    setFailure(null);
+  };
+
+  const duplicate = async () => {
+    if (!draft) return;
+    const id = await sessionsApi.newId();
+    const session = { ...draft.session, id, name: tf("sessions.copy_name", { name: draft.session.name }) };
+    setDraft({ ...draftOf(session, null), port: draft.port, password: draft.password, passwordChanged: draft.password !== "" });
+    setTest({ state: "idle" });
+  };
+
+  /** Saves the draft; false if it is not valid or saving failed. */
+  const save = async (): Promise<Draft | null> => {
+    if (!draft) return null;
+    try {
+      const saved = await sessionsApi.save(formOf(draft));
+      const next = { ...draft, session: saved, port: String(saved.port), original: saved, passwordChanged: false };
+      setDraft(next);
+      setSessions(await sessionsApi.list());
+      setFailure(null);
+      return next;
+    } catch (error) {
+      const e = error as FormError;
+      if (e.kind === "failed") setFailure(e.message);
+      return null;
+    }
+  };
+
+  const perform = (next: Pending) => {
+    if (next.kind === "select") {
+      const session = sessions.find((s) => s.id === next.id);
+      if (session) selectSession(session);
+    } else if (next.kind === "new") {
+      newSession().catch(showError);
+    } else {
+      setOpen(false);
+      setDraft(null);
+      setTest({ state: "idle" });
+    }
+  };
+
+  /** Does `next` now, or asks first when there are unsaved changes. */
+  const leave = (next: Pending) => {
+    if (dirty) setPending(next);
+    else perform(next);
+  };
+
+  const remove = async () => {
+    setDeleteAsked(false);
+    if (!draft) return;
+    if (draft.original) {
+      try {
+        await sessionsApi.remove(draft.session.id);
+      } catch (error) {
+        showError(error);
+      }
+    }
+    const list = await sessionsApi.list();
+    setSessions(list);
+    setDraft(null);
+    if (list[0]) selectSession(list[0]);
+  };
+
+  const runTest = () => {
+    if (!draft) return;
+    const request = requestId();
+    setTest({ state: "running", request });
+    sessionsApi.test(request, formOf(draft)).catch((error: FormError) => {
+      setTest({ state: "idle" });
+      if (error.kind === "failed") setFailure(error.message);
+    });
+  };
+
+  /** Saves pending changes, then connects with the session in the form. */
+  const openSession = async () => {
+    if (!draft || connecting || draft.passwordState.state === "loading") return;
+    const current = dirty ? await save() : draft;
+    if (!current?.original) return;
+    setTest({ state: "idle" });
+    await connect(current.original, current.password);
+  };
+
+  const problems = checked && "problems" in checked ? checked.problems : [];
+  const tls = draft?.session.tls ?? false;
+  const canOpen = draft !== null && problems.length === 0 && !connecting && draft.passwordState.state !== "loading";
+
+  return (
+    <>
+      <Dialog open={open} onOpenChange={(value) => !value && leave({ kind: "close" })}>
+        <DialogContent className="flex h-[min(660px,92vh)] flex-col gap-0 p-0 sm:max-w-[820px]">
+          <div className="border-b px-5 py-3.5">
+            <DialogTitle>{t("sessions.title")}</DialogTitle>
+            <DialogDescription className="sr-only">{t("sessions.none_selected")}</DialogDescription>
+          </div>
+          <div className="flex min-h-0 flex-1">
+            {/* The saved sessions. */}
+            <div className="flex w-60 shrink-0 flex-col border-r bg-sidebar">
+              <div className="flex items-center gap-1 border-b p-2">
+                <Button size="sm" variant="ghost" className="h-7 gap-1.5 px-2" onClick={() => leave({ kind: "new" })}>
+                  <Plus className="size-3.5" />
+                  {t("sessions.new")}
+                </Button>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <span>
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        className="size-7"
+                        disabled={!draft?.original || dirty}
+                        onClick={() => duplicate().catch(showError)}
+                      >
+                        <Copy className="size-3.5" />
+                        <span className="sr-only">{t("sessions.duplicate")}</span>
+                      </Button>
+                    </span>
+                  </TooltipTrigger>
+                  <TooltipContent>
+                    {t("sessions.duplicate")}
+                    {(!draft?.original || dirty) && ` – ${t("sessions.duplicate_hint")}`}
+                  </TooltipContent>
+                </Tooltip>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Button
+                      size="icon"
+                      variant="ghost"
+                      className="ml-auto size-7 hover:text-destructive"
+                      disabled={!draft}
+                      onClick={() => (draft?.original ? setDeleteAsked(true) : remove())}
+                    >
+                      <Trash2 className="size-3.5" />
+                      <span className="sr-only">{t("sessions.delete")}</span>
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent>{t("sessions.delete")}</TooltipContent>
+                </Tooltip>
+              </div>
+              <div className="flex-1 overflow-y-auto p-1.5">
+                {sessions.length === 0 && !draft && (
+                  <p className="p-3 text-xs text-muted-foreground">{t("sessions.empty")}</p>
+                )}
+                {sessions.map((session) => {
+                  const selected = draft?.session.id === session.id;
+                  return (
+                    <button
+                      key={session.id}
+                      type="button"
+                      onClick={() => !selected && leave({ kind: "select", id: session.id })}
+                      onDoubleClick={() => selected && openSession()}
+                      title={t("sessions.open_hint")}
+                      className={cn(
+                        "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left",
+                        selected ? "bg-sidebar-accent text-sidebar-accent-foreground" : "hover:bg-sidebar-accent/60",
+                      )}
+                    >
+                      <Server className="size-3.5 shrink-0 text-muted-foreground" />
+                      <span className="min-w-0 flex-1 truncate">{session.name}</span>
+                      {selected && dirty && <span className="size-1.5 shrink-0 rounded-full bg-warning" />}
+                    </button>
+                  );
+                })}
+                {draft && !draft.original && (
+                  <div className="flex items-center gap-2 rounded-md bg-sidebar-accent px-2 py-1.5 italic">
+                    <Server className="size-3.5 shrink-0 text-muted-foreground" />
+                    <span className="truncate">{draft.session.name || t("sessions.new_name")}</span>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* The form. */}
+            {draft ? (
+              <form
+                className="flex min-w-0 flex-1 flex-col"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  openSession();
+                }}
+              >
+                <div className="grid flex-1 grid-cols-[8.5rem_1fr] content-start items-center gap-x-4 gap-y-2.5 overflow-y-auto p-5">
+                  <Field id="s-name" label={t("sessions.name")}>
+                    <Input id="s-name" value={draft.session.name} onChange={(e) => edit({ name: e.target.value })} />
+                  </Field>
+                  <Field id="s-driver" label={t("sessions.driver")}>
+                    <Select
+                      value={draft.session.driver}
+                      onValueChange={(id) => {
+                        const driver = drivers.find((d) => d.id === id);
+                        edit({ driver: id });
+                        if (driver) setDraft((d) => (d ? { ...d, port: String(driver.defaultPort) } : d));
+                      }}
+                    >
+                      <SelectTrigger id="s-driver" className="w-full">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {drivers.map((driver) => (
+                          <SelectItem key={driver.id} value={driver.id}>
+                            {driver.name}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </Field>
+                  <Field id="s-host" label={t("sessions.host")}>
+                    <div className="flex gap-2">
+                      <Input
+                        id="s-host"
+                        className="flex-1"
+                        value={draft.session.host}
+                        onChange={(e) => edit({ host: e.target.value })}
+                      />
+                      <Label htmlFor="s-port" className="text-muted-foreground">
+                        {t("sessions.port")}
+                      </Label>
+                      <Input
+                        id="s-port"
+                        className="w-24"
+                        inputMode="numeric"
+                        value={draft.port}
+                        onChange={(e) => setDraft({ ...draft, port: e.target.value })}
+                      />
+                    </div>
+                  </Field>
+                  <Field id="s-user" label={t("sessions.user")}>
+                    <Input id="s-user" value={draft.session.user} onChange={(e) => edit({ user: e.target.value })} />
+                  </Field>
+                  <Field id="s-password" label={t("sessions.password")}>
+                    <div className="relative">
+                      <Input
+                        id="s-password"
+                        type={showPassword ? "text" : "password"}
+                        className="pr-9"
+                        disabled={draft.passwordState.state === "loading"}
+                        placeholder={draft.passwordState.state === "loading" ? t("sessions.password_loading") : ""}
+                        value={draft.password}
+                        onChange={(e) => setDraft({ ...draft, password: e.target.value, passwordChanged: true })}
+                      />
+                      <button
+                        type="button"
+                        title={t("sessions.show_password")}
+                        onClick={() => setShowPassword(!showPassword)}
+                        className="absolute inset-y-0 right-0 grid w-9 place-items-center text-muted-foreground hover:text-foreground"
+                      >
+                        {showPassword ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+                      </button>
+                    </div>
+                  </Field>
+                  {draft.passwordState.state === "failed" && (
+                    <Hint error>{tf("sessions.password_load_failed", { error: draft.passwordState.error })}</Hint>
+                  )}
+                  <span />
+                  <CheckField
+                    id="s-save-password"
+                    checked={draft.session.save_password}
+                    onChange={(save_password) => edit({ save_password })}
+                    label={t("sessions.save_password")}
+                    hint={t("sessions.save_password_hint")}
+                  />
+                  <Field id="s-database" label={t("sessions.database")}>
+                    <Input
+                      id="s-database"
+                      placeholder={t("sessions.database_hint")}
+                      value={draft.session.database}
+                      onChange={(e) => edit({ database: e.target.value })}
+                    />
+                  </Field>
+                  <Label className="self-start pt-0.5">{t("sessions.tls")}</Label>
+                  <div className="flex flex-col gap-2">
+                    <CheckField
+                      id="s-tls"
+                      checked={tls}
+                      onChange={(value) => edit({ tls: value })}
+                      label={t("sessions.tls_use")}
+                    />
+                    <CheckField
+                      id="s-tls-verify"
+                      checked={tls && draft.session.tls_verify}
+                      disabled={!tls}
+                      onChange={(tls_verify) => edit({ tls_verify })}
+                      label={t("sessions.tls_verify")}
+                      hint={t("sessions.tls_verify_hint")}
+                    />
+                  </div>
+                  {problems.length > 0 && (
+                    <>
+                      <span />
+                      <ul className="text-xs text-destructive">
+                        {problems.map((key) => (
+                          <li key={key}>{t(key)}</li>
+                        ))}
+                      </ul>
+                    </>
+                  )}
+                </div>
+
+                {/* Result of the test or the connect, and the buttons. */}
+                <div className="flex flex-col gap-2 border-t px-5 py-3">
+                  <Outcome test={test} connecting={connecting} connectError={connectError} failure={failure} />
+                  <div className="flex items-center gap-2">
+                    <Button type="button" variant="outline" size="sm" disabled={problems.length > 0} onClick={runTest}>
+                      {t("sessions.test")}
+                    </Button>
+                    {dirty && <span className="text-xs text-warning">{t("sessions.unsaved")}</span>}
+                    <div className="ml-auto flex gap-2">
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        disabled={!dirty || problems.length > 0}
+                        onClick={() => save()}
+                      >
+                        {t("sessions.save")}
+                      </Button>
+                      <Button type="submit" size="sm" disabled={!canOpen} title={t("sessions.open_hint")}>
+                        {connecting && <Loader2 className="size-3.5 animate-spin" />}
+                        {t("sessions.open")}
+                      </Button>
+                    </div>
+                  </div>
+                </div>
+              </form>
+            ) : (
+              <div className="grid flex-1 place-items-center p-8 text-center text-muted-foreground">
+                {t("sessions.none_selected")}
+              </div>
+            )}
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Unsaved changes. */}
+      <AlertDialog open={pending !== null} onOpenChange={(value) => !value && setPending(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{tf("sessions.unsaved_title", { name: draft?.session.name ?? "" })}</AlertDialogTitle>
+            <AlertDialogDescription>{t("sessions.unsaved_text")}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
+            <Button
+              variant="outline"
+              onClick={() => {
+                const next = pending;
+                setPending(null);
+                if (next) perform(next);
+              }}
+            >
+              {t("sessions.discard")}
+            </Button>
+            <AlertDialogAction
+              disabled={problems.length > 0}
+              onClick={async () => {
+                const next = pending;
+                setPending(null);
+                if ((await save()) && next) perform(next);
+              }}
+            >
+              {t("sessions.save")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {/* Deleting a saved session. */}
+      <AlertDialog open={deleteAsked} onOpenChange={setDeleteAsked}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{tf("sessions.delete_title", { name: draft?.session.name ?? "" })}</AlertDialogTitle>
+            <AlertDialogDescription>{t("sessions.delete_text")}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
+            <AlertDialogAction className="bg-destructive text-white hover:bg-destructive/90" onClick={remove}>
+              {t("sessions.delete")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </>
+  );
+}
+
+function Field({ id, label, children }: { id: string; label: string; children: React.ReactNode }) {
+  return (
+    <>
+      <Label htmlFor={id}>{label}</Label>
+      {children}
+    </>
+  );
+}
+
+function Hint({ children, error }: { children: React.ReactNode; error?: boolean }) {
+  return (
+    <>
+      <span />
+      <p className={cn("-mt-1 text-xs", error ? "text-destructive" : "text-muted-foreground")}>{children}</p>
+    </>
+  );
+}
+
+function CheckField(props: {
+  id: string;
+  checked: boolean;
+  disabled?: boolean;
+  onChange: (checked: boolean) => void;
+  label: string;
+  hint?: string;
+}) {
+  return (
+    <div className={cn("flex items-start gap-2", props.disabled && "opacity-50")}>
+      <Checkbox
+        id={props.id}
+        className="mt-0.5"
+        checked={props.checked}
+        disabled={props.disabled}
+        onCheckedChange={(value) => props.onChange(value === true)}
+      />
+      <div className="grid gap-0.5">
+        <Label htmlFor={props.id} className="font-normal">
+          {props.label}
+        </Label>
+        {props.hint && <p className="text-xs text-muted-foreground">{props.hint}</p>}
+      </div>
+    </div>
+  );
+}
+
+function Outcome(props: {
+  test: TestState;
+  connecting: boolean;
+  connectError: string | null;
+  failure: string | null;
+}) {
+  const { t, tf } = useI18n();
+  let content: React.ReactNode = null;
+  if (props.connecting) {
+    content = <Line icon={<Loader2 className="size-3.5 animate-spin" />}>{t("sessions.connecting")}</Line>;
+  } else if (props.failure) {
+    content = <Line error>{props.failure}</Line>;
+  } else if (props.test.state === "running") {
+    content = <Line icon={<Loader2 className="size-3.5 animate-spin" />}>{t("sessions.testing")}</Line>;
+  } else if (props.test.state === "done") {
+    const result = props.test.result;
+    content =
+      "Ok" in result ? (
+        <Line ok>{tf(result.Ok.tls ? "sessions.test_ok_tls" : "sessions.test_ok", { server: serverLabel(result.Ok) })}</Line>
+      ) : (
+        <Line error>{tf("sessions.test_failed", { error: result.Err })}</Line>
+      );
+  } else if (props.connectError) {
+    content = <Line error>{tf("sessions.test_failed", { error: props.connectError })}</Line>;
+  }
+  return <div className="min-h-5 text-xs">{content}</div>;
+}
+
+function Line(props: { children: React.ReactNode; icon?: React.ReactNode; ok?: boolean; error?: boolean }) {
+  const icon =
+    props.icon ??
+    (props.ok ? <CircleCheck className="size-3.5 text-success" /> : props.error ? <CircleX className="size-3.5" /> : null);
+  return (
+    <p className={cn("selectable flex items-start gap-1.5", props.error && "text-destructive")}>
+      <span className="mt-px shrink-0">{icon}</span>
+      <span className="break-words">{props.children}</span>
+    </p>
+  );
+}

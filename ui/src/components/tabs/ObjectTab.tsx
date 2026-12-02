@@ -1,0 +1,53 @@
+import { Info, Table2, Workflow } from "lucide-react";
+import type { ReactNode } from "react";
+
+import { useI18n } from "@/lib/i18n";
+import { cn } from "@/lib/utils";
+import type { Node } from "@/stores/connections";
+import { useTabs, type ObjectView } from "@/stores/tabs";
+
+import { InfoView } from "./InfoView";
+
+interface Props {
+  id: string;
+  node: Extract<Node, { kind: "object" }>;
+  view: ObjectView;
+}
+
+/** A table, view or routine: its rows, its structure and details. Data and
+ *  Structure arrive with the next steps of the new user interface. */
+export function ObjectTab({ id, node, view }: Props) {
+  const { t } = useI18n();
+  const setView = useTabs((s) => s.setView);
+  const hasRows = node.object.kind === "table" || node.object.kind === "view";
+  const views: { view: ObjectView; label: string; icon: ReactNode; enabled: boolean }[] = [
+    { view: "data", label: t("tree.tab_data"), icon: <Table2 className="size-3.5" />, enabled: false && hasRows },
+    { view: "structure", label: t("tree.tab_structure"), icon: <Workflow className="size-3.5" />, enabled: false },
+    { view: "info", label: t("tree.tab_info"), icon: <Info className="size-3.5" />, enabled: true },
+  ];
+  return (
+    <div className="flex h-full flex-col">
+      <div className="flex h-9 shrink-0 items-center gap-1 border-b px-2">
+        {views.map((item) => (
+          <button
+            key={item.view}
+            type="button"
+            disabled={!item.enabled}
+            onClick={() => setView(id, item.view)}
+            className={cn(
+              "flex h-6 items-center gap-1.5 rounded-md px-2 text-xs disabled:opacity-40",
+              item.view === view ? "bg-accent text-accent-foreground" : "text-muted-foreground hover:text-foreground",
+            )}
+          >
+            {item.icon}
+            {item.label}
+          </button>
+        ))}
+        <span className="selectable ml-auto truncate pl-3 text-xs text-muted-foreground">
+          {node.database}.{node.object.name}
+        </span>
+      </div>
+      <div className="min-h-0 flex-1">{view === "info" && <InfoView node={node} />}</div>
+    </div>
+  );
+}

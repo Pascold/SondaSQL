@@ -1,0 +1,281 @@
+import {
+  ChevronRight,
+  Database,
+  Eye,
+  FunctionSquare,
+  Loader2,
+  RefreshCw,
+  Server,
+  SquareFunction,
+  Table2,
+  Unplug,
+} from "lucide-react";
+import type { ReactNode } from "react";
+
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuSeparator,
+  ContextMenuShortcut,
+  ContextMenuTrigger,
+} from "@/components/ui/context-menu";
+import { useI18n } from "@/lib/i18n";
+import { cn } from "@/lib/utils";
+import { serverLabel, type ObjectKind } from "@/lib/worker";
+import { nodeKey, useConnections, type Connection, type DatabaseNode, type Loadable, type Node } from "@/stores/connections";
+import { useTabs } from "@/stores/tabs";
+
+/** Server → databases → tables, views and routines. */
+export function ObjectTree() {
+  const list = useConnections((s) => s.list);
+  return (
+    <div className="flex flex-col py-1" role="tree">
+      {list.map((connection) => (
+        <ConnectionNode key={connection.id} connection={connection} />
+      ))}
+    </div>
+  );
+}
+
+function useNode(node: Node) {
+  const key = nodeKey(node);
+  const selected = useConnections((s) => s.selected !== null && nodeKey(s.selected) === key);
+  const expanded = useConnections((s) => s.expanded.has(key));
+  const select = useConnections((s) => s.select);
+  const toggle = useConnections((s) => s.toggle);
+  const openNode = useTabs((s) => s.openNode);
+  return {
+    selected,
+    expanded,
+    toggle: () => toggle(node),
+    open: (keep: boolean) => {
+      select(node);
+      openNode(node, keep);
+    },
+  };
+}
+
+function ConnectionNode({ connection }: { connection: Connection }) {
+  const { t } = useI18n();
+  const node: Node = { kind: "server", conn: connection.id };
+  const state = useNode(node);
+  const refresh = useConnections((s) => s.refresh);
+  const disconnect = useConnections((s) => s.disconnect);
+  const closeTabs = useTabs((s) => s.closeConnection);
+  return (
+    <>
+      <ContextMenu>
+        <ContextMenuTrigger asChild>
+          <Row
+            depth={0}
+            {...state}
+            icon={<Server className="size-3.5 text-primary" />}
+            label={<span className="font-medium">{connection.session.name}</span>}
+            detail={serverLabel(connection.info)}
+            title={`${serverLabel(connection.info)} – ${connection.address}`}
+          />
+        </ContextMenuTrigger>
+        <ContextMenuContent>
+          <ContextMenuItem onSelect={() => refresh(node)}>
+            <RefreshCw />
+            {t("menu.refresh")}
+            <ContextMenuShortcut>F5</ContextMenuShortcut>
+          </ContextMenuItem>
+          <ContextMenuSeparator />
+          <ContextMenuItem
+            onSelect={() => {
+              closeTabs(connection.id);
+              disconnect(connection.id);
+            }}
+          >
+            <Unplug />
+            {t("menu.disconnect")}
+          </ContextMenuItem>
+        </ContextMenuContent>
+      </ContextMenu>
+      {state.expanded && (
+        <Children loadable={connection.databases} depth={1}>
+          {(databases) =>
+            databases.map((database) => (
+              <DatabaseRow key={database.name} conn={connection.id} database={database} />
+            ))
+          }
+        </Children>
+      )}
+    </>
+  );
+}
+
+function DatabaseRow({ conn, database }: { conn: number; database: DatabaseNode }) {
+  const { t } = useI18n();
+  const node: Node = { kind: "database", conn, database: database.name };
+  const state = useNode(node);
+  const refresh = useConnections((s) => s.refresh);
+  return (
+    <>
+      <ContextMenu>
+        <ContextMenuTrigger asChild>
+          <Row depth={1} {...state} icon={<Database className="size-3.5 text-muted-foreground" />} label={database.name} />
+        </ContextMenuTrigger>
+        <ContextMenuContent>
+          <ContextMenuItem onSelect={() => refresh(node)}>
+            <RefreshCw />
+            {t("menu.refresh")}
+            <ContextMenuShortcut>F5</ContextMenuShortcut>
+          </ContextMenuItem>
+        </ContextMenuContent>
+      </ContextMenu>
+      {state.expanded && (
+        <Children loadable={database.objects} depth={2}>
+          {(objects) =>
+            objects.length === 0 ? (
+              <p className="py-0.5 italic text-muted-foreground" style={{ paddingLeft: indent(2) + 18 }}>
+                {t("tree.empty")}
+              </p>
+            ) : (
+              objects.map((object) => (
+                <ObjectRow
+                  key={`${object.kind}/${object.name}`}
+                  node={{ kind: "object", conn, database: database.name, object }}
+                />
+              ))
+            )
+          }
+        </Children>
+      )}
+    </>
+  );
+}
+
+const OBJECT_ICONS: Record<ObjectKind, ReactNode> = {
+  table: <Table2 className="size-3.5 text-muted-foreground" />,
+  view: <Eye className="size-3.5 text-muted-foreground" />,
+  procedure: <SquareFunction className="size-3.5 text-muted-foreground" />,
+  function: <FunctionSquare className="size-3.5 text-muted-foreground" />,
+};
+
+/** Text key of the kind shown next to views and routines. */
+export const KIND_KEYS: Record<ObjectKind, string> = {
+  table: "tree.table",
+  view: "tree.view",
+  procedure: "tree.procedure",
+  function: "tree.function",
+};
+
+function ObjectRow({ node }: { node: Extract<Node, { kind: "object" }> }) {
+  const { t } = useI18n();
+  const state = useNode(node);
+  const kind = node.object.kind;
+  return (
+    <Row
+      depth={2}
+      {...state}
+      leaf
+      icon={OBJECT_ICONS[kind]}
+      label={node.object.name}
+      detail={kind === "table" ? undefined : t(KIND_KEYS[kind])}
+    />
+  );
+}
+
+function Children<T>(props: { loadable: Loadable<T>; depth: number; children: (value: T) => ReactNode }) {
+  const { t } = useI18n();
+  const pad = { paddingLeft: indent(props.depth) + 18 };
+  switch (props.loadable.state) {
+    case "idle":
+    case "loading":
+      return (
+        <p className="flex items-center gap-1.5 py-0.5 text-muted-foreground" style={pad}>
+          <Loader2 className="size-3 animate-spin" />
+          {t("tree.loading")}
+        </p>
+      );
+    case "failed":
+      return (
+        <p className="selectable py-0.5 pr-2 text-xs break-words text-destructive" style={pad}>
+          {props.loadable.error}
+        </p>
+      );
+    case "loaded":
+      return <>{props.children(props.loadable.value)}</>;
+  }
+}
+
+function indent(depth: number): number {
+  return 6 + depth * 14;
+}
+
+interface RowProps extends React.HTMLAttributes<HTMLDivElement> {
+  depth: number;
+  selected: boolean;
+  expanded: boolean;
+  leaf?: boolean;
+  toggle: () => void;
+  open: (keep: boolean) => void;
+  icon: ReactNode;
+  label: ReactNode;
+  detail?: string;
+}
+
+/** One line of the tree. A click selects and previews, a double click
+ *  keeps the tab (and opens or closes a node with children). */
+function Row({
+  depth,
+  selected,
+  expanded,
+  leaf,
+  toggle,
+  open,
+  icon,
+  label,
+  detail,
+  className,
+  onContextMenu,
+  ...rest
+}: RowProps) {
+  return (
+    <div
+      role="treeitem"
+      aria-selected={selected}
+      aria-expanded={leaf ? undefined : expanded}
+      tabIndex={-1}
+      onClick={() => open(false)}
+      onDoubleClick={() => {
+        open(true);
+        if (!leaf) toggle();
+      }}
+      onContextMenu={(e) => {
+        open(false);
+        onContextMenu?.(e);
+      }}
+      className={cn(
+        "group flex h-6 cursor-default items-center gap-1.5 pr-2 whitespace-nowrap",
+        selected ? "bg-sidebar-accent text-sidebar-accent-foreground" : "hover:bg-sidebar-accent/50",
+        className,
+      )}
+      style={{ paddingLeft: indent(depth) }}
+      {...rest}
+    >
+      {leaf ? (
+        <span className="w-3.5 shrink-0" />
+      ) : (
+        <button
+          type="button"
+          tabIndex={-1}
+          onClick={(e) => {
+            e.stopPropagation();
+            toggle();
+          }}
+          onDoubleClick={(e) => e.stopPropagation()}
+          className="grid size-3.5 shrink-0 place-items-center rounded-sm text-muted-foreground hover:text-foreground"
+        >
+          <ChevronRight className={cn("size-3.5 transition-transform", expanded && "rotate-90")} />
+        </button>
+      )}
+      <span className="shrink-0">{icon}</span>
+      <span className="min-w-0 truncate">{label}</span>
+      {detail && <span className="ml-auto shrink-0 pl-2 text-[11px] text-muted-foreground">{detail}</span>}
+    </div>
+  );
+}

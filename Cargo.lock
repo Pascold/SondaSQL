@@ -5382,6 +5382,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sondasql-core",
+ "sondasql-mysql",
  "tauri",
  "tauri-build",
  "tauri-plugin-opener",

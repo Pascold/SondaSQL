@@ -9,6 +9,10 @@ export interface TabInfo {
   id: string;
   title: string;
   icon?: ReactNode;
+  /** A preview tab: the next click in the tree replaces it. */
+  preview?: boolean;
+  /** Tooltip, for example the full name. */
+  hint?: string;
 }
 
 interface Props {
@@ -16,13 +20,15 @@ interface Props {
   active: string | null;
   onSelect: (id: string) => void;
   onClose: (id: string) => void;
+  /** Keeps a preview tab (double click). */
+  onKeep: (id: string) => void;
   /** Shown on the left of the bar, for example the button that opens the
    *  side panel again. */
   leading?: ReactNode;
 }
 
 /** Tabs of the main area: query editors, table data and structure. */
-export function TabBar({ tabs, active, onSelect, onClose, leading }: Props) {
+export function TabBar({ tabs, active, onSelect, onClose, onKeep, leading }: Props) {
   const { t } = useI18n();
   return (
     <div className="flex h-9 shrink-0 items-stretch border-b bg-sidebar">
@@ -36,6 +42,8 @@ export function TabBar({ tabs, active, onSelect, onClose, leading }: Props) {
               role="tab"
               aria-selected={selected}
               tabIndex={selected ? 0 : -1}
+              title={tab.hint}
+              onDoubleClick={() => onKeep(tab.id)}
               onMouseDown={(e) => {
                 // A middle click closes the tab, like in browsers.
                 if (e.button === 1) {
@@ -54,7 +62,7 @@ export function TabBar({ tabs, active, onSelect, onClose, leading }: Props) {
             >
               {selected && <span className="absolute inset-x-0 top-0 h-0.5 bg-primary" />}
               {tab.icon}
-              <span className="truncate">{tab.title}</span>
+              <span className={cn("truncate", tab.preview && "italic")}>{tab.title}</span>
               <button
                 type="button"
                 title={`${t("shell.close_tab")} (${shortcutLabel("Ctrl+W")})`}
