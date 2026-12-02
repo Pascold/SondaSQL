@@ -14,8 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and hidden (**Ctrl+B**), tabs that close with **Ctrl+W**, the status bar,
   the settings (language, theme, rows per page), the About window and
   light and dark themes that follow the system. The session manager
-  (**Ctrl+O**) and the object tree work as in the egui window; a click in
-  the tree shows the node in a preview tab, a double click keeps it. It
+  (**Ctrl+O**), the object tree, the Data tab and the export work as in the
+  egui window; a click in the tree shows the node in a preview tab, a
+  double click keeps it. The Data tab draws only the visible rows, so
+  large pages scroll smoothly. It
   shares the settings, sessions, passwords, texts and data folder with the
   egui window, which is still the released one.
 
