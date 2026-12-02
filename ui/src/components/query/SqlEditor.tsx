@@ -1,4 +1,10 @@
-import { autocompletion, completionKeymap, type CompletionContext, type CompletionResult } from "@codemirror/autocomplete";
+import {
+  acceptCompletion,
+  autocompletion,
+  completionKeymap,
+  type CompletionContext,
+  type CompletionResult,
+} from "@codemirror/autocomplete";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { MySQL, sql } from "@codemirror/lang-sql";
 import { bracketMatching, HighlightStyle, syntaxHighlighting } from "@codemirror/language";
@@ -40,7 +46,7 @@ export interface SqlEditorProps {
 }
 
 /** Colors of SQL; the values come from the theme (index.css). */
-const highlight = HighlightStyle.define([
+export const highlight = HighlightStyle.define([
   { tag: [tags.keyword, tags.operatorKeyword, tags.modifier], color: "var(--syntax-keyword)", fontWeight: "500" },
   { tag: [tags.typeName, tags.bool, tags.null], color: "var(--syntax-keyword)" },
   { tag: [tags.string, tags.special(tags.string)], color: "var(--syntax-string)" },
@@ -53,7 +59,7 @@ const highlight = HighlightStyle.define([
 
 const MONO = '"JetBrains Mono", "Cascadia Mono", "Cascadia Code", "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace';
 
-const theme = EditorView.theme({
+export const theme = EditorView.theme({
   "&": { height: "100%", fontSize: "13px", backgroundColor: "var(--background)", color: "var(--foreground)" },
   "&.cm-focused": { outline: "none" },
   ".cm-scroller": { fontFamily: MONO, lineHeight: "1.55" },
@@ -139,6 +145,8 @@ export function SqlEditor(props: SqlEditorProps) {
             { key: "Mod-F9", run: run("selection") },
             { key: "Mod-Enter", run: run("current") },
             { key: "Escape", run: () => latest.current.onCancel() },
+            // Like Enter, Tab takes the chosen name; without the list it indents.
+            { key: "Tab", run: acceptCompletion },
           ]),
         ),
         lineNumbers(),
