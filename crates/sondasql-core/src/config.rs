@@ -281,6 +281,31 @@ fn parse_sessions(value: Option<toml::Value>) -> Vec<Session> {
     sessions
 }
 
+/// Why the settings could not be read; the defaults are used instead.
+#[derive(Debug)]
+pub struct LoadProblem {
+    pub error: ConfigError,
+    /// Where the unreadable file was copied to, if it was.
+    pub backup: Option<PathBuf>,
+}
+
+/// Loads `config.toml`. A file that cannot be parsed (or is too new) is
+/// copied to `config.toml.bak` and the defaults are used, so saving new
+/// settings never loses it.
+pub fn load_or_default(path: &Path) -> (AppConfig, Option<LoadProblem>) {
+    match AppConfig::load(path) {
+        Ok(config) => (config, None),
+        Err(error) => {
+            tracing::error!("cannot read {}: {error}", path.display());
+            let backup = match &error {
+                ConfigError::Parse(_) | ConfigError::TooNew(_) => back_up(path).ok(),
+                ConfigError::Io { .. } | ConfigError::Serialize(_) => None,
+            };
+            (AppConfig::default(), Some(LoadProblem { error, backup }))
+        }
+    }
+}
+
 /// Copies a configuration file that could not be read next to it
 /// (`config.toml.bak`), so saving new settings does not lose it.
 pub fn back_up(path: &Path) -> Result<PathBuf, ConfigError> {
@@ -395,6 +420,23 @@ mod tests {
             std::fs::read_to_string(backup).unwrap(),
             std::fs::read_to_string(&path).unwrap()
         );
+    }
+
+    #[test]
+    fn unreadable_files_are_backed_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let (config, problem) = load_or_default(&path);
+        assert_eq!(config, AppConfig::default());
+        assert!(problem.is_none());
+
+        std::fs::write(&path, "theme = [").unwrap();
+        let (config, problem) = load_or_default(&path);
+        assert_eq!(config, AppConfig::default());
+        let problem = problem.unwrap();
+        assert!(matches!(problem.error, ConfigError::Parse(_)));
+        let backup = problem.backup.unwrap();
+        assert_eq!(std::fs::read_to_string(backup).unwrap(), "theme = [");
     }
 
     fn session(id: &str) -> Session {

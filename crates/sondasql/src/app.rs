@@ -7,7 +7,7 @@ use crate::ui::export::ExportDialog;
 use crate::ui::history::HistoryWindow;
 use crate::ui::sessions::SessionManager;
 use crate::ui::tree::Connections;
-use sondasql_core::config::{self, AppConfig, ConfigError, Language, Theme};
+use sondasql_core::config::{self, AppConfig, Language, Theme};
 use sondasql_core::export::ExportOptions;
 use sondasql_core::history::History;
 use sondasql_core::paths::AppPaths;
@@ -252,27 +252,22 @@ impl SondaApp {
     }
 }
 
-/// Loads `config.toml`. A file that cannot be read is kept as
-/// `config.toml.bak` and the defaults are used, with a notice for the
-/// status bar.
+/// Loads `config.toml`, with a notice for the status bar when it cannot be
+/// read (see [`config::load_or_default`]).
 fn load_config(path: &std::path::Path) -> (AppConfig, Option<Notice>) {
-    match AppConfig::load(path) {
-        Ok(config) => (config, None),
-        Err(error) => {
-            tracing::error!("cannot read {}: {error}", path.display());
-            let text = match &error {
-                ConfigError::Parse(_) | ConfigError::TooNew(_) => match config::back_up(path) {
-                    Ok(backup) => tf(
-                        "status.config_backup",
-                        &[("error", &error), ("backup", &backup.display())],
-                    ),
-                    Err(_) => tf("status.config_unreadable", &[("error", &error)]),
-                },
-                _ => tf("status.config_unreadable", &[("error", &error)]),
-            };
-            (AppConfig::default(), Some(Notice { text, error: true }))
-        }
-    }
+    let (config, problem) = config::load_or_default(path);
+    let notice = problem.map(|problem| {
+        let error = &problem.error;
+        let text = match &problem.backup {
+            Some(backup) => tf(
+                "status.config_backup",
+                &[("error", error), ("backup", &backup.display())],
+            ),
+            None => tf("status.config_unreadable", &[("error", error)]),
+        };
+        Notice { text, error: true }
+    });
+    (config, notice)
 }
 
 /// The application icon as a texture for the welcome screen and the About
