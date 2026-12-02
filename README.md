@@ -236,13 +236,14 @@ The binary is `target/release/sondasql` (`sondasql.exe` on Windows). On
 Linux, install `libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev
 libxkbcommon-dev` first. Rust 1.95 or newer is required.
 
-The workspace has three crates:
+The workspace has these crates:
 
 | Crate | Purpose |
 |---|---|
-| `sondasql-core` | Shared types and the `Driver` interface |
+| `sondasql-core` | Everything that is not user interface: the `Driver` interface, settings, sessions, passwords, history, export, texts and the background worker |
 | `sondasql-mysql` | MariaDB and MySQL driver |
-| `sondasql` | The desktop application |
+| `sondasql` | The desktop application (egui) |
+| `sondasql-tauri` | The new Tauri user interface, in progress (`src-tauri/`, web view in `ui/`); see [CONTRIBUTING.md](CONTRIBUTING.md) to build it |
 
 The application only knows `sondasql-core`. A new database is a new crate
 `sondasql-<database>` that implements `Driver`.
@@ -275,6 +276,8 @@ too. See [CONTRIBUTING.md](CONTRIBUTING.md).
 - [x] Data editing by primary key
 - [x] Export to CSV and SQL
 - [x] History, autocompletion, first release `v0.1.0`
+- [ ] New user interface with Tauri 2 (window, menus, settings and themes
+      are done; sessions, tree and tabs follow)
 
 Later: PostgreSQL, SQLite, MS SQL Server, Firebird / InterBase, MongoDB,
 Redis, SSH tunnel, database dump and import.

@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- A new user interface built with Tauri 2 is in progress (`src-tauri`,
+  `ui`). It has the window with its menu, a side panel that can be resized
+  and hidden (**Ctrl+B**), tabs that close with **Ctrl+W**, the status bar,
+  the settings (language, theme, rows per page), the About window and
+  light and dark themes that follow the system. It shares the settings,
+  texts and data folder with the egui window, which is still the released
+  one.
+
 ### Changed
 
 - The theme follows the system theme until another one is chosen in the

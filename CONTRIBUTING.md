@@ -38,6 +38,33 @@ SONDASQL_HOME=/tmp/sondasql-dev cargo run
 
 `RUST_LOG=sondasql=debug` shows more log output in the terminal.
 
+### The new user interface (Tauri)
+
+A new user interface built with [Tauri 2](https://tauri.app) is in progress
+and will replace the egui one. Its Rust side is `src-tauri/`, a thin layer
+of commands over `sondasql-core`; the web view is in `ui/` (React,
+TypeScript, Tailwind CSS). It needs Node.js 20 or newer and, on Linux, the
+WebKitGTK libraries:
+
+```sh
+sudo apt-get install libwebkit2gtk-4.1-dev librsvg2-dev
+```
+
+Then:
+
+```sh
+npm ci
+npm run tauri dev                  # window with live reload of the web view
+npm run tauri build -- --no-bundle # target/release/sondasql-tauri(.exe)
+```
+
+The Tauri crate embeds the built web view, so `cargo clippy --workspace`
+and `cargo test --workspace` need `npm run build` first. Plain
+`cargo build`, `cargo run` and `cargo test` cover the other crates and need
+no Node.js. Texts of the web view come from `assets/i18n/*.toml` like the
+ones of the egui window; a test checks that every key used in `ui/src`
+exists.
+
 ### Test databases
 
 The integration tests and manual testing use databases started by
@@ -62,9 +89,10 @@ test entry in your system password store.
 Every commit must pass the same checks as CI:
 
 ```sh
+npm ci && npm run build   # the Tauri crate embeds the web view
 cargo fmt --all --check
-cargo clippy --all-targets --all-features -- -D warnings
-cargo test
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo test --workspace
 ```
 
 CI also runs `cargo deny check` (licenses, advisories, duplicate crates).
