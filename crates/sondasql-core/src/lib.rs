@@ -1,13 +1,16 @@
 //! Shared types, the `Driver` interface and everything else of SondaSQL
-//! that is not user interface: settings, saved sessions and passwords.
+//! that is not user interface: settings, saved sessions, passwords, query
+//! history and SQL text handling.
 //! Database specific crates implement the interface; the user interface
 //! only knows this crate.
 
 pub mod config;
 pub mod edit;
 pub mod export;
+pub mod history;
 pub mod paths;
 pub mod secrets;
+pub mod sql;
 
 use std::fmt;
 use std::future::Future;

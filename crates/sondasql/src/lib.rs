@@ -5,9 +5,7 @@
 pub mod app;
 pub mod clipboard;
 pub mod drivers;
-pub mod history;
 pub mod i18n;
-pub mod sql;
 pub mod ui;
 pub mod worker;
 

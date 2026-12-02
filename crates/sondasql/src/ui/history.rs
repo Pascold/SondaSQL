@@ -4,8 +4,8 @@
 use egui::RichText;
 
 use crate::app::{Notice, SondaApp};
-use crate::history;
 use crate::i18n::{t, tf};
+use sondasql_core::history;
 
 use super::theme;
 

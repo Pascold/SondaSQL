@@ -990,8 +990,12 @@ impl SondaApp {
                     editor.finished(request, false);
                     return;
                 }
-                self.history
-                    .add(crate::history::now(), &session, database.as_deref(), &texts);
+                self.history.add(
+                    sondasql_core::history::now(),
+                    &session,
+                    database.as_deref(),
+                    &texts,
+                );
                 self.save_history();
                 self.send(Command::Execute {
                     conn,
