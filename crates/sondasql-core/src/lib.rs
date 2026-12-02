@@ -16,6 +16,7 @@ pub mod i18n;
 pub mod paths;
 pub mod secrets;
 pub mod sql;
+pub mod structure;
 pub mod worker;
 
 use std::fmt;
