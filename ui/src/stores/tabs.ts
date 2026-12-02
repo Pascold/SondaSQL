@@ -7,6 +7,7 @@ import type { ConnId } from "@/lib/worker";
 import { nodeKey, type Node } from "./connections";
 import { useData } from "./data";
 import { useQueries } from "./query";
+import { useStructure } from "./structure";
 
 /** What an object tab shows. */
 export type ObjectView = "data" | "structure" | "info";
@@ -40,7 +41,7 @@ function tabFor(node: Node, preview: boolean): Tab {
   if (node.kind === "object") {
     // Tables and views open on their rows.
     const hasRows = node.object.kind === "table" || node.object.kind === "view";
-    return { id, kind: "object", node, view: hasRows ? "data" : "info", preview };
+    return { id, kind: "object", node, view: hasRows ? "data" : "structure", preview };
   }
   return { id, kind: "info", node, preview };
 }
@@ -69,6 +70,8 @@ export const useTabs = create<TabsStore>((set, get) => ({
     const next = [...tabs];
     if (preview >= 0) {
       useData.getState().close(next[preview].id);
+      useStructure.getState().close(next[preview].id);
+
       next[preview] = fresh;
     } else {
       next.push(fresh);
@@ -83,6 +86,7 @@ export const useTabs = create<TabsStore>((set, get) => ({
     const rest = tabs.filter((t) => t.id !== id);
     useData.getState().close(id);
     useQueries.getState().close(id);
+    useStructure.getState().close(id);
 
     set({
       tabs: rest,

@@ -28,6 +28,7 @@ import { useApp, type AppNotice } from "@/stores/app";
 import { connectionOf, useConnections, type Node } from "@/stores/connections";
 import { useData } from "@/stores/data";
 import { useQueries } from "@/stores/query";
+import { useStructure } from "@/stores/structure";
 import { useTabs, type Tab } from "@/stores/tabs";
 
 const SIDEBAR_KEY = "sondasql.sidebar";
@@ -81,6 +82,7 @@ function Shell({ startup }: { startup: Startup }) {
         useConnections.getState().handle(event);
         useData.getState().handle(event);
         useQueries.getState().handle(event);
+        useStructure.getState().handle(event);
         if (event.type === "connected" && "Ok" in event.result) {
           const opened = useConnections.getState().list.some((c) => c.id === event.conn);
           if (opened) useTabs.getState().openNode({ kind: "server", conn: event.conn });
@@ -161,10 +163,14 @@ function Shell({ startup }: { startup: Startup }) {
   // F5 reloads what the active tab shows: the rows of a Data tab, else the
   // children of the node in the tree.
   const dataTab = activeTab?.kind === "object" && activeTab.view === "data" ? activeTab.id : null;
+  const structureTab = activeTab?.kind === "object" && activeTab.view === "structure" ? activeTab.id : null;
   const dataView = useData((s) => (dataTab ? s.views[dataTab] : undefined));
   const refresh = dataTab
     ? () => useData.getState().reload(dataTab)
+    : structureTab
+      ? () => useStructure.getState().reload(structureTab)
     : queryTab
+
       ? () => useQueries.getState().loadNames(queryTab, true)
       : currentNode
         ? () => useConnections.getState().refresh(currentNode)

@@ -7,6 +7,7 @@ import type { Node } from "@/stores/connections";
 import { useTabs, type ObjectView } from "@/stores/tabs";
 
 import { DataView } from "@/components/data/DataView";
+import { StructureView } from "@/components/structure/StructureView";
 
 import { InfoView } from "./InfoView";
 
@@ -16,17 +17,17 @@ interface Props {
   view: ObjectView;
 }
 
-/** A table, view or routine: its rows, its structure and details. The
- *  Structure arrives with a later step of the new user interface. */
+/** A table, view or routine: its rows (tables and views), its structure
+ *  and details. */
 export function ObjectTab({ id, node, view }: Props) {
   const { t } = useI18n();
   const setView = useTabs((s) => s.setView);
   const hasRows = node.object.kind === "table" || node.object.kind === "view";
   const views: { view: ObjectView; label: string; icon: ReactNode; enabled: boolean }[] = [
-    { view: "data", label: t("tree.tab_data"), icon: <Table2 className="size-3.5" />, enabled: hasRows },
-    { view: "structure", label: t("tree.tab_structure"), icon: <Workflow className="size-3.5" />, enabled: false },
-    { view: "info", label: t("tree.tab_info"), icon: <Info className="size-3.5" />, enabled: true },
-  ];
+    { view: "data" as ObjectView, label: t("tree.tab_data"), icon: <Table2 className="size-3.5" />, enabled: hasRows },
+    { view: "structure" as ObjectView, label: t("tree.tab_structure"), icon: <Workflow className="size-3.5" />, enabled: true },
+    { view: "info" as ObjectView, label: t("tree.tab_info"), icon: <Info className="size-3.5" />, enabled: true },
+  ].filter((item) => item.enabled);
   return (
     <div className="flex h-full flex-col">
       <div className="flex h-9 shrink-0 items-center gap-1 border-b px-2">
@@ -52,6 +53,8 @@ export function ObjectTab({ id, node, view }: Props) {
       <div className="min-h-0 flex-1">
         {view === "info" && <InfoView node={node} />}
         {view === "data" && hasRows && <DataView tab={id} node={node} />}
+        {view === "structure" && <StructureView tab={id} node={node} />}
+
       </div>
 
     </div>

@@ -86,6 +86,13 @@ export interface StructureInfo {
   structure: TableStructure;
   /** `null` when rows cannot be told apart safely. */
   primaryKey: string[] | null;
+  /** Columns, indexes and foreign keys as kept results. */
+  lists: [ResultInfo, ResultInfo, ResultInfo];
+}
+
+/** Releases the lists of a structure nobody shows. */
+export function releaseLists(info: StructureInfo) {
+  for (const list of info.lists) resultsApi.release(list.id);
 }
 
 export type CopyWhat =
@@ -137,7 +144,11 @@ export const resultsApi = {
   preview: (id: ResultId, database: string, table: string, driver: string, key: string[]) =>
     invoke<string[]>("edit_preview", { id, database, table, driver, key }),
 
+  /** The answer comes as the worker event `structure`. */
+  loadStructure: (conn: number, request: number, database: string, name: string, kind: string) =>
+    invoke<void>("load_structure", { conn, request, database, name, kind }),
   exportText: (request: ExportRequest) => invoke<string>("export_text", { request }),
+
   /** The path written, or `null` when the user cancelled. */
   exportFile: (request: ExportRequest) => invoke<string | null>("export_file", { request }),
 };

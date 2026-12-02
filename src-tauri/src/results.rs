@@ -175,7 +175,7 @@ enum ViewEvent {
     Structure {
         conn: ConnId,
         request: RequestId,
-        result: Result<StructureInfo, String>,
+        result: Result<Box<StructureInfo>, String>,
     },
 }
 
@@ -187,6 +187,9 @@ pub struct StructureInfo {
     /// `None` when rows cannot be told apart safely (no primary key, or
     /// one over a column prefix).
     primary_key: Option<Vec<String>>,
+    /// Columns, indexes and foreign keys as kept results; the web view
+    /// releases them when it does not show them.
+    lists: [ResultInfo; 3],
 }
 
 /// Hands a worker event to the web view, keeping the rows of results.
@@ -227,9 +230,20 @@ pub fn forward(app: &AppHandle, event: Event) {
             ViewEvent::Structure {
                 conn,
                 request,
-                result: result.map(|structure| StructureInfo {
-                    primary_key: primary_key(&structure),
-                    structure,
+                result: result.map(|structure| {
+                    let store = app.state::<ResultStore>();
+                    let language = app.state::<crate::commands::AppState>().language();
+                    let database = app
+                        .state::<crate::queries::QueryState>()
+                        .structure_database(request)
+                        .unwrap_or_default();
+                    let lists = sondasql_core::structure::lists(&structure, &database, language)
+                        .map(|rows| store.keep(conn, rows));
+                    Box::new(StructureInfo {
+                        primary_key: primary_key(&structure),
+                        structure,
+                        lists,
+                    })
                 }),
             },
         ),

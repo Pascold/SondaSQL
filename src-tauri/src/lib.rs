@@ -69,6 +69,7 @@ pub fn run() {
             results::edit_discard,
             results::edit_preview,
             queries::run_query,
+            queries::load_structure,
             queries::complete,
             queries::append_statement,
             queries::history_entries,

@@ -11,7 +11,8 @@ use sondasql_core::paths::AppPaths;
 use sondasql_core::sql::complete::{self, Names, Suggestion};
 use sondasql_core::sql::run::{self, RunMode, RunStatement};
 use sondasql_core::worker::{Command, ConnId, Event, RequestId};
-use sondasql_core::QueryOutcome;
+use sondasql_core::{ObjectKind, QueryOutcome};
+
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::commands::{text_with, AppState};
@@ -28,9 +29,16 @@ pub struct QueryState {
     runs: Mutex<HashMap<RequestId, Vec<usize>>>,
     /// Tables and columns, by connection and database.
     names: Mutex<HashMap<(ConnId, String), Names>>,
+    /// Database of every structure being loaded.
+    structures: Mutex<HashMap<RequestId, String>>,
 }
 
 impl QueryState {
+    /// The database a structure was asked for; forgotten once read.
+    pub fn structure_database(&self, request: RequestId) -> Option<String> {
+        lock(&self.structures).remove(&request)
+    }
+
     pub fn release_connection(&self, conn: ConnId) {
         lock(&self.names).retain(|(c, _), _| *c != conn);
     }
@@ -278,6 +286,36 @@ pub fn forward(app: &AppHandle, event: Event) -> tauri::Result<()> {
             )
         }
         other => app.emit(crate::worker::EVENT, &other),
+    }
+}
+
+/// Loads the structure of an object; the answer comes as the worker event
+/// `structure`, with its lists kept as results.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub fn load_structure(
+    state: State<'_, AppState>,
+    worker: State<'_, WorkerState>,
+    queries: State<'_, QueryState>,
+    conn: ConnId,
+    request: RequestId,
+    database: String,
+    name: String,
+    kind: ObjectKind,
+) -> Result<(), String> {
+    lock(&queries.structures).insert(request, database.clone());
+    let command = Command::LoadStructure {
+        conn,
+        request,
+        database,
+        name,
+        kind,
+    };
+    if worker.send(command) {
+        Ok(())
+    } else {
+        lock(&queries.structures).remove(&request);
+        Err(text_with(state.language(), "status.worker_missing", &[]))
     }
 }
 

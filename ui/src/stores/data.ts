@@ -3,7 +3,14 @@
 // is a kept result.
 import { create } from "zustand";
 
-import { resultsApi, type CellEdit, type EditsSummary, type PageInfo, type PreviewError } from "@/lib/results";
+import {
+  releaseLists,
+  resultsApi,
+  type CellEdit,
+  type EditsSummary,
+  type PageInfo,
+  type PreviewError,
+} from "@/lib/results";
 import {
   requestId,
   sendToWorker,
@@ -168,9 +175,9 @@ export const useData = create<DataStore>((set, get) => {
       }));
       load(tab);
       if (keyRequest !== null) {
-        sendToWorker({ type: "loadStructure", conn, request: keyRequest, database, name: table, kind: "table" }).catch(
-          (error) => patch(tab, { key: { state: "failed", error: String(error) } }),
-        );
+        resultsApi
+          .loadStructure(conn, keyRequest, database, table, "table")
+          .catch((error) => patch(tab, { key: { state: "failed", error: String(error) } }));
       }
     },
 
@@ -258,6 +265,9 @@ export const useData = create<DataStore>((set, get) => {
         case "structure": {
           const entry = views.find(([, v]) => v.key.state === "loading" && v.key.request === event.request);
           if (!entry) return;
+          // Only the key is needed here.
+          if ("Ok" in event.result) releaseLists(event.result.Ok);
+
           const key: KeyState =
             "Err" in event.result
               ? { state: "failed", error: event.result.Err }
