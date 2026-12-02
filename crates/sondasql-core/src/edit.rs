@@ -1,7 +1,9 @@
 //! Statements for edited rows: `UPDATE`, `INSERT` and `DELETE` of one row
 //! each, found by its primary key.
 
-use crate::Value;
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::{ResultSet, Value};
 
 /// How a database writes names and values in SQL.
 pub trait Dialect: Send + Sync {
@@ -103,9 +105,312 @@ fn condition(dialect: &dyn Dialect, key: &[(String, Value)]) -> String {
     parts.join(" AND ")
 }
 
+/// The columns that find a row of a table: its primary key. A key over a
+/// column prefix (`name(10)`) does not identify a row, so it counts as
+/// none, and so does a table without a primary key.
+pub fn primary_key(structure: &crate::TableStructure) -> Option<Vec<String>> {
+    let index = structure.indexes.iter().find(|index| index.primary)?;
+    index
+        .columns
+        .iter()
+        .all(|column| !column.contains('('))
+        .then(|| index.columns.clone())
+}
+
+/// Changes to the rows of a result that are not saved yet. Rows are
+/// counted as shown: the loaded rows first, then the new ones.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Edits {
+    /// New values of loaded rows, by (row, column).
+    pub changed: BTreeMap<(usize, usize), Value>,
+    /// Loaded rows to delete.
+    pub deleted: BTreeSet<usize>,
+    /// New rows; `None` keeps the column's default.
+    pub inserted: Vec<Vec<Option<Value>>>,
+}
+
+/// What a cell shows with the pending changes.
+#[derive(Debug, PartialEq)]
+pub enum Shown<'a> {
+    Value(&'a Value),
+    /// A new row's column left to its default.
+    Default,
+}
+
+impl Edits {
+    pub fn is_empty(&self) -> bool {
+        self.changed.is_empty() && self.deleted.is_empty() && self.inserted.is_empty()
+    }
+
+    /// Rows that will be updated, inserted or deleted.
+    pub fn row_count(&self) -> usize {
+        let updated: BTreeSet<usize> = self
+            .changed
+            .keys()
+            .map(|(row, _)| *row)
+            .filter(|row| !self.deleted.contains(row))
+            .collect();
+        updated.len() + self.deleted.len() + self.inserted.len()
+    }
+
+    /// Adds an empty row: every column keeps its default (an
+    /// `AUTO_INCREMENT` key, for example) until a cell is edited.
+    pub fn add_row(&mut self, columns: usize) {
+        self.inserted.push(vec![None; columns]);
+    }
+
+    /// Deletes loaded rows (or undoes their deletion) and drops new ones.
+    pub fn toggle_delete(&mut self, loaded: usize, rows: &[usize]) {
+        let mut new_rows: Vec<usize> = Vec::new();
+        for &row in rows {
+            if row < loaded {
+                if !self.deleted.remove(&row) {
+                    self.deleted.insert(row);
+                }
+            } else {
+                new_rows.push(row - loaded);
+            }
+        }
+        // From the back, so the other indexes stay valid.
+        new_rows.sort_unstable();
+        new_rows.dedup();
+        for index in new_rows.into_iter().rev() {
+            if index < self.inserted.len() {
+                self.inserted.remove(index);
+            }
+        }
+    }
+
+    /// What cell (`row`, `column`) of `result` shows, or `None` if there is
+    /// no such cell.
+    pub fn shown<'a>(
+        &'a self,
+        result: &'a ResultSet,
+        row: usize,
+        column: usize,
+    ) -> Option<Shown<'a>> {
+        let loaded = result.rows.len();
+        if row < loaded {
+            let value = self
+                .changed
+                .get(&(row, column))
+                .or_else(|| result.rows[row].get(column))?;
+            Some(Shown::Value(value))
+        } else {
+            match self.inserted.get(row - loaded)?.get(column)? {
+                Some(value) => Some(Shown::Value(value)),
+                None => Some(Shown::Default),
+            }
+        }
+    }
+
+    /// Only text can be typed into a cell: binary values can only be set
+    /// to NULL, and deleted rows not at all.
+    pub fn editable(&self, result: &ResultSet, row: usize, column: usize) -> bool {
+        !self.deleted.contains(&row)
+            && column < result.columns.len()
+            && row < result.rows.len() + self.inserted.len()
+            && !matches!(
+                result.rows.get(row).map(|r| &r[column]),
+                Some(Value::Bytes(_))
+            )
+    }
+
+    /// Sets a cell: `None` is DEFAULT for a new row and the loaded value
+    /// for a loaded one. A value equal to the loaded one is no change.
+    pub fn set(&mut self, result: &ResultSet, row: usize, column: usize, value: Option<Value>) {
+        let loaded = result.rows.len();
+        if row < loaded {
+            let Some(original) = result.rows[row].get(column) else {
+                return;
+            };
+            match value {
+                Some(value) if !same(&value, original) => {
+                    self.changed.insert((row, column), value);
+                }
+                _ => {
+                    self.changed.remove(&(row, column));
+                }
+            }
+        } else if let Some(cell) = self
+            .inserted
+            .get_mut(row - loaded)
+            .and_then(|cells| cells.get_mut(column))
+        {
+            *cell = value;
+        }
+    }
+
+    /// The pending changes as row edits: deletions first (so a new row may
+    /// reuse a deleted key), then updates, then new rows. Fails with the
+    /// name of a key column that is not in the result.
+    pub fn row_edits(&self, result: &ResultSet, key: &[String]) -> Result<Vec<RowEdit>, String> {
+        let columns: Vec<&str> = result.columns.iter().map(|c| c.name.as_str()).collect();
+        let key_indexes: Vec<usize> = key
+            .iter()
+            .map(|name| {
+                columns
+                    .iter()
+                    .position(|c| c == name)
+                    .ok_or_else(|| name.clone())
+            })
+            .collect::<Result<_, _>>()?;
+        let key_of = |row: usize| -> Vec<(String, Value)> {
+            key_indexes
+                .iter()
+                .map(|&i| (columns[i].to_owned(), result.rows[row][i].clone()))
+                .collect()
+        };
+
+        let mut edits = Vec::new();
+        for &row in &self.deleted {
+            edits.push(RowEdit::Delete { key: key_of(row) });
+        }
+        let mut updates: BTreeMap<usize, Vec<(String, Value)>> = BTreeMap::new();
+        for (&(row, column), value) in &self.changed {
+            if !self.deleted.contains(&row) {
+                updates
+                    .entry(row)
+                    .or_default()
+                    .push((columns[column].to_owned(), value.clone()));
+            }
+        }
+        for (row, set) in updates {
+            edits.push(RowEdit::Update {
+                key: key_of(row),
+                set,
+            });
+        }
+        for cells in &self.inserted {
+            let values = cells
+                .iter()
+                .enumerate()
+                .filter_map(|(i, cell)| cell.clone().map(|v| (columns[i].to_owned(), v)))
+                .collect();
+            edits.push(RowEdit::Insert { values });
+        }
+        Ok(edits)
+    }
+}
+
+/// Typed text equals a loaded value when it reads the same; NULL only
+/// equals NULL.
+pub fn same(new: &Value, original: &Value) -> bool {
+    match (new, original) {
+        (Value::Null, Value::Null) => true,
+        (Value::Null, _) | (_, Value::Null) => false,
+        (new, original) => new.to_text() == original.to_text(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Column;
+
+    fn loaded() -> ResultSet {
+        ResultSet {
+            columns: ["id", "name", "data"]
+                .map(|name| Column {
+                    name: name.into(),
+                    type_name: String::new(),
+                })
+                .to_vec(),
+            rows: vec![
+                vec![
+                    Value::Int(1),
+                    Value::Text("a".into()),
+                    Value::Bytes(vec![1]),
+                ],
+                vec![Value::Int(2), Value::Null, Value::Null],
+            ],
+        }
+    }
+
+    #[test]
+    fn edits_track_cells_and_rows() {
+        let result = loaded();
+        let mut edits = Edits::default();
+        assert!(edits.is_empty());
+        edits.set(&result, 0, 1, Some(Value::Text("b".into())));
+        // Typing the loaded value again is no change.
+        edits.set(&result, 1, 0, Some(Value::Text("2".into())));
+        edits.set(&result, 1, 1, Some(Value::Null));
+        assert_eq!(edits.changed.len(), 1);
+        assert_eq!(
+            edits.shown(&result, 0, 1),
+            Some(Shown::Value(&Value::Text("b".into())))
+        );
+        assert!(!edits.editable(&result, 0, 2), "binary");
+        edits.add_row(3);
+        assert_eq!(edits.shown(&result, 2, 0), Some(Shown::Default));
+        edits.set(&result, 2, 1, Some(Value::Text("new".into())));
+        edits.toggle_delete(2, &[1]);
+        assert!(!edits.editable(&result, 1, 1), "deleted");
+        assert_eq!(edits.row_count(), 3);
+        assert_eq!(edits.shown(&result, 9, 0), None);
+        edits.toggle_delete(2, &[2, 2]);
+        assert!(edits.inserted.is_empty());
+        edits.toggle_delete(2, &[1]);
+        assert_eq!(edits.row_count(), 1);
+        edits.set(&result, 0, 1, None);
+        assert!(edits.is_empty());
+    }
+
+    #[test]
+    fn row_edits_follow_the_key() {
+        let result = loaded();
+        let mut edits = Edits::default();
+        edits.set(&result, 0, 1, Some(Value::Text("b".into())));
+        edits.toggle_delete(2, &[1]);
+        edits.add_row(3);
+        edits.set(&result, 2, 1, Some(Value::Text("c".into())));
+        let key = vec!["id".to_owned()];
+        assert_eq!(
+            edits.row_edits(&result, &key).unwrap(),
+            vec![
+                RowEdit::Delete {
+                    key: vec![("id".into(), Value::Int(2))]
+                },
+                RowEdit::Update {
+                    key: vec![("id".into(), Value::Int(1))],
+                    set: vec![("name".into(), Value::Text("b".into()))]
+                },
+                RowEdit::Insert {
+                    values: vec![("name".into(), Value::Text("c".into()))]
+                },
+            ]
+        );
+        assert_eq!(
+            edits.row_edits(&result, &["nope".to_owned()]).unwrap_err(),
+            "nope"
+        );
+    }
+
+    #[test]
+    fn primary_keys() {
+        use crate::{IndexInfo, TableStructure};
+        let index = |primary, columns: &[&str]| IndexInfo {
+            name: "PRIMARY".into(),
+            primary,
+            unique: true,
+            method: "BTREE".into(),
+            columns: columns.iter().map(|c| (*c).to_owned()).collect(),
+        };
+        let structure = |indexes| TableStructure {
+            indexes,
+            ..TableStructure::default()
+        };
+        assert_eq!(
+            primary_key(&structure(vec![index(true, &["id", "lang"])])),
+            Some(vec!["id".to_owned(), "lang".to_owned()])
+        );
+        assert_eq!(
+            primary_key(&structure(vec![index(true, &["name(10)"])])),
+            None
+        );
+        assert_eq!(primary_key(&structure(vec![index(false, &["id"])])), None);
+    }
 
     struct Plain;
 
