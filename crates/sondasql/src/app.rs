@@ -7,11 +7,11 @@ use crate::ui::export::{ExportDialog, ExportOptions};
 use crate::ui::history::HistoryWindow;
 use crate::ui::sessions::SessionManager;
 use crate::ui::tree::Connections;
-use crate::worker::{Command, Event, Worker};
 use sondasql_core::config::{self, AppConfig, ConfigError, Language, Theme};
 use sondasql_core::history::History;
 use sondasql_core::paths::AppPaths;
 use sondasql_core::secrets::KeyringStore;
+use sondasql_core::worker::{Command, Event, Worker};
 
 const LOGO: &[u8] = include_bytes!("../../../assets/icon/sondasql-128.png");
 
@@ -83,15 +83,18 @@ impl SondaApp {
         i18n::set_language(config.language.unwrap_or_else(i18n::system_language));
 
         let ctx = cc.egui_ctx.clone();
-        let (worker, notice) =
-            match Worker::start(Arc::new(KeyringStore), move || ctx.request_repaint()) {
-                Ok(worker) => (Some(worker), notice),
-                Err(error) => {
-                    tracing::error!("cannot start the background runtime: {error}");
-                    let text = tf("status.worker_failed", &[("error", &error)]);
-                    (None, Some(Notice { text, error: true }))
-                }
-            };
+        let (worker, notice) = match Worker::start_polled(
+            crate::drivers::registry().clone(),
+            Arc::new(KeyringStore),
+            move || ctx.request_repaint(),
+        ) {
+            Ok(worker) => (Some(worker), notice),
+            Err(error) => {
+                tracing::error!("cannot start the background runtime: {error}");
+                let text = tf("status.worker_failed", &[("error", &error)]);
+                (None, Some(Notice { text, error: true }))
+            }
+        };
 
         let paths_history = paths.as_ref().map(AppPaths::history_file);
         let mut app = Self {

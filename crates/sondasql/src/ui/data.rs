@@ -11,7 +11,7 @@ use sondasql_core::edit::RowEdit;
 use sondasql_core::{Page, PageQuery, SortOrder, Value};
 
 use crate::i18n::{t, tf};
-use crate::worker::{ConnId, RequestId};
+use sondasql_core::worker::{ConnId, RequestId};
 
 use super::grid::{self, GridEdits, GridState};
 use super::{query, theme};

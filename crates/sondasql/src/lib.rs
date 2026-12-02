@@ -7,7 +7,6 @@ pub mod clipboard;
 pub mod drivers;
 pub mod i18n;
 pub mod ui;
-pub mod worker;
 
 pub use sondasql_core::APP_NAME;
 

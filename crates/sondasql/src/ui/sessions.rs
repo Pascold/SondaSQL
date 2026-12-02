@@ -7,8 +7,8 @@ use sondasql_core::ServerInfo;
 use crate::app::{Notice, SondaApp};
 use crate::drivers;
 use crate::i18n::{t, tf};
-use crate::worker::{Command, Event, RequestId};
 use sondasql_core::config::{self, AppConfig, Session};
+use sondasql_core::worker::{Command, Event, RequestId};
 
 use super::theme;
 

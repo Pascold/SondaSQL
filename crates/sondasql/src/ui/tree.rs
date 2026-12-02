@@ -11,8 +11,8 @@ use sondasql_core::{DbObject, ObjectKind, ServerInfo, TableStructure, TlsMode};
 
 use crate::app::{Notice, SondaApp};
 use crate::i18n::{t, tf};
-use crate::worker::{Command, ConnId, EditError, Event, RequestId};
 use sondasql_core::config::Session;
+use sondasql_core::worker::{Command, ConnId, EditError, Event, RequestId};
 
 use super::data::{self, DataRequest, DataView, KeyState};
 use super::export::ExportDialog;

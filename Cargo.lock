@@ -3723,7 +3723,6 @@ dependencies = [
  "sys-locale",
  "tempfile",
  "thiserror 2.0.21",
- "tokio",
  "toml",
  "tracing",
  "tracing-subscriber",
@@ -3740,6 +3739,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+ "tokio",
  "toml",
  "tracing",
 ]

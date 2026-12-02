@@ -8,7 +8,7 @@ use sondasql_core::{
 };
 
 use crate::i18n::{t, tf};
-use crate::worker::{ConnId, RequestId};
+use sondasql_core::worker::{ConnId, RequestId};
 
 use super::grid::{self, GridState};
 use super::{query, theme};

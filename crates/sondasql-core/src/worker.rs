@@ -1,6 +1,6 @@
-//! Background work: a tokio runtime on its own thread. The UI sends
-//! [`Command`]s and receives [`Event`]s; every event wakes the UI, which
-//! therefore never waits for a server or the password store.
+//! Background work: a tokio runtime on its own thread. The user interface
+//! sends [`Command`]s and gets [`Event`]s through a sink it chooses, so it
+//! never waits for a server or the password store.
 //!
 //! Every open connection is a task of its own with a queue: its requests
 //! run one after another, and a slow connection never holds up another.
@@ -8,19 +8,22 @@
 //! from a second, short connection.
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use sondasql_core::{
-    ConnectParams, Connection, DbObject, ObjectKind, Page, PageQuery, QueryOutcome, ServerInfo,
-    TableStructure,
-};
+use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc as tokio_mpsc;
 use tokio::task::JoinSet;
 
-use sondasql_core::secrets::SecretStore;
+use crate::drivers::Drivers;
+use crate::secrets::SecretStore;
+use crate::{
+    ConnectParams, Connection, DbObject, ObjectKind, Page, PageQuery, QueryOutcome, ServerInfo,
+    TableStructure,
+};
 
 /// Identifies a request so its answer can be matched, and an answer to an
 /// outdated request ignored.
@@ -29,7 +32,12 @@ pub type RequestId = u64;
 /// Identifies an open connection.
 pub type ConnId = u64;
 
-#[derive(Debug)]
+#[derive(Debug, Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum Command {
     /// Connect, read the server version and disconnect.
     TestConnection {
@@ -54,7 +62,9 @@ pub enum Command {
     Disconnect {
         conn: ConnId,
     },
-    /// Closes every connection and stops the worker.
+    /// Closes every connection and stops the worker. Sent when the
+    /// [`Worker`] is dropped, never by the user interface.
+    #[serde(skip)]
     Shutdown,
     ListDatabases {
         conn: ConnId,
@@ -109,7 +119,13 @@ pub enum Command {
     },
 }
 
-#[derive(Debug, Clone, PartialEq)]
+/// Results are `{"Ok": …}` or `{"Err": "message"}` in JSON.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum Event {
     ConnectionTested {
         request: RequestId,
@@ -182,7 +198,8 @@ pub enum Event {
 }
 
 /// Why saving edits failed; everything was rolled back.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", content = "detail", rename_all = "camelCase")]
 pub enum EditError {
     /// The server refused a statement (`index` counts from 0).
     Statement { index: usize, message: String },
@@ -240,34 +257,58 @@ struct ConnHandle {
     cancelled: Arc<AtomicBool>,
 }
 
-/// Sends events to the UI and wakes it.
+/// Hands events to the sink of the user interface.
 #[derive(Clone)]
-struct Emitter {
-    events: mpsc::Sender<Event>,
-    wake: Arc<dyn Fn() + Send + Sync>,
-}
+struct Emitter(Arc<dyn Fn(Event) + Send + Sync>);
 
 impl Emitter {
     fn emit(&self, event: Event) {
-        if self.events.send(event).is_ok() {
-            (self.wake)();
-        }
+        (self.0)(event);
     }
 }
 
 pub struct Worker {
     commands: tokio_mpsc::UnboundedSender<Command>,
-    events: mpsc::Receiver<Event>,
+    /// Only for [`Worker::start_polled`].
+    events: Option<mpsc::Receiver<Event>>,
     /// Signals that the runtime thread has closed the connections.
     stopped: mpsc::Receiver<()>,
 }
 
 impl Worker {
-    /// Starts the runtime thread. `wake` is called after every event, for
-    /// example `egui::Context::request_repaint`.
+    /// Starts the runtime thread. `sink` gets every event, on a thread of
+    /// the runtime; it must not block (send it on, for example as an event
+    /// of the web view).
     pub fn start(
+        drivers: Drivers,
+        secrets: Arc<dyn SecretStore>,
+        sink: impl Fn(Event) + Send + Sync + 'static,
+    ) -> std::io::Result<Self> {
+        Self::spawn(drivers, secrets, Emitter(Arc::new(sink)), None)
+    }
+
+    /// Starts the runtime thread for a user interface that collects the
+    /// events itself with [`Worker::events`]. `wake` is called after every
+    /// event, for example `egui::Context::request_repaint`.
+    pub fn start_polled(
+        drivers: Drivers,
         secrets: Arc<dyn SecretStore>,
         wake: impl Fn() + Send + Sync + 'static,
+    ) -> std::io::Result<Self> {
+        let (event_tx, event_rx) = mpsc::channel();
+        let emitter = Emitter(Arc::new(move |event| {
+            if event_tx.send(event).is_ok() {
+                wake();
+            }
+        }));
+        Self::spawn(drivers, secrets, emitter, Some(event_rx))
+    }
+
+    fn spawn(
+        drivers: Drivers,
+        secrets: Arc<dyn SecretStore>,
+        emitter: Emitter,
+        events: Option<mpsc::Receiver<Event>>,
     ) -> std::io::Result<Self> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -275,21 +316,16 @@ impl Worker {
             .enable_all()
             .build()?;
         let (command_tx, command_rx) = tokio_mpsc::unbounded_channel::<Command>();
-        let (event_tx, event_rx) = mpsc::channel();
         let (stopped_tx, stopped_rx) = mpsc::channel();
-        let emitter = Emitter {
-            events: event_tx,
-            wake: Arc::new(wake),
-        };
         std::thread::Builder::new()
             .name("sondasql-runtime".into())
             .spawn(move || {
-                runtime.block_on(dispatch(command_rx, emitter, secrets));
+                runtime.block_on(dispatch(command_rx, emitter, drivers, secrets));
                 let _ = stopped_tx.send(());
             })?;
         Ok(Self {
             commands: command_tx,
-            events: event_rx,
+            events,
             stopped: stopped_rx,
         })
     }
@@ -300,14 +336,17 @@ impl Worker {
         }
     }
 
-    /// Events that arrived since the last call.
+    /// Events that arrived since the last call; always empty for a worker
+    /// started with [`Worker::start`].
     pub fn events(&self) -> impl Iterator<Item = Event> + '_ {
-        self.events.try_iter()
+        self.events.iter().flat_map(mpsc::Receiver::try_iter)
     }
 
     #[cfg(test)]
     fn wait(&self) -> Event {
         self.events
+            .as_ref()
+            .expect("a polled worker")
             .recv_timeout(std::time::Duration::from_secs(30))
             .expect("no event from the worker")
     }
@@ -335,6 +374,7 @@ const SHUTDOWN_WAIT: Duration = Duration::from_secs(2);
 async fn dispatch(
     mut commands: tokio_mpsc::UnboundedReceiver<Command>,
     emitter: Emitter,
+    drivers: Drivers,
     secrets: Arc<dyn SecretStore>,
 ) {
     let mut connections: HashMap<ConnId, ConnHandle> = HashMap::new();
@@ -356,10 +396,11 @@ async fn dispatch(
                     server_id: Arc::default(),
                     cancelled: Arc::default(),
                 };
+                let drivers = drivers.clone();
+                let connecting = async move { connect(&drivers, &driver, &params).await };
                 let task = run_connection(
                     conn,
-                    driver,
-                    params,
+                    connecting,
                     work,
                     handle.server_id.clone(),
                     handle.cancelled.clone(),
@@ -511,6 +552,7 @@ async fn dispatch(
                     let server_id = handle.server_id.load(Ordering::SeqCst);
                     if server_id != 0 {
                         tokio::spawn(cancel(
+                            drivers.clone(),
                             conn,
                             handle.driver.clone(),
                             handle.params.clone(),
@@ -522,9 +564,10 @@ async fn dispatch(
             }
             other => {
                 let emitter = emitter.clone();
+                let drivers = drivers.clone();
                 let secrets = secrets.clone();
                 tokio::spawn(async move {
-                    if let Some(event) = handle(other, secrets).await {
+                    if let Some(event) = handle(other, &drivers, secrets).await {
                         emitter.emit(event);
                     }
                 });
@@ -550,13 +593,14 @@ fn queue(connections: &HashMap<ConnId, ConnHandle>, conn: ConnId, work: ConnComm
 }
 
 async fn cancel(
+    drivers: Drivers,
     conn: ConnId,
     driver: String,
     params: ConnectParams,
     server_id: u64,
     emitter: Emitter,
 ) {
-    let result = match crate::drivers::find(&driver) {
+    let result = match drivers.find(&driver) {
         Some(driver) => driver
             .cancel(&params, server_id)
             .await
@@ -569,18 +613,17 @@ async fn cancel(
     }
 }
 
-/// One open connection: connects, then works through its queue until the
-/// queue is dropped.
+/// One open connection: waits for `connecting`, then works through its
+/// queue until the queue is dropped.
 async fn run_connection(
     conn: ConnId,
-    driver: String,
-    params: ConnectParams,
+    connecting: impl Future<Output = Result<Box<dyn Connection>, String>>,
     mut queue: tokio_mpsc::UnboundedReceiver<ConnCommand>,
     server_id: Arc<AtomicU64>,
     cancelled: Arc<AtomicBool>,
     emitter: Emitter,
 ) {
-    let mut connection = match connect(&driver, &params).await {
+    let mut connection = match connecting.await {
         Ok(connection) => connection,
         Err(error) => {
             emitter.emit(Event::Connected {
@@ -731,7 +774,7 @@ async fn load_structure(
     database: &str,
     name: &str,
     kind: ObjectKind,
-) -> Result<TableStructure, sondasql_core::Error> {
+) -> Result<TableStructure, crate::Error> {
     let mut structure = TableStructure::default();
     if matches!(kind, ObjectKind::Table | ObjectKind::View) {
         structure.columns = connection.table_columns(database, name).await?;
@@ -799,7 +842,11 @@ impl Run<'_> {
 
 /// Commands that need no open connection. Connection commands are
 /// dispatched to their queue and never reach this function.
-async fn handle(command: Command, secrets: Arc<dyn SecretStore>) -> Option<Event> {
+async fn handle(
+    command: Command,
+    drivers: &Drivers,
+    secrets: Arc<dyn SecretStore>,
+) -> Option<Event> {
     let event = match command {
         Command::TestConnection {
             request,
@@ -807,7 +854,7 @@ async fn handle(command: Command, secrets: Arc<dyn SecretStore>) -> Option<Event
             params,
         } => Event::ConnectionTested {
             request,
-            result: test_connection(&driver, &params).await,
+            result: test_connection(drivers, &driver, &params).await,
         },
         Command::LoadPassword { session } => {
             let id = session.clone();
@@ -838,14 +885,23 @@ async fn handle(command: Command, secrets: Arc<dyn SecretStore>) -> Option<Event
     Some(event)
 }
 
-async fn connect(driver: &str, params: &ConnectParams) -> Result<Box<dyn Connection>, String> {
-    let driver =
-        crate::drivers::find(driver).ok_or_else(|| format!("unknown database type {driver}"))?;
+async fn connect(
+    drivers: &Drivers,
+    driver: &str,
+    params: &ConnectParams,
+) -> Result<Box<dyn Connection>, String> {
+    let driver = drivers
+        .find(driver)
+        .ok_or_else(|| format!("unknown database type {driver}"))?;
     driver.connect(params).await.map_err(|e| e.to_string())
 }
 
-async fn test_connection(driver: &str, params: &ConnectParams) -> Result<ServerInfo, String> {
-    let connection = connect(driver, params).await?;
+async fn test_connection(
+    drivers: &Drivers,
+    driver: &str,
+    params: &ConnectParams,
+) -> Result<ServerInfo, String> {
+    let connection = connect(drivers, driver, params).await?;
     let info = connection.server_info().clone();
     if let Err(error) = connection.close().await {
         tracing::debug!("closing the test connection failed: {error}");
@@ -866,15 +922,16 @@ async fn blocking<T: Send + 'static>(
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use sondasql_core::TlsMode;
-
     use super::*;
-    use sondasql_core::secrets::MemoryStore;
+    use crate::secrets::MemoryStore;
+    use crate::TlsMode;
 
     fn worker() -> (Worker, Arc<AtomicUsize>) {
         let wakes = Arc::new(AtomicUsize::new(0));
         let counter = wakes.clone();
-        let worker = Worker::start(Arc::new(MemoryStore::default()), move || {
+        let drivers = crate::drivers::tests::drivers();
+        let secrets = Arc::new(MemoryStore::default());
+        let worker = Worker::start_polled(drivers, secrets, move || {
             counter.fetch_add(1, Ordering::SeqCst);
         })
         .unwrap();
@@ -942,7 +999,7 @@ mod tests {
         };
         worker.send(Command::TestConnection {
             request: 7,
-            driver: "mysql".into(),
+            driver: "a".into(),
             params: params.clone(),
         });
         match worker.wait() {
@@ -971,7 +1028,7 @@ mod tests {
         let (worker, _) = worker();
         worker.send(Command::Connect {
             conn: 1,
-            driver: "mysql".into(),
+            driver: "a".into(),
             params: ConnectParams {
                 host: "127.0.0.1".into(),
                 port: 9,
@@ -1044,5 +1101,81 @@ mod tests {
         );
         // Cancelling a connection that is not open does nothing.
         worker.send(Command::Cancel { conn: 9 });
+    }
+
+    #[test]
+    fn events_go_to_the_sink() {
+        let (tx, rx) = mpsc::channel();
+        let worker = Worker::start(
+            crate::drivers::tests::drivers(),
+            Arc::new(MemoryStore::default()),
+            move |event| {
+                let _ = tx.send(event);
+            },
+        )
+        .unwrap();
+        worker.send(Command::ListDatabases {
+            conn: 5,
+            request: 6,
+        });
+        let event = rx.recv_timeout(Duration::from_secs(30)).unwrap();
+        assert_eq!(
+            event,
+            Event::Databases {
+                conn: 5,
+                request: 6,
+                result: Err(NOT_CONNECTED.into())
+            }
+        );
+        assert_eq!(worker.events().count(), 0);
+    }
+
+    #[test]
+    fn commands_and_events_as_json() {
+        let command: Command = serde_json::from_str(
+            r#"{"type":"execute","conn":1,"request":2,"database":null,
+                "statements":["SELECT 1"],"maxRows":100}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            command,
+            Command::Execute {
+                conn: 1,
+                request: 2,
+                max_rows: 100,
+                ..
+            }
+        ));
+        let command: Command = serde_json::from_str(
+            r#"{"type":"loadStructure","conn":1,"request":2,"database":"db",
+                "name":"t","kind":"table"}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            command,
+            Command::LoadStructure {
+                kind: ObjectKind::Table,
+                ..
+            }
+        ));
+        assert!(serde_json::from_str::<Command>(r#"{"type":"shutdown"}"#).is_err());
+
+        let event = serde_json::to_value(Event::Executed {
+            conn: 1,
+            request: 2,
+            cancelled: true,
+        })
+        .unwrap();
+        assert_eq!(event["type"], "executed");
+        assert_eq!(event["cancelled"], true);
+        let event = serde_json::to_value(Event::EditsApplied {
+            conn: 1,
+            request: 2,
+            result: Err(EditError::RowCount { index: 0, rows: 2 }),
+        })
+        .unwrap();
+        assert_eq!(event["type"], "editsApplied");
+        assert_eq!(event["result"]["Err"]["kind"], "rowCount");
+        assert_eq!(event["result"]["Err"]["detail"]["rows"], 2);
     }
 }

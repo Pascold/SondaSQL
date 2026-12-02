@@ -9,10 +9,10 @@ use egui::{Color32, Key, Modifiers, RichText};
 use sondasql_core::QueryOutcome;
 
 use crate::i18n::{t, tf};
-use crate::worker::{ConnId, RequestId};
 use sondasql_core::sql::complete::{self, Names, Suggestions};
 use sondasql_core::sql::split::{self, Statement};
 use sondasql_core::sql::tokens::{tokenize, TokenKind};
+use sondasql_core::worker::{ConnId, RequestId};
 
 use super::grid::{self, GridState};
 use super::theme;
