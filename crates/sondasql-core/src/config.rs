@@ -72,10 +72,10 @@ impl Language {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Theme {
-    #[default]
     Dark,
     Light,
     /// Follow the operating system.
+    #[default]
     System,
 }
 

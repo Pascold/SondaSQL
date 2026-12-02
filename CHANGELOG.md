@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The theme follows the system theme until another one is chosen in the
+  settings.
+
 ## [0.1.0] - 2026-12-01
 
 ### Added
