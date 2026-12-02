@@ -15,8 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the settings (language, theme, rows per page), the About window and
   light and dark themes that follow the system. The session manager
   (**Ctrl+O**), the object tree, the Data tab with editing, the query tabs
-  (**Ctrl+T**, CodeMirror) with completion and history and the export work
-  as in the egui window; a click in the tree shows the node in a preview tab, a
+  (**Ctrl+T**, CodeMirror) with completion and history, the Structure tab
+  and the export work as in the egui window; a click in the tree shows the node in a preview tab, a
   double click keeps it. The Data tab draws only the visible rows, so
   large pages scroll smoothly. It
   shares the settings, sessions, passwords, texts and data folder with the
