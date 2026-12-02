@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use sondasql_core::secrets::KeyringStore;
 use sondasql_core::worker::{Command, Worker};
-use tauri::{AppHandle, Emitter};
+use tauri::AppHandle;
 
 /// Name of the Tauri event that carries worker events.
 pub const EVENT: &str = "worker";
@@ -21,11 +21,7 @@ impl WorkerState {
         let worker = Worker::start(
             crate::drivers::registry().clone(),
             Arc::new(KeyringStore),
-            move |event| {
-                if let Err(error) = app.emit(EVENT, &event) {
-                    tracing::error!("cannot hand an event to the web view: {error}");
-                }
-            },
+            move |event| crate::results::forward(&app, event),
         )
         .map_err(|error| error.to_string())?;
         *self.lock() = Some(worker);

@@ -6,6 +6,8 @@ import { cn } from "@/lib/utils";
 import type { Node } from "@/stores/connections";
 import { useTabs, type ObjectView } from "@/stores/tabs";
 
+import { DataView } from "@/components/data/DataView";
+
 import { InfoView } from "./InfoView";
 
 interface Props {
@@ -14,14 +16,14 @@ interface Props {
   view: ObjectView;
 }
 
-/** A table, view or routine: its rows, its structure and details. Data and
- *  Structure arrive with the next steps of the new user interface. */
+/** A table, view or routine: its rows, its structure and details. The
+ *  Structure arrives with a later step of the new user interface. */
 export function ObjectTab({ id, node, view }: Props) {
   const { t } = useI18n();
   const setView = useTabs((s) => s.setView);
   const hasRows = node.object.kind === "table" || node.object.kind === "view";
   const views: { view: ObjectView; label: string; icon: ReactNode; enabled: boolean }[] = [
-    { view: "data", label: t("tree.tab_data"), icon: <Table2 className="size-3.5" />, enabled: false && hasRows },
+    { view: "data", label: t("tree.tab_data"), icon: <Table2 className="size-3.5" />, enabled: hasRows },
     { view: "structure", label: t("tree.tab_structure"), icon: <Workflow className="size-3.5" />, enabled: false },
     { view: "info", label: t("tree.tab_info"), icon: <Info className="size-3.5" />, enabled: true },
   ];
@@ -47,7 +49,11 @@ export function ObjectTab({ id, node, view }: Props) {
           {node.database}.{node.object.name}
         </span>
       </div>
-      <div className="min-h-0 flex-1">{view === "info" && <InfoView node={node} />}</div>
+      <div className="min-h-0 flex-1">
+        {view === "info" && <InfoView node={node} />}
+        {view === "data" && hasRows && <DataView tab={id} node={node} />}
+      </div>
+
     </div>
   );
 }

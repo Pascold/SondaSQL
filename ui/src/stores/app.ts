@@ -1,15 +1,37 @@
-// Window-wide state: the status bar message and which dialogs are open.
+// Window-wide state: the status bar message, open dialogs and settings
+// other parts need.
 import { create } from "zustand";
+
+import { DEFAULT_EXPORT_OPTIONS, type ExportOptions, type ResultInfo } from "@/lib/results";
 
 /** A status bar message: a text key with placeholders, or a text the Rust
  *  side already translated. */
 export type AppNotice = { key: string; args: Record<string, string> } | { text: string };
+
+/** Rows the export window writes. */
+export interface ExportSource {
+  result: ResultInfo;
+  /** Database and table named in `INSERT` statements. */
+  database: string | null;
+  table: string;
+  driver: string;
+  /** What is exported, already translated. */
+  what: string;
+}
 
 interface AppStore {
   notice: AppNotice | null;
   setNotice: (notice: AppNotice | null) => void;
   sessionManagerOpen: boolean;
   setSessionManagerOpen: (open: boolean) => void;
+  /** Rows per page of the Data tab, from the settings. */
+  pageSize: number;
+  /** The export window, when open. */
+  exportSource: ExportSource | null;
+  setExportSource: (source: ExportSource | null) => void;
+  /** Kept for the next export while SondaSQL runs. */
+  exportOptions: ExportOptions;
+  setExportOptions: (options: ExportOptions) => void;
 }
 
 export const useApp = create<AppStore>((set) => ({
@@ -17,6 +39,11 @@ export const useApp = create<AppStore>((set) => ({
   setNotice: (notice) => set({ notice }),
   sessionManagerOpen: false,
   setSessionManagerOpen: (sessionManagerOpen) => set({ sessionManagerOpen }),
+  pageSize: 1000,
+  exportSource: null,
+  setExportSource: (exportSource) => set({ exportSource }),
+  exportOptions: DEFAULT_EXPORT_OPTIONS,
+  setExportOptions: (exportOptions) => set({ exportOptions }),
 }));
 
 /** Shows an error from a command in the status bar. */

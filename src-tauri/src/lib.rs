@@ -3,6 +3,7 @@
 
 mod commands;
 mod drivers;
+mod results;
 mod sessions;
 mod worker;
 
@@ -15,6 +16,7 @@ use tauri_plugin_window_state::StateFlags;
 pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
         .plugin(
             // The frontend shows the window once its theme is applied, so
             // the visibility is not restored.
@@ -24,6 +26,7 @@ pub fn run() {
         )
         .manage(commands::AppState::load())
         .manage(worker::WorkerState::default())
+        .manage(results::ResultStore::default())
         .setup(|app| {
             let handle = app.handle().clone();
             if let Err(error) = app.state::<worker::WorkerState>().start(handle) {
@@ -51,6 +54,11 @@ pub fn run() {
             sessions::test_session,
             sessions::connect_session,
             sessions::worker_send,
+            results::result_rows,
+            results::result_copy,
+            results::release_result,
+            results::export_text,
+            results::export_file,
         ])
         .build(tauri::generate_context!());
     let app = match app {

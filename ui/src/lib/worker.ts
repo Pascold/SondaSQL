@@ -3,6 +3,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
+import type { PageInfo } from "./results";
+
 export type ConnId = number;
 export type RequestId = number;
 
@@ -32,13 +34,31 @@ export type WorkerEvent =
   | { type: "connected"; conn: ConnId; result: Result<ServerInfo> }
   | { type: "databases"; conn: ConnId; request: RequestId; result: Result<string[]> }
   | { type: "objects"; conn: ConnId; request: RequestId; database: string; result: Result<DbObject[]> }
+  | { type: "page"; conn: ConnId; request: RequestId; result: Result<PageInfo> }
   | { type: "cancelFailed"; conn: ConnId; error: string };
+
+export interface SortOrder {
+  column: string;
+  descending: boolean;
+}
+
+/** One page of a table's rows. */
+export interface PageQuery {
+  database: string;
+  table: string;
+  /** A `WHERE` condition without the keyword. */
+  filter: string | null;
+  order: SortOrder | null;
+  offset: number;
+  limit: number;
+}
 
 /** Commands the web view sends without a dedicated Tauri command. */
 export type WorkerCommand =
   | { type: "disconnect"; conn: ConnId }
   | { type: "listDatabases"; conn: ConnId; request: RequestId }
-  | { type: "listObjects"; conn: ConnId; request: RequestId; database: string };
+  | { type: "listObjects"; conn: ConnId; request: RequestId; database: string }
+  | { type: "selectPage"; conn: ConnId; request: RequestId; query: PageQuery };
 
 export function sendToWorker(command: WorkerCommand): Promise<void> {
   return invoke("worker_send", { command });

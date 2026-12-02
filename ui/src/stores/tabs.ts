@@ -5,6 +5,7 @@ import { create } from "zustand";
 import type { ConnId } from "@/lib/worker";
 
 import { nodeKey, type Node } from "./connections";
+import { useData } from "./data";
 
 /** What an object tab shows. */
 export type ObjectView = "data" | "structure" | "info";
@@ -31,7 +32,11 @@ interface TabsStore {
 
 function tabFor(node: Node, preview: boolean): Tab {
   const id = `node:${nodeKey(node)}`;
-  if (node.kind === "object") return { id, kind: "object", node, view: "info", preview };
+  if (node.kind === "object") {
+    // Tables and views open on their rows.
+    const hasRows = node.object.kind === "table" || node.object.kind === "view";
+    return { id, kind: "object", node, view: hasRows ? "data" : "info", preview };
+  }
   return { id, kind: "info", node, preview };
 }
 
@@ -54,8 +59,12 @@ export const useTabs = create<TabsStore>((set, get) => ({
     }
     const preview = tabs.findIndex((t) => t.preview);
     const next = [...tabs];
-    if (preview >= 0) next[preview] = fresh;
-    else next.push(fresh);
+    if (preview >= 0) {
+      useData.getState().close(next[preview].id);
+      next[preview] = fresh;
+    } else {
+      next.push(fresh);
+    }
     set({ tabs: next, active: fresh.id });
   },
 
@@ -64,6 +73,8 @@ export const useTabs = create<TabsStore>((set, get) => ({
     const index = tabs.findIndex((t) => t.id === id);
     if (index < 0) return;
     const rest = tabs.filter((t) => t.id !== id);
+    useData.getState().close(id);
+
     set({
       tabs: rest,
       active: active === id ? (rest[Math.min(index, rest.length - 1)]?.id ?? null) : active,

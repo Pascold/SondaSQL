@@ -7,6 +7,8 @@ import type { Connection } from "@/stores/connections";
 interface Props {
   /** The connection of the selected node or tab. */
   connection: Connection | undefined;
+  /** Rows and time of the active tab. */
+  detail: string | null;
   /** An error to show, already translated. */
   notice: string | null;
   onDismiss: () => void;
@@ -16,7 +18,7 @@ interface Props {
 
 /** The bar at the bottom: the connection now, query time and rows with
  *  the later steps. */
-export function StatusBar({ connection, notice, onDismiss, version, name }: Props) {
+export function StatusBar({ connection, detail, notice, onDismiss, version, name }: Props) {
   const { t, tf } = useI18n();
   return (
     <footer className="flex h-6 shrink-0 items-center gap-3 border-t bg-sidebar px-2.5 text-xs text-muted-foreground">
@@ -37,7 +39,9 @@ export function StatusBar({ connection, notice, onDismiss, version, name }: Prop
           {t("status.not_connected")}
         </span>
       )}
+      {detail && <span className="shrink-0 tabular-nums">{detail}</span>}
       {notice && (
+
         <span className="selectable flex min-w-0 items-center gap-1.5 text-destructive">
           <CircleAlert className="size-3.5 shrink-0" />
           <span className="truncate" title={notice}>

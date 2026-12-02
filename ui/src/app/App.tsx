@@ -3,6 +3,7 @@ import { Database, Home, Info, PanelLeftOpen, Server, Table2 } from "lucide-reac
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PanelImperativeHandle } from "react-resizable-panels";
 
+import { ExportDialog } from "@/components/export/ExportDialog";
 import { SessionManager } from "@/components/sessions/SessionManager";
 import { AboutDialog } from "@/components/shell/AboutDialog";
 import { MenuBar, type MenuActions } from "@/components/shell/MenuBar";
@@ -22,6 +23,7 @@ import { applyTheme } from "@/lib/theme";
 import { listenToWorker, onWorkerEvent } from "@/lib/worker";
 import { useApp, type AppNotice } from "@/stores/app";
 import { connectionOf, useConnections, type Node } from "@/stores/connections";
+import { useData } from "@/stores/data";
 import { useTabs, type Tab } from "@/stores/tabs";
 
 const SIDEBAR_KEY = "sondasql.sidebar";
@@ -73,6 +75,7 @@ function Shell({ startup }: { startup: Startup }) {
     () =>
       onWorkerEvent((event) => {
         useConnections.getState().handle(event);
+        useData.getState().handle(event);
         if (event.type === "connected" && "Ok" in event.result) {
           const opened = useConnections.getState().list.some((c) => c.id === event.conn);
           if (opened) useTabs.getState().openNode({ kind: "server", conn: event.conn });
@@ -84,6 +87,7 @@ function Shell({ startup }: { startup: Startup }) {
   // The window starts hidden and is shown with the right theme, so it never
   // flashes white.
   useEffect(() => applyTheme(settings.theme), [settings.theme]);
+  useEffect(() => useApp.setState({ pageSize: settings.pageSize }), [settings.pageSize]);
   useEffect(() => {
     getCurrentWindow().show().catch(() => {});
   }, []);
@@ -130,7 +134,26 @@ function Shell({ startup }: { startup: Startup }) {
         useConnections.getState().disconnect(currentConnection.id);
       }
     : null;
-  const refresh = currentNode ? () => useConnections.getState().refresh(currentNode) : null;
+  // F5 reloads what the active tab shows: the rows of a Data tab, else the
+  // children of the node in the tree.
+  const dataTab = activeTab?.kind === "object" && activeTab.view === "data" ? activeTab.id : null;
+  const dataView = useData((s) => (dataTab ? s.views[dataTab] : undefined));
+  const refresh = dataTab
+    ? () => useData.getState().reload(dataTab)
+    : currentNode
+      ? () => useConnections.getState().refresh(currentNode)
+      : null;
+  const page = dataView?.page;
+  const pageStatus = page
+    ? `${
+        page.result.rowCount === 0
+          ? i18n.t("data.no_rows")
+          : i18n.tf(page.hasMore ? "data.rows_more" : "data.rows", {
+              from: dataView.offset + 1,
+              to: dataView.offset + page.result.rowCount,
+            })
+      } · ${i18n.tf("data.time", { seconds: page.seconds.toFixed(3) })}`
+    : null;
 
   const actions: MenuActions = {
     openSessions: () => useApp.getState().setSessionManagerOpen(true),
@@ -227,6 +250,7 @@ function Shell({ startup }: { startup: Startup }) {
         </ResizablePanelGroup>
         <StatusBar
           connection={currentConnection}
+          detail={pageStatus}
           notice={noticeText}
           onDismiss={() => setNotice(null)}
           version={app.version}
@@ -234,6 +258,8 @@ function Shell({ startup }: { startup: Startup }) {
         />
       </div>
       <SessionManager />
+      <ExportDialog />
+
       <SettingsDialog
         open={settingsOpen}
         onOpenChange={setSettingsOpen}
