@@ -4,18 +4,14 @@
 
 pub mod app;
 pub mod clipboard;
-pub mod config;
 pub mod drivers;
 pub mod history;
 pub mod i18n;
-pub mod paths;
-pub mod secrets;
 pub mod sql;
 pub mod ui;
 pub mod worker;
 
-/// Name of the application shown in the window title, menus and dialogs.
-pub const APP_NAME: &str = "SondaSQL";
+pub use sondasql_core::APP_NAME;
 
 /// Version of the application, as in `Cargo.toml`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

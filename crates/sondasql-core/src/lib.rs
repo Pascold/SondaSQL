@@ -1,15 +1,23 @@
-//! Shared types and the `Driver` interface used by the SondaSQL user
-//! interface. Database specific crates implement the interface; the user
-//! interface only knows this crate.
+//! Shared types, the `Driver` interface and everything else of SondaSQL
+//! that is not user interface: settings, saved sessions and passwords.
+//! Database specific crates implement the interface; the user interface
+//! only knows this crate.
 
+pub mod config;
 pub mod edit;
 pub mod export;
+pub mod paths;
+pub mod secrets;
 
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 
 use serde::{Deserialize, Serialize};
+
+/// Name of the application shown in the window title, menus and dialogs,
+/// and used for its data folder and the password store.
+pub const APP_NAME: &str = "SondaSQL";
 
 /// A boxed future that can move between threads. Driver methods return it so
 /// that drivers can be used as trait objects.

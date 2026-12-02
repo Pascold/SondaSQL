@@ -3713,11 +3713,9 @@ name = "sondasql"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "directories",
  "eframe",
  "egui",
  "egui_extras",
- "keyring",
  "rfd",
  "serde",
  "sondasql-core",
@@ -3736,9 +3734,14 @@ dependencies = [
 name = "sondasql-core"
 version = "0.1.0"
 dependencies = [
+ "directories",
+ "keyring",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
+ "toml",
+ "tracing",
 ]
 
 [[package]]

@@ -4,8 +4,8 @@
 use std::sync::Arc;
 
 use sondasql::app::SondaApp;
-use sondasql::paths::AppPaths;
 use sondasql::APP_NAME;
+use sondasql_core::paths::AppPaths;
 
 const ICON: &[u8] = include_bytes!("../../../assets/icon/sondasql-256.png");
 

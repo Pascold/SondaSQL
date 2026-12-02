@@ -3,8 +3,8 @@
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
+use crate::{ConnectParams, TlsMode};
 use serde::{Deserialize, Serialize};
-use sondasql_core::{ConnectParams, TlsMode};
 
 /// Current schema version of `config.toml`.
 pub const CONFIG_VERSION: u32 = 1;
@@ -91,7 +91,7 @@ pub struct Session {
     /// Stable identifier, also the key of the saved password.
     pub id: String,
     pub name: String,
-    /// Driver id, see [`sondasql_core::Driver::id`].
+    /// Driver id, see [`crate::Driver::id`].
     pub driver: String,
     pub host: String,
     pub port: u16,

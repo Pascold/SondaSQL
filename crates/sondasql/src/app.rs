@@ -2,16 +2,16 @@
 
 use std::sync::Arc;
 
-use crate::config::{self, AppConfig, ConfigError, Language, Theme};
 use crate::history::History;
 use crate::i18n::{self, t, tf};
-use crate::paths::AppPaths;
-use crate::secrets::KeyringStore;
 use crate::ui::export::{ExportDialog, ExportOptions};
 use crate::ui::history::HistoryWindow;
 use crate::ui::sessions::SessionManager;
 use crate::ui::tree::Connections;
 use crate::worker::{Command, Event, Worker};
+use sondasql_core::config::{self, AppConfig, ConfigError, Language, Theme};
+use sondasql_core::paths::AppPaths;
+use sondasql_core::secrets::KeyringStore;
 
 const LOGO: &[u8] = include_bytes!("../../../assets/icon/sondasql-128.png");
 

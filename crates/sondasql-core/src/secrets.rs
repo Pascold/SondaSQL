@@ -51,11 +51,9 @@ impl SecretStore for KeyringStore {
 }
 
 /// Keeps passwords in memory only; for tests.
-#[cfg(test)]
 #[derive(Debug, Default)]
 pub struct MemoryStore(std::sync::Mutex<std::collections::HashMap<String, String>>);
 
-#[cfg(test)]
 impl SecretStore for MemoryStore {
     fn get(&self, session_id: &str) -> Result<Option<String>, String> {
         Ok(self.0.lock().unwrap().get(session_id).cloned())

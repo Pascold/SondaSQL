@@ -15,8 +15,8 @@ pub mod tree;
 use egui::{Key, KeyboardShortcut, Modifiers, RichText};
 
 use crate::app::{Action, SondaApp};
-use crate::config::{Language, Theme};
 use crate::i18n::t;
+use sondasql_core::config::{Language, Theme};
 
 /// Ctrl+, (Cmd+, on macOS) opens the settings.
 pub const SETTINGS_SHORTCUT: KeyboardShortcut =

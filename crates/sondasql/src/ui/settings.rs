@@ -4,8 +4,8 @@
 use egui::RichText;
 
 use crate::app::{Action, SondaApp};
-use crate::config::{self, Theme};
 use crate::i18n::{t, tf};
+use sondasql_core::config::{self, Theme};
 
 use super::{language_choices, theme_label};
 

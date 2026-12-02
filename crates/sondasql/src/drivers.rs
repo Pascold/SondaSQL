@@ -32,6 +32,9 @@ mod tests {
         assert_eq!(ids, unique);
         assert_eq!(find("mysql").unwrap().default_port(), 3306);
         assert!(find("nope").is_none());
-        assert_eq!(default().id(), crate::config::Session::default().driver);
+        assert_eq!(
+            default().id(),
+            sondasql_core::config::Session::default().driver
+        );
     }
 }

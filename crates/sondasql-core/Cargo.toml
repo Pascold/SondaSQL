@@ -1,6 +1,6 @@
 [package]
 name = "sondasql-core"
-description = "Shared types and the database driver interface of SondaSQL"
+description = "Shared types, driver interface, settings and sessions of SondaSQL"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,8 +10,13 @@ authors.workspace = true
 publish.workspace = true
 
 [dependencies]
+directories = "6.0.0"
+keyring = "4.2"
 serde = { version = "1.0.229", features = ["derive"] }
 thiserror = "2.0.21"
+toml = "1.2.3"
+tracing = "0.1.41"
 
 [dev-dependencies]
 serde_json = "1.0.154"
+tempfile = "3.27.0"

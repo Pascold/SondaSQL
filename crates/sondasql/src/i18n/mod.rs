@@ -10,7 +10,7 @@ use std::fmt::Display;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::OnceLock;
 
-use crate::config::Language;
+use sondasql_core::config::Language;
 
 const EN: &str = include_str!("../../../../assets/i18n/en.toml");
 const PL: &str = include_str!("../../../../assets/i18n/pl.toml");

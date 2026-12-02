@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::config;
+use sondasql_core::config;
 
 /// Most statements kept; older ones are dropped.
 pub const MAX_ENTRIES: usize = 500;

@@ -20,7 +20,7 @@ use sondasql_core::{
 use tokio::sync::mpsc as tokio_mpsc;
 use tokio::task::JoinSet;
 
-use crate::secrets::SecretStore;
+use sondasql_core::secrets::SecretStore;
 
 /// Identifies a request so its answer can be matched, and an answer to an
 /// outdated request ignored.
@@ -869,7 +869,7 @@ mod tests {
     use sondasql_core::TlsMode;
 
     use super::*;
-    use crate::secrets::MemoryStore;
+    use sondasql_core::secrets::MemoryStore;
 
     fn worker() -> (Worker, Arc<AtomicUsize>) {
         let wakes = Arc::new(AtomicUsize::new(0));
