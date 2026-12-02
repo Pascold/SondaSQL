@@ -4,7 +4,8 @@ use crate::edit::Dialect;
 use crate::{ResultSet, Value};
 
 /// How CSV is written.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct CsvOptions {
     pub delimiter: char,
     pub header: bool,
@@ -179,5 +180,18 @@ mod tests {
             rows: vec![],
         };
         assert_eq!(inserts(&Plain, None, "t", &empty, 100), "");
+    }
+
+    #[test]
+    fn csv_options_from_json() {
+        let options: CsvOptions = serde_json::from_str(r#"{"delimiter":";","bom":true}"#).unwrap();
+        assert_eq!(
+            options,
+            CsvOptions {
+                delimiter: ';',
+                bom: true,
+                ..CsvOptions::default()
+            }
+        );
     }
 }

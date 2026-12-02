@@ -20,7 +20,8 @@ pub trait Dialect: Send + Sync {
 
 /// One change to one row. Keys are the primary key columns with the
 /// row's values as they were loaded.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
 pub enum RowEdit {
     Update {
         key: Vec<(String, Value)>,
@@ -170,5 +171,19 @@ mod tests {
             statement(&Plain, "db", "t", &delete),
             "DELETE FROM \"db\".\"t\" WHERE \"id\" IS NULL LIMIT 1"
         );
+    }
+
+    #[test]
+    fn edits_as_json() {
+        let edit = RowEdit::Update {
+            key: key(),
+            set: vec![("note".into(), Value::Null)],
+        };
+        let json = serde_json::to_value(&edit).unwrap();
+        assert_eq!(json["kind"], "update");
+        assert_eq!(json["key"][0][0], "id");
+        assert_eq!(json["key"][0][1]["value"], "7");
+        let back: RowEdit = serde_json::from_value(json).unwrap();
+        assert_eq!(back, edit);
     }
 }

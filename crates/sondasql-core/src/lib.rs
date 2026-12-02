@@ -9,12 +9,15 @@ use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 
+use serde::{Deserialize, Serialize};
+
 /// A boxed future that can move between threads. Driver methods return it so
 /// that drivers can be used as trait objects.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Errors reported by drivers.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "detail", rename_all = "camelCase")]
 pub enum Error {
     /// The server could not be reached, or the connection broke.
     #[error("cannot connect to {address}: {message}")]
@@ -33,7 +36,8 @@ pub enum Error {
 }
 
 /// How the connection is encrypted.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum TlsMode {
     /// Plain connection.
     #[default]
@@ -45,8 +49,11 @@ pub enum TlsMode {
     Verified,
 }
 
-/// Everything a driver needs to open a connection.
-#[derive(Clone, PartialEq, Eq)]
+/// Everything a driver needs to open a connection. It can be read from the
+/// user interface, but never written back, so the password does not travel
+/// further than needed.
+#[derive(Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ConnectParams {
     pub host: String,
     pub port: u16,
@@ -83,7 +90,8 @@ impl fmt::Debug for ConnectParams {
 }
 
 /// The database server product behind a connection.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Product {
     MariaDb,
     MySql,
@@ -99,7 +107,8 @@ impl Product {
 }
 
 /// What the server told about itself.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ServerInfo {
     pub product: Product,
     /// Version number, for example `11.4.4`.
@@ -117,7 +126,8 @@ impl fmt::Display for ServerInfo {
 }
 
 /// Kind of a database object.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum ObjectKind {
     Table,
     View,
@@ -126,7 +136,8 @@ pub enum ObjectKind {
 }
 
 /// A table, view or routine inside a database.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DbObject {
     pub name: String,
     pub kind: ObjectKind,
@@ -207,8 +218,74 @@ impl Value {
     }
 }
 
+/// The form of a [`Value`] outside Rust: `{"type": "int", "value": "-5"}`.
+/// Whole numbers are text, because JavaScript numbers lose precision above
+/// 2^53, and bytes are hex text without `0x`.
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "type", content = "value", rename_all = "lowercase")]
+enum ValueRepr<'a> {
+    Null,
+    Int(std::borrow::Cow<'a, str>),
+    UInt(std::borrow::Cow<'a, str>),
+    Float(f64),
+    Decimal(std::borrow::Cow<'a, str>),
+    Text(std::borrow::Cow<'a, str>),
+    Bytes(std::borrow::Cow<'a, str>),
+    Date(std::borrow::Cow<'a, str>),
+    Time(std::borrow::Cow<'a, str>),
+    DateTime(std::borrow::Cow<'a, str>),
+}
+
+impl Serialize for Value {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use std::borrow::Cow::{Borrowed, Owned};
+        let repr = match self {
+            Value::Null => ValueRepr::Null,
+            Value::Int(v) => ValueRepr::Int(Owned(v.to_string())),
+            Value::UInt(v) => ValueRepr::UInt(Owned(v.to_string())),
+            Value::Float(v) => ValueRepr::Float(*v),
+            Value::Decimal(s) => ValueRepr::Decimal(Borrowed(s)),
+            Value::Text(s) => ValueRepr::Text(Borrowed(s)),
+            Value::Bytes(_) => ValueRepr::Bytes(Owned(self.to_text().split_off(2))),
+            Value::Date(s) => ValueRepr::Date(Borrowed(s)),
+            Value::Time(s) => ValueRepr::Time(Borrowed(s)),
+            Value::DateTime(s) => ValueRepr::DateTime(Borrowed(s)),
+        };
+        repr.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for Value {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error as _;
+        Ok(match ValueRepr::deserialize(deserializer)? {
+            ValueRepr::Null => Value::Null,
+            ValueRepr::Int(s) => Value::Int(s.parse().map_err(D::Error::custom)?),
+            ValueRepr::UInt(s) => Value::UInt(s.parse().map_err(D::Error::custom)?),
+            ValueRepr::Float(v) => Value::Float(v),
+            ValueRepr::Decimal(s) => Value::Decimal(s.into_owned()),
+            ValueRepr::Text(s) => Value::Text(s.into_owned()),
+            ValueRepr::Bytes(s) => Value::Bytes(from_hex(&s).map_err(D::Error::custom)?),
+            ValueRepr::Date(s) => Value::Date(s.into_owned()),
+            ValueRepr::Time(s) => Value::Time(s.into_owned()),
+            ValueRepr::DateTime(s) => Value::DateTime(s.into_owned()),
+        })
+    }
+}
+
+fn from_hex(text: &str) -> Result<Vec<u8>, String> {
+    if !text.is_ascii() || !text.len().is_multiple_of(2) {
+        return Err(format!("not a hex byte string: {text}"));
+    }
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).map_err(|e| e.to_string()))
+        .collect()
+}
+
 /// A column of a result.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Column {
     pub name: String,
     /// Type as the server names it, for example `VARCHAR` or `INT UNSIGNED`.
@@ -216,21 +293,24 @@ pub struct Column {
 }
 
 /// Rows of a query.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ResultSet {
     pub columns: Vec<Column>,
     pub rows: Vec<Vec<Value>>,
 }
 
 /// Sorting of a table page.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SortOrder {
     pub column: String,
     pub descending: bool,
 }
 
 /// One page of a table's rows.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PageQuery {
     pub database: String,
     pub table: String,
@@ -242,7 +322,8 @@ pub struct PageQuery {
 }
 
 /// The answer to a [`PageQuery`].
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Page {
     pub rows: ResultSet,
     /// More rows follow this page.
@@ -250,7 +331,8 @@ pub struct Page {
 }
 
 /// A column of a table or view, as the server describes it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ColumnInfo {
     pub name: String,
     /// Full type, for example `varchar(50)` or `int(10) unsigned`.
@@ -265,7 +347,8 @@ pub struct ColumnInfo {
 }
 
 /// An index of a table.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct IndexInfo {
     pub name: String,
     pub primary: bool,
@@ -277,7 +360,8 @@ pub struct IndexInfo {
 }
 
 /// A foreign key of a table.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ForeignKeyInfo {
     pub name: String,
     pub columns: Vec<String>,
@@ -289,7 +373,8 @@ pub struct ForeignKeyInfo {
 }
 
 /// Everything the Structure tab shows of an object.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TableStructure {
     pub columns: Vec<ColumnInfo>,
     pub indexes: Vec<IndexInfo>,
@@ -299,7 +384,12 @@ pub struct TableStructure {
 }
 
 /// What one result of a statement was.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum QueryOutcome {
     /// A result with rows, such as from `SELECT`.
     Rows {
@@ -499,5 +589,164 @@ mod tests {
             Error::Timeout(10).to_string(),
             "no answer within 10 seconds"
         );
+    }
+
+    fn round_trip<T>(value: &T) -> T
+    where
+        T: Serialize + for<'de> Deserialize<'de>,
+    {
+        serde_json::from_str(&serde_json::to_string(value).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn values_as_json() {
+        let json = |value: Value| serde_json::to_string(&value).unwrap();
+        assert_eq!(json(Value::Null), r#"{"type":"null"}"#);
+        assert_eq!(
+            json(Value::UInt(u64::MAX)),
+            r#"{"type":"uint","value":"18446744073709551615"}"#
+        );
+        assert_eq!(json(Value::Int(-5)), r#"{"type":"int","value":"-5"}"#);
+        assert_eq!(json(Value::Float(1.5)), r#"{"type":"float","value":1.5}"#);
+        assert_eq!(
+            json(Value::Bytes(vec![0, 0xAB])),
+            r#"{"type":"bytes","value":"00AB"}"#
+        );
+        assert_eq!(
+            json(Value::DateTime("0000-00-00 00:00:00".into())),
+            r#"{"type":"datetime","value":"0000-00-00 00:00:00"}"#
+        );
+        let values = vec![
+            Value::Null,
+            Value::Int(i64::MIN),
+            Value::UInt(u64::MAX),
+            Value::Float(-0.25),
+            Value::Decimal("12.50".into()),
+            Value::Text("Zoë \"O'Neil\"".into()),
+            Value::Bytes(vec![]),
+            Value::Bytes(vec![0, 0xFF, 0x10]),
+            Value::Date("2026-12-02".into()),
+            Value::Time("-838:59:59".into()),
+            Value::DateTime("2026-12-02 10:00:00.5".into()),
+        ];
+        assert_eq!(round_trip(&values), values);
+    }
+
+    #[test]
+    fn bad_values_are_rejected() {
+        let parse = |text: &str| serde_json::from_str::<Value>(text);
+        assert!(parse(r#"{"type":"int","value":"1.5"}"#).is_err());
+        assert!(parse(r#"{"type":"uint","value":"-1"}"#).is_err());
+        assert!(parse(r#"{"type":"bytes","value":"ABC"}"#).is_err());
+        assert!(parse(r#"{"type":"bytes","value":"zz"}"#).is_err());
+        assert!(parse(r#"{"type":"bytes","value":"żż"}"#).is_err());
+        assert!(parse(r#"{"type":"blob","value":""}"#).is_err());
+    }
+
+    #[test]
+    fn results_as_json() {
+        let outcome = QueryOutcome::Rows {
+            rows: ResultSet {
+                columns: vec![Column {
+                    name: "id".into(),
+                    type_name: "INT".into(),
+                }],
+                rows: vec![vec![Value::Int(1)], vec![Value::Null]],
+            },
+            truncated: false,
+            total: 2,
+        };
+        let json = serde_json::to_value(&outcome).unwrap();
+        assert_eq!(json["kind"], "rows");
+        assert_eq!(json["rows"]["columns"][0]["typeName"], "INT");
+        assert_eq!(round_trip(&outcome), outcome);
+
+        let affected = QueryOutcome::Affected {
+            rows: 3,
+            last_insert_id: Some(7),
+            warnings: 0,
+        };
+        let json = serde_json::to_value(&affected).unwrap();
+        assert_eq!(json["kind"], "affected");
+        assert_eq!(json["lastInsertId"], 7);
+        assert_eq!(round_trip(&affected), affected);
+    }
+
+    #[test]
+    fn errors_and_server_info_as_json() {
+        let error = Error::Server {
+            code: 1045,
+            message: "Access denied".into(),
+        };
+        let json = serde_json::to_value(&error).unwrap();
+        assert_eq!(json["kind"], "server");
+        assert_eq!(json["detail"]["code"], 1045);
+        assert_eq!(round_trip(&error), error);
+        assert_eq!(round_trip(&Error::Timeout(10)), Error::Timeout(10));
+
+        let info = ServerInfo {
+            product: Product::MariaDb,
+            version: "11.4.4".into(),
+            version_string: "11.4.4-MariaDB".into(),
+            tls: true,
+        };
+        let json = serde_json::to_value(&info).unwrap();
+        assert_eq!(json["product"], "mariadb");
+        assert_eq!(json["versionString"], "11.4.4-MariaDB");
+        assert_eq!(round_trip(&info), info);
+    }
+
+    #[test]
+    fn connect_params_from_json() {
+        let params: ConnectParams = serde_json::from_str(
+            r#"{"host":"db.example.com","port":3306,"user":"tester",
+                "password":"secret-value","database":"testdb","tls":"unverified"}"#,
+        )
+        .unwrap();
+        assert_eq!(params, super::tests::params());
+    }
+
+    #[test]
+    fn page_queries_and_structures_round_trip() {
+        let query = PageQuery {
+            database: "testdb".into(),
+            table: "customers".into(),
+            filter: Some("id > 1".into()),
+            order: Some(SortOrder {
+                column: "name".into(),
+                descending: true,
+            }),
+            offset: 1000,
+            limit: 1000,
+        };
+        assert_eq!(round_trip(&query), query);
+        let structure = TableStructure {
+            columns: vec![ColumnInfo {
+                name: "id".into(),
+                data_type: "int(11)".into(),
+                nullable: false,
+                default: None,
+                extra: "auto_increment".into(),
+                collation: None,
+                comment: String::new(),
+            }],
+            indexes: vec![IndexInfo {
+                name: "PRIMARY".into(),
+                primary: true,
+                unique: true,
+                method: "BTREE".into(),
+                columns: vec!["id".into()],
+            }],
+            foreign_keys: vec![],
+            create_statement: "CREATE TABLE t (id int)".into(),
+        };
+        assert_eq!(round_trip(&structure), structure);
+        let objects = vec![DbObject {
+            name: "v".into(),
+            kind: ObjectKind::View,
+        }];
+        let json = serde_json::to_value(&objects).unwrap();
+        assert_eq!(json[0]["kind"], "view");
+        assert_eq!(round_trip(&objects), objects);
     }
 }
