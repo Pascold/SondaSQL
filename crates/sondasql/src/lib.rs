@@ -7,10 +7,7 @@ pub mod drivers;
 pub mod i18n;
 pub mod ui;
 
-pub use sondasql_core::APP_NAME;
+pub use sondasql_core::{APP_NAME, AUTHOR, REPOSITORY_URL};
 
 /// Version of the application, as in `Cargo.toml`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-
-/// Home page of the project.
-pub const REPOSITORY_URL: &str = "https://github.com/Pascold/SondaSQL";

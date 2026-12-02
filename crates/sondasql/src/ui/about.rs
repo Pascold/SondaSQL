@@ -28,7 +28,7 @@ impl SondaApp {
                     ui.label(tf("about.version", &[("version", &crate::VERSION)]));
                     ui.add_space(6.0);
                     ui.label(t("welcome.tagline"));
-                    ui.label(tf("about.by", &[("author", &"Pascal Walski (Pascold)")]));
+                    ui.label(tf("about.by", &[("author", &crate::AUTHOR)]));
                     ui.hyperlink(crate::REPOSITORY_URL);
                     ui.label(RichText::new(t("about.license")).weak());
                     ui.add_space(8.0);

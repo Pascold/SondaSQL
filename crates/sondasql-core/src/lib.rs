@@ -28,6 +28,12 @@ use serde::{Deserialize, Serialize};
 /// and used for its data folder and the password store.
 pub const APP_NAME: &str = "SondaSQL";
 
+/// Home page of the project.
+pub const REPOSITORY_URL: &str = "https://github.com/Pascold/SondaSQL";
+
+/// Author shown in the About window.
+pub const AUTHOR: &str = "Pascal Walski (Pascold)";
+
 /// A boxed future that can move between threads. Driver methods return it so
 /// that drivers can be used as trait objects.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
