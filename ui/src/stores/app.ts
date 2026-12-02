@@ -19,7 +19,14 @@ export interface ExportSource {
   what: string;
 }
 
+/** A tab or connection the user wants to close although it has unsaved
+ *  changes; the answer decides. */
+export type Leaving = { kind: "tab"; id: string; table: string } | { kind: "disconnect"; conn: number; table: string };
+
 interface AppStore {
+  leaving: Leaving | null;
+  /** Quitting waits for an answer about unsaved changes. */
+  quitAsked: boolean;
   notice: AppNotice | null;
   setNotice: (notice: AppNotice | null) => void;
   sessionManagerOpen: boolean;
@@ -35,6 +42,9 @@ interface AppStore {
 }
 
 export const useApp = create<AppStore>((set) => ({
+  leaving: null,
+  quitAsked: false,
+
   notice: null,
   setNotice: (notice) => set({ notice }),
   sessionManagerOpen: false,

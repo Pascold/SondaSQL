@@ -11,6 +11,7 @@ import { SettingsDialog } from "@/components/shell/SettingsDialog";
 import { Sidebar } from "@/components/shell/Sidebar";
 import { StatusBar } from "@/components/shell/StatusBar";
 import { TabBar, type TabInfo } from "@/components/shell/TabBar";
+import { closeTab, disconnect as disconnectGuarded, guardWindowClose, UnsavedDialogs } from "@/components/shell/UnsavedDialogs";
 import { Welcome } from "@/components/shell/Welcome";
 import { InfoView } from "@/components/tabs/InfoView";
 import { ObjectTab } from "@/components/tabs/ObjectTab";
@@ -59,7 +60,7 @@ function Shell({ startup }: { startup: Startup }) {
   const [aboutOpen, setAboutOpen] = useState(false);
   const notice = useApp((s) => s.notice);
   const setNotice = useApp((s) => s.setNotice);
-  const { tabs, active, activate, close: closeTab } = useTabs();
+  const { tabs, active, activate } = useTabs();
   const connections = useConnections((s) => s.list);
   const selected = useConnections((s) => s.selected);
 
@@ -90,6 +91,13 @@ function Shell({ startup }: { startup: Startup }) {
   useEffect(() => useApp.setState({ pageSize: settings.pageSize }), [settings.pageSize]);
   useEffect(() => {
     getCurrentWindow().show().catch(() => {});
+  }, []);
+  // Closing the window asks first while a Data tab has unsaved changes.
+  useEffect(() => {
+    const unlisten = guardWindowClose();
+    return () => {
+      unlisten.then((stop) => stop());
+    };
   }, []);
 
   const changeSettings = useCallback(
@@ -128,12 +136,7 @@ function Shell({ startup }: { startup: Startup }) {
     getCurrentWindow().close().catch(() => {});
   }, []);
 
-  const disconnect = currentConnection
-    ? () => {
-        useTabs.getState().closeConnection(currentConnection.id);
-        useConnections.getState().disconnect(currentConnection.id);
-      }
-    : null;
+  const disconnect = currentConnection ? () => disconnectGuarded(currentConnection.id) : null;
   // F5 reloads what the active tab shows: the rows of a Data tab, else the
   // children of the node in the tree.
   const dataTab = activeTab?.kind === "object" && activeTab.view === "data" ? activeTab.id : null;
@@ -259,6 +262,8 @@ function Shell({ startup }: { startup: Startup }) {
       </div>
       <SessionManager />
       <ExportDialog />
+      <UnsavedDialogs />
+
 
       <SettingsDialog
         open={settingsOpen}

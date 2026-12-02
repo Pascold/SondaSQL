@@ -24,6 +24,7 @@ import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { serverLabel, type ObjectKind } from "@/lib/worker";
 import { nodeKey, useConnections, type Connection, type DatabaseNode, type Loadable, type Node } from "@/stores/connections";
+import { disconnect } from "@/components/shell/UnsavedDialogs";
 import { useTabs } from "@/stores/tabs";
 
 /** Server → databases → tables, views and routines. */
@@ -61,8 +62,6 @@ function ConnectionNode({ connection }: { connection: Connection }) {
   const node: Node = { kind: "server", conn: connection.id };
   const state = useNode(node);
   const refresh = useConnections((s) => s.refresh);
-  const disconnect = useConnections((s) => s.disconnect);
-  const closeTabs = useTabs((s) => s.closeConnection);
   return (
     <>
       <ContextMenu>
@@ -83,12 +82,7 @@ function ConnectionNode({ connection }: { connection: Connection }) {
             <ContextMenuShortcut>F5</ContextMenuShortcut>
           </ContextMenuItem>
           <ContextMenuSeparator />
-          <ContextMenuItem
-            onSelect={() => {
-              closeTabs(connection.id);
-              disconnect(connection.id);
-            }}
-          >
+          <ContextMenuItem onSelect={() => disconnect(connection.id)}>
             <Unplug />
             {t("menu.disconnect")}
           </ContextMenuItem>

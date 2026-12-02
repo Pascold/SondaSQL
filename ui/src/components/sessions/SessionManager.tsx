@@ -538,7 +538,7 @@ export function SessionManager() {
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
-            <AlertDialogAction className="bg-destructive text-white hover:bg-destructive/90" onClick={remove}>
+            <AlertDialogAction variant="destructive" onClick={remove}>
               {t("sessions.delete")}
             </AlertDialogAction>
           </AlertDialogFooter>

@@ -59,6 +59,12 @@ pub fn run() {
             results::release_result,
             results::export_text,
             results::export_file,
+            results::edit_start,
+            results::edit_cell,
+            results::edit_add_row,
+            results::edit_toggle_delete,
+            results::edit_discard,
+            results::edit_preview,
         ])
         .build(tauri::generate_context!());
     let app = match app {

@@ -1,16 +1,43 @@
-// The Data tab of every open table or view: page, sorting and filter. The
-// rows stay on the Rust side; a page is a kept result.
+// The Data tab of every open table or view: page, sorting, filter and the
+// unsaved changes. The rows and the changes stay on the Rust side; a page
+// is a kept result.
 import { create } from "zustand";
 
-import { resultsApi, type PageInfo } from "@/lib/results";
-import { requestId, sendToWorker, type ConnId, type RequestId, type SortOrder, type WorkerEvent } from "@/lib/worker";
+import { resultsApi, type CellEdit, type EditsSummary, type PageInfo, type PreviewError } from "@/lib/results";
+import {
+  requestId,
+  sendToWorker,
+  type ConnId,
+  type EditError,
+  type RequestId,
+  type SortOrder,
+  type WorkerEvent,
+} from "@/lib/worker";
 
-import { useApp } from "./app";
+import { showError, useApp } from "./app";
+
+/** Whether and how rows can be edited. */
+export type KeyState =
+  | { state: "loading"; request: RequestId }
+  /** Edits find their row by these columns. */
+  | { state: "primary"; columns: string[] }
+  /** No usable primary key: read-only. */
+  | { state: "none" }
+  /** Views are read-only. */
+  | { state: "view" }
+  | { state: "failed"; error: string };
+
+/** Why saving failed, for the message. */
+export type SaveError =
+  | { kind: "edit"; error: EditError }
+  | { kind: "preview"; error: PreviewError }
+  | { kind: "text"; text: string };
 
 export interface DataState {
   conn: ConnId;
   database: string;
   table: string;
+  driver: string;
   offset: number;
   order: SortOrder | null;
   /** The filter field as typed. */
@@ -21,14 +48,26 @@ export interface DataState {
   loading: RequestId | null;
   page: PageInfo | null;
   error: string | null;
+  key: KeyState;
+  /** Unsaved changes of the shown page. */
+  edits: EditsSummary;
+  /** Grows with every change, so the grid fetches the rows again. */
+  version: number;
+  /** Statements waiting for confirmation. */
+  preview: string[] | null;
+  saving: RequestId | null;
+  saveError: SaveError | null;
+  /** Statements run by the last save, shown until the next change. */
+  saved: number | null;
 }
 
 type Change = Partial<Pick<DataState, "offset" | "order" | "filter" | "filterInput">>;
 
 interface DataStore {
   views: Record<string, DataState>;
-  /** Creates the view of tab `tab` and loads its first page. */
-  open: (tab: string, conn: ConnId, database: string, table: string) => void;
+  /** Creates the view of tab `tab`, loads its first page and, for a
+   *  table, its primary key. */
+  open: (tab: string, conn: ConnId, database: string, table: string, isView: boolean, driver: string) => void;
   setFilterInput: (tab: string, text: string) => void;
   applyFilter: (tab: string) => void;
   clearFilter: (tab: string) => void;
@@ -37,23 +76,39 @@ interface DataStore {
   next: (tab: string) => void;
   /** Ascending, descending, then back to the server's order. */
   sort: (tab: string, column: string) => void;
-  /** Loads the page again (F5). */
+  /** Loads the page again (F5). Not while there are changes. */
   reload: (tab: string) => void;
+  /** True if the tab has unsaved changes. */
+  hasEdits: (tab: string) => boolean;
+  editCell: (tab: string, row: number, column: number, edit: CellEdit) => void;
+  addRow: (tab: string) => void;
+  toggleDelete: (tab: string, rows: number[]) => void;
+  discard: (tab: string) => void;
+  /** Builds the statements and shows them. */
+  showPreview: (tab: string) => void;
+  closePreview: (tab: string) => void;
+  /** Runs the previewed statements in one transaction. */
+  save: (tab: string) => void;
   /** The tab is closed: its rows are released. */
   close: (tab: string) => void;
   handle: (event: WorkerEvent) => void;
 }
 
+const NO_EDITS = (page: PageInfo | null): EditsSummary => ({ rowCount: page?.result.rowCount ?? 0, changes: 0 });
+
 export const useData = create<DataStore>((set, get) => {
   const view = (tab: string) => get().views[tab];
+  const patch = (tab: string, change: Partial<DataState>) =>
+    set((s) => (s.views[tab] ? { views: { ...s.views, [tab]: { ...s.views[tab], ...change } } } : s));
 
-  /** Applies `change` and loads the page it describes. */
+  /** Applies `change` and loads the page it describes. Paging, sorting and
+   *  filtering wait until the changes are saved or discarded. */
   const load = (tab: string, change: Change = {}) => {
     const current = view(tab);
-    if (!current) return;
+    if (!current || current.edits.changes > 0) return;
     const next = { ...current, ...change };
     const request = requestId();
-    set((s) => ({ views: { ...s.views, [tab]: { ...next, loading: request } } }));
+    set((s) => ({ views: { ...s.views, [tab]: { ...next, loading: request, saved: null } } }));
     sendToWorker({
       type: "selectPage",
       conn: next.conn,
@@ -66,16 +121,26 @@ export const useData = create<DataStore>((set, get) => {
         offset: next.offset,
         limit: useApp.getState().pageSize,
       },
-    }).catch((error) => {
-      set((s) => ({ views: { ...s.views, [tab]: { ...next, loading: null, error: String(error) } } }));
-    });
+    }).catch((error) => patch(tab, { loading: null, error: String(error) }));
+  };
+
+  /** Runs an edit command on the shown page and keeps its summary. */
+  const edit = (tab: string, run: (id: number) => Promise<EditsSummary>) => {
+    const current = view(tab);
+    if (!current?.page || current.key.state !== "primary" || current.saving !== null) return;
+    run(current.page.result.id).then(
+      (edits) =>
+        patch(tab, { edits, version: (view(tab)?.version ?? 0) + 1, saved: null, saveError: null }),
+      showError,
+    );
   };
 
   return {
     views: {},
 
-    open(tab, conn, database, table) {
+    open(tab, conn, database, table, isView, driver) {
       if (view(tab)) return;
+      const keyRequest = isView ? null : requestId();
       set((s) => ({
         views: {
           ...s.views,
@@ -83,6 +148,7 @@ export const useData = create<DataStore>((set, get) => {
             conn,
             database,
             table,
+            driver,
             offset: 0,
             order: null,
             filterInput: "",
@@ -90,15 +156,25 @@ export const useData = create<DataStore>((set, get) => {
             loading: null,
             page: null,
             error: null,
+            key: keyRequest === null ? { state: "view" } : { state: "loading", request: keyRequest },
+            edits: NO_EDITS(null),
+            version: 0,
+            preview: null,
+            saving: null,
+            saveError: null,
+            saved: null,
           },
         },
       }));
       load(tab);
+      if (keyRequest !== null) {
+        sendToWorker({ type: "loadStructure", conn, request: keyRequest, database, name: table, kind: "table" }).catch(
+          (error) => patch(tab, { key: { state: "failed", error: String(error) } }),
+        );
+      }
     },
 
-    setFilterInput: (tab, filterInput) =>
-      set((s) => (s.views[tab] ? { views: { ...s.views, [tab]: { ...s.views[tab], filterInput } } } : s)),
-
+    setFilterInput: (tab, filterInput) => patch(tab, { filterInput }),
     applyFilter: (tab) => load(tab, { filter: view(tab)?.filterInput.trim() ?? "", offset: 0 }),
     clearFilter: (tab) => load(tab, { filter: "", filterInput: "", offset: 0 }),
     first: (tab) => load(tab, { offset: 0 }),
@@ -116,6 +192,36 @@ export const useData = create<DataStore>((set, get) => {
       load(tab, { order: next, offset: 0 });
     },
     reload: (tab) => load(tab),
+    hasEdits: (tab) => (view(tab)?.edits.changes ?? 0) > 0,
+
+    editCell: (tab, row, column, change) => edit(tab, (id) => resultsApi.editCell(id, row, column, change)),
+    addRow: (tab) => edit(tab, (id) => resultsApi.addRow(id)),
+    toggleDelete: (tab, rows) => edit(tab, (id) => resultsApi.toggleDelete(id, rows)),
+    discard: (tab) => edit(tab, (id) => resultsApi.discard(id)),
+
+    showPreview(tab) {
+      const current = view(tab);
+      if (!current?.page || current.key.state !== "primary") return;
+      resultsApi
+        .preview(current.page.result.id, current.database, current.table, current.driver, current.key.columns)
+        .then(
+          (preview) => patch(tab, { preview, saveError: null }),
+          (error: PreviewError) => patch(tab, { saveError: { kind: "preview", error } }),
+        );
+    },
+    closePreview: (tab) => {
+      if (view(tab)?.saving === null) patch(tab, { preview: null });
+    },
+
+    save(tab) {
+      const current = view(tab);
+      if (!current?.preview || current.saving !== null) return;
+      const request = requestId();
+      patch(tab, { saving: request, saveError: null });
+      sendToWorker({ type: "applyEdits", conn: current.conn, request, statements: current.preview }).catch((error) =>
+        patch(tab, { saving: null, preview: null, saveError: { kind: "text", text: String(error) } }),
+      );
+    },
 
     close(tab) {
       const current = view(tab);
@@ -129,22 +235,61 @@ export const useData = create<DataStore>((set, get) => {
     },
 
     handle(event) {
-      if (event.type !== "page") return;
-      const entry = Object.entries(get().views).find(([, v]) => v.loading === event.request);
-      if (!entry) {
-        // An answer nobody waits for any more: its rows are not needed.
-        if ("Ok" in event.result) resultsApi.release(event.result.Ok.result.id);
-        return;
+      const views = Object.entries(get().views);
+      switch (event.type) {
+        case "page": {
+          const entry = views.find(([, v]) => v.loading === event.request);
+          if (!entry) {
+            // An answer nobody waits for any more: its rows are not needed.
+            if ("Ok" in event.result) resultsApi.release(event.result.Ok.result.id);
+            return;
+          }
+          const [tab, current] = entry;
+          if ("Err" in event.result) {
+            patch(tab, { loading: null, error: event.result.Err });
+            return;
+          }
+          if (current.page) resultsApi.release(current.page.result.id);
+          const page = event.result.Ok;
+          // A new page has no changes yet.
+          patch(tab, { loading: null, error: null, page, edits: NO_EDITS(page), version: current.version + 1 });
+          return;
+        }
+        case "structure": {
+          const entry = views.find(([, v]) => v.key.state === "loading" && v.key.request === event.request);
+          if (!entry) return;
+          const key: KeyState =
+            "Err" in event.result
+              ? { state: "failed", error: event.result.Err }
+              : event.result.Ok.primaryKey
+                ? { state: "primary", columns: event.result.Ok.primaryKey }
+                : { state: "none" };
+          patch(entry[0], { key });
+          return;
+        }
+        case "editsApplied": {
+          const entry = views.find(([, v]) => v.saving === event.request);
+          if (!entry) return;
+          const [tab, current] = entry;
+          if ("Err" in event.result) {
+            patch(tab, { saving: null, preview: null, saveError: { kind: "edit", error: event.result.Err } });
+            return;
+          }
+          const saved = event.result.Ok;
+          // The page is loaded again, so it shows what the server has now.
+          patch(tab, { saving: null, preview: null, edits: NO_EDITS(current.page) });
+          load(tab);
+          patch(tab, { saved });
+          return;
+        }
+        default:
+          return;
       }
-      const [tab, current] = entry;
-      if ("Err" in event.result) {
-        const error = event.result.Err;
-        set((s) => ({ views: { ...s.views, [tab]: { ...current, loading: null, error } } }));
-        return;
-      }
-      if (current.page) resultsApi.release(current.page.result.id);
-      const page = event.result.Ok;
-      set((s) => ({ views: { ...s.views, [tab]: { ...current, loading: null, error: null, page } } }));
     },
   };
 });
+
+/** True if any open tab has unsaved changes. */
+export function anyEdits(): boolean {
+  return Object.values(useData.getState().views).some((v) => v.edits.changes > 0);
+}

@@ -1,14 +1,17 @@
-import { ChevronLeft, ChevronRight, ChevronsLeft, Download, Loader2, X } from "lucide-react";
-import { useEffect } from "react";
+import { ChevronLeft, ChevronRight, ChevronsLeft, CircleCheck, Download, KeyRound, Loader2, Plus, Trash2, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 
-import { ResultGrid } from "@/components/grid/ResultGrid";
+import { ResultGrid, type GridEditing } from "@/components/grid/ResultGrid";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { useI18n } from "@/lib/i18n";
+import { useI18n, type I18n } from "@/lib/i18n";
+import { resultsApi } from "@/lib/results";
 import { useApp } from "@/stores/app";
 import { connectionOf, useConnections, type Node } from "@/stores/connections";
-import { useData, type DataState } from "@/stores/data";
+import { useData, type DataState, type SaveError } from "@/stores/data";
+import { useTabs } from "@/stores/tabs";
 
 interface Props {
   tab: string;
@@ -16,56 +19,103 @@ interface Props {
 }
 
 /** The rows of a table or view, page by page, with sorting and a `WHERE`
- *  filter. */
+ *  filter; tables with a primary key can be edited. */
 export function DataView({ tab, node }: Props) {
   const view = useData((s) => s.views[tab]);
+  const driver = useConnections((s) => connectionOf(s.list, node.conn)?.session.driver);
   useEffect(() => {
-    useData.getState().open(tab, node.conn, node.database, node.object.name);
-  }, [tab, node.conn, node.database, node.object.name]);
+    if (!driver) return;
+    useData.getState().open(tab, node.conn, node.database, node.object.name, node.object.kind === "view", driver);
+  }, [tab, node.conn, node.database, node.object.name, node.object.kind, driver]);
+
+  const selectedRows = useRef<number[]>([]);
+  const onSelectRows = useCallback((rows: number[]) => {
+    selectedRows.current = rows;
+  }, []);
+
+  const page = view?.page;
+  const keyColumns = view?.key.state === "primary" ? view.key.columns : null;
+  const editing = useMemo<GridEditing | undefined>(() => {
+    if (!view || !page || !keyColumns) return undefined;
+    const id = page.result.id;
+    const data = useData.getState();
+    // Working in a preview tab keeps it.
+    const touch = () => useTabs.getState().keep(tab);
+    return {
+      rowCount: view.edits.rowCount,
+      version: view.version,
+      enabled: view.saving === null,
+      start: (row, column) => resultsApi.editStart(id, row, column),
+      commit: (row, column, text) => {
+        touch();
+        data.editCell(tab, row, column, { kind: "text", text });
+      },
+      setNull: (row, column) => {
+        touch();
+        data.editCell(tab, row, column, { kind: "null" });
+      },
+      setDefault: (row, column) => data.editCell(tab, row, column, { kind: "default" }),
+      toggleDelete: (rows) => {
+        touch();
+        data.toggleDelete(tab, rows);
+      },
+    };
+  }, [view, page, keyColumns, tab]);
+
   if (!view) return null;
+  const locked = view.edits.changes > 0;
   return (
     <div className="flex h-full flex-col">
-      <Toolbar tab={tab} view={view} />
+      <Toolbar tab={tab} view={view} locked={locked} />
+      <EditBar tab={tab} view={view} selectedRows={() => selectedRows.current} />
       <div className="relative min-h-0 flex-1">
-        {view.error && (
-          <p className="selectable m-3 rounded-md border border-destructive/40 bg-destructive/10 p-3 font-mono text-xs break-words whitespace-pre-wrap text-destructive">
-            {view.error}
-          </p>
-        )}
-        {view.page && !view.error && (
+        {view.error && <ErrorBox text={view.error} />}
+        {page && !view.error && (
           <ResultGrid
-            key={view.page.result.id}
-            result={view.page.result}
+            key={page.result.id}
+            result={page.result}
             firstRowNumber={view.offset + 1}
-            sort={{ order: view.order, onSort: (column) => useData.getState().sort(tab, column) }}
+            sort={{ order: view.order, onSort: (column) => useData.getState().sort(tab, column), disabled: locked }}
+            editing={editing}
+            onSelectRows={onSelectRows}
           />
         )}
-        {view.loading !== null && !view.page && (
+        {view.loading !== null && !page && (
           <div className="grid h-full place-items-center">
             <Loader2 className="size-5 animate-spin text-muted-foreground" />
           </div>
         )}
       </div>
+      <PreviewDialog tab={tab} view={view} />
     </div>
   );
 }
 
-function Toolbar({ tab, view }: { tab: string; view: DataState }) {
+function ErrorBox({ text }: { text: string }) {
+  return (
+    <p className="selectable m-3 rounded-md border border-destructive/40 bg-destructive/10 p-3 font-mono text-xs break-words whitespace-pre-wrap text-destructive">
+      {text}
+    </p>
+  );
+}
+
+function Toolbar({ tab, view, locked }: { tab: string; view: DataState; locked: boolean }) {
   const { t, tf } = useI18n();
   const pageSize = useApp((s) => s.pageSize);
-  const driver = useConnections((s) => connectionOf(s.list, view.conn)?.session.driver);
   const data = useData.getState();
   const page = view.page;
   const count = page?.result.rowCount ?? 0;
   const hasMore = page?.hasMore ?? false;
+  // Paging, sorting and filtering would throw the changes away.
+  const lockedHint = locked ? t("edit.locked_hint") : undefined;
 
   const exportRows = () => {
-    if (!page || !driver) return;
+    if (!page) return;
     useApp.getState().setExportSource({
       result: page.result,
       database: view.database,
       table: view.table,
-      driver,
+      driver: view.driver,
       what: tf("export.what_page", {
         table: `${view.database}.${view.table}`,
         from: view.offset + 1,
@@ -76,7 +126,7 @@ function Toolbar({ tab, view }: { tab: string; view: DataState }) {
 
   return (
     <div className="flex h-10 shrink-0 items-center gap-2 border-b px-2">
-      <div className="flex min-w-0 flex-1 items-center gap-1.5">
+      <div className="flex min-w-0 flex-1 items-center gap-1.5" title={lockedHint}>
         <span className="font-mono text-xs font-semibold text-muted-foreground">WHERE</span>
         <div className="relative max-w-xl min-w-40 flex-1">
           <Input
@@ -93,26 +143,27 @@ function Toolbar({ tab, view }: { tab: string; view: DataState }) {
             <button
               type="button"
               title={t("data.clear")}
+              disabled={locked}
               onClick={() => data.clearFilter(tab)}
-              className="absolute inset-y-0 right-0 grid w-7 place-items-center text-muted-foreground hover:text-foreground"
+              className="absolute inset-y-0 right-0 grid w-7 place-items-center text-muted-foreground hover:text-foreground disabled:opacity-40"
             >
               <X className="size-3.5" />
             </button>
           )}
         </div>
-        <Button size="sm" variant="secondary" className="h-7" onClick={() => data.applyFilter(tab)}>
+        <Button size="sm" variant="secondary" className="h-7" disabled={locked} onClick={() => data.applyFilter(tab)}>
           {t("data.apply")}
         </Button>
       </div>
 
-      <div className="flex items-center gap-0.5">
-        <PageButton label={t("data.first")} disabled={view.offset === 0} onClick={() => data.first(tab)}>
+      <div className="flex items-center gap-0.5" title={lockedHint}>
+        <PageButton label={t("data.first")} disabled={locked || view.offset === 0} onClick={() => data.first(tab)}>
           <ChevronsLeft className="size-4" />
         </PageButton>
-        <PageButton label={t("data.previous")} disabled={view.offset === 0} onClick={() => data.previous(tab)}>
+        <PageButton label={t("data.previous")} disabled={locked || view.offset === 0} onClick={() => data.previous(tab)}>
           <ChevronLeft className="size-4" />
         </PageButton>
-        <PageButton label={t("data.next")} disabled={!hasMore} onClick={() => data.next(tab)}>
+        <PageButton label={t("data.next")} disabled={locked || !hasMore} onClick={() => data.next(tab)}>
           <ChevronRight className="size-4" />
         </PageButton>
       </div>
@@ -138,6 +189,155 @@ function Toolbar({ tab, view }: { tab: string; view: DataState }) {
         <TooltipContent>{t("export.open_hint")}</TooltipContent>
       </Tooltip>
     </div>
+  );
+}
+
+/** Editing: add and delete rows, save or discard, or why the table is
+ *  read-only. */
+function EditBar({ tab, view, selectedRows }: { tab: string; view: DataState; selectedRows: () => number[] }) {
+  const i18n = useI18n();
+  const { t, tf } = i18n;
+  const data = useData.getState();
+  const key = view.key;
+  const notice = (text: string, error = false) => (
+    <div className={`flex h-8 shrink-0 items-center gap-1.5 border-b px-3 text-xs ${error ? "text-destructive" : "text-muted-foreground"}`}>
+      <KeyRound className="size-3.5" />
+      {text}
+    </div>
+  );
+  switch (key.state) {
+    case "loading":
+      return notice(t("edit.checking_key"));
+    case "none":
+      return notice(t("edit.no_key"));
+    case "view":
+      return notice(t("edit.view"));
+    case "failed":
+      return notice(tf("edit.key_failed", { error: key.error }), true);
+  }
+  const ready = view.page !== null && view.saving === null;
+  const changes = view.edits.changes;
+  return (
+    <div className="flex shrink-0 flex-col border-b">
+      <div className="flex h-9 items-center gap-1.5 px-2">
+        <Button
+          size="sm"
+          variant="ghost"
+          className="h-7 gap-1.5"
+          disabled={!ready}
+          onClick={() => {
+            useTabs.getState().keep(tab);
+            data.addRow(tab);
+          }}
+        >
+          <Plus className="size-3.5" />
+          {t("edit.add_row")}
+        </Button>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button
+              size="sm"
+              variant="ghost"
+              className="h-7 gap-1.5"
+              disabled={!ready}
+              onClick={() => {
+                const rows = selectedRows();
+                if (rows.length === 0) return;
+                useTabs.getState().keep(tab);
+                data.toggleDelete(tab, rows);
+              }}
+            >
+              <Trash2 className="size-3.5" />
+              {t("edit.delete_rows")}
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent>{t("edit.delete_rows_hint")}</TooltipContent>
+        </Tooltip>
+        <div className="mx-1 h-4 w-px bg-border" />
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <span>
+              <Button size="sm" className="h-7" disabled={!ready || changes === 0} onClick={() => data.showPreview(tab)}>
+                {tf("edit.save", { count: changes })}
+              </Button>
+            </span>
+          </TooltipTrigger>
+          <TooltipContent>{t("edit.save_hint")}</TooltipContent>
+        </Tooltip>
+        <Button size="sm" variant="ghost" className="h-7" disabled={!ready || changes === 0} onClick={() => data.discard(tab)}>
+          {t("edit.discard")}
+        </Button>
+        {view.saving !== null && <Loader2 className="size-3.5 animate-spin text-muted-foreground" />}
+        {view.saved !== null && changes === 0 && !view.saveError && (
+          <span className="flex items-center gap-1 text-xs text-success">
+            <CircleCheck className="size-3.5" />
+            {tf("edit.saved", { count: view.saved })}
+          </span>
+        )}
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <span className="ml-auto flex cursor-help items-center gap-1 text-xs text-muted-foreground">
+              <KeyRound className="size-3.5" />
+              {tf("edit.key", { columns: key.columns.join(", ") })}
+            </span>
+          </TooltipTrigger>
+          <TooltipContent className="max-w-sm">{t("edit.how")}</TooltipContent>
+        </Tooltip>
+      </div>
+      {view.saveError && (
+        <p className="selectable px-3 pb-2 text-xs break-words text-destructive">{saveErrorText(view.saveError, i18n)}</p>
+      )}
+    </div>
+  );
+}
+
+function saveErrorText(error: SaveError, { tf }: I18n): string {
+  switch (error.kind) {
+    case "text":
+      return tf("edit.failed", { message: error.text });
+    case "preview":
+      return error.error.kind === "keyMissing"
+        ? tf("edit.key_missing", { column: error.error.column })
+        : tf("edit.failed", { message: error.error.message });
+    case "edit": {
+      const e = error.error;
+      if (e.kind === "statement") return tf("edit.failed_statement", { number: e.detail.index + 1, message: e.detail.message });
+      if (e.kind === "rowCount") return tf("edit.failed_rows", { number: e.detail.index + 1, rows: e.detail.rows });
+      return tf("edit.failed", { message: e.detail });
+    }
+  }
+}
+
+/** The statements before they run. */
+function PreviewDialog({ tab, view }: { tab: string; view: DataState }) {
+  const { t, tf } = useI18n();
+  const statements = view.preview;
+  const saving = view.saving !== null;
+  const script = statements?.map((s) => `${s};\n`).join("") ?? "";
+  return (
+    <Dialog open={statements !== null} onOpenChange={(open) => !open && useData.getState().closePreview(tab)}>
+      <DialogContent className="sm:max-w-3xl" showCloseButton={!saving}>
+        <DialogHeader>
+          <DialogTitle>{tf("edit.preview_title", { count: statements?.length ?? 0 })}</DialogTitle>
+          <DialogDescription>{t("edit.preview_text")}</DialogDescription>
+        </DialogHeader>
+        <pre className="selectable max-h-[50vh] overflow-auto rounded-md border bg-muted/40 p-3 font-mono text-xs whitespace-pre">
+          {script}
+        </pre>
+        <div className="flex items-center justify-end gap-2">
+          {saving && <Loader2 className="mr-auto size-4 animate-spin text-muted-foreground" />}
+          <Button variant="ghost" onClick={() => navigator.clipboard.writeText(script)}>
+            {t("structure.copy")}
+          </Button>
+          <Button variant="outline" disabled={saving} onClick={() => useData.getState().closePreview(tab)}>
+            {t("common.cancel")}
+          </Button>
+          <Button disabled={saving} onClick={() => useData.getState().save(tab)}>
+            {t("edit.run")}
+          </Button>
+        </div>
+      </DialogContent>
+    </Dialog>
   );
 }
 

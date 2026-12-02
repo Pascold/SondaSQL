@@ -26,8 +26,67 @@ export interface PageInfo {
   seconds: number;
 }
 
-/** A row as the grid shows it; `null` is NULL. */
-export type Row = (string | null)[];
+/** A row as the grid shows it, with the unsaved changes. */
+export interface Row {
+  /** `null` is NULL (or DEFAULT for the columns in `defaults`). */
+  cells: (string | null)[];
+  changed?: number[];
+  defaults?: number[];
+  state: "loaded" | "new" | "deleted";
+}
+
+/** The unsaved changes of a result after an edit. */
+export interface EditsSummary {
+  /** Rows shown: loaded and new. */
+  rowCount: number;
+  /** Rows that will be updated, inserted or deleted. */
+  changes: number;
+}
+
+export type CellEdit = { kind: "text"; text: string } | { kind: "null" } | { kind: "default" };
+
+export type PreviewError = { kind: "keyMissing"; column: string } | { kind: "failed"; message: string };
+
+export interface IndexInfo {
+  name: string;
+  primary: boolean;
+  unique: boolean;
+  method: string;
+  columns: string[];
+}
+
+export interface ColumnInfo {
+  name: string;
+  dataType: string;
+  nullable: boolean;
+  default: string | null;
+  extra: string;
+  collation: string | null;
+  comment: string;
+}
+
+export interface ForeignKeyInfo {
+  name: string;
+  columns: string[];
+  referencedDatabase: string;
+  referencedTable: string;
+  referencedColumns: string[];
+  onUpdate: string;
+  onDelete: string;
+}
+
+export interface TableStructure {
+  columns: ColumnInfo[];
+  indexes: IndexInfo[];
+  foreignKeys: ForeignKeyInfo[];
+  createStatement: string;
+}
+
+export interface StructureInfo {
+  structure: TableStructure;
+  /** `null` when rows cannot be told apart safely. */
+  primaryKey: string[] | null;
+}
 
 export type CopyWhat =
   | { kind: "cell"; row: number; column: number }
@@ -68,6 +127,16 @@ export const resultsApi = {
   rows: (id: ResultId, from: number, count: number) => invoke<Row[]>("result_rows", { id, from, count }),
   copy: (id: ResultId, what: CopyWhat) => invoke<string>("result_copy", { id, what }),
   release: (id: ResultId) => invoke<void>("release_result", { id }).catch(() => {}),
+  /** The text to type in, or `null` if the cell cannot be edited. */
+  editStart: (id: ResultId, row: number, column: number) => invoke<string | null>("edit_start", { id, row, column }),
+  editCell: (id: ResultId, row: number, column: number, edit: CellEdit) =>
+    invoke<EditsSummary>("edit_cell", { id, row, column, edit }),
+  addRow: (id: ResultId) => invoke<EditsSummary>("edit_add_row", { id }),
+  toggleDelete: (id: ResultId, rows: number[]) => invoke<EditsSummary>("edit_toggle_delete", { id, rows }),
+  discard: (id: ResultId) => invoke<EditsSummary>("edit_discard", { id }),
+  preview: (id: ResultId, database: string, table: string, driver: string, key: string[]) =>
+    invoke<string[]>("edit_preview", { id, database, table, driver, key }),
+
   exportText: (request: ExportRequest) => invoke<string>("export_text", { request }),
   /** The path written, or `null` when the user cancelled. */
   exportFile: (request: ExportRequest) => invoke<string | null>("export_file", { request }),

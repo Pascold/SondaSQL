@@ -6,9 +6,10 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
+use sondasql_core::edit::{primary_key, statement, Edits, Shown};
 use sondasql_core::export::{self, ExportOptions};
 use sondasql_core::worker::{ConnId, Event, RequestId};
-use sondasql_core::{clipboard, Column, ResultSet};
+use sondasql_core::{clipboard, Column, ResultSet, TableStructure, Value};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 /// Identifies a kept result.
@@ -20,6 +21,8 @@ const CELL_CHARS: usize = 200;
 struct Kept {
     conn: ConnId,
     rows: ResultSet,
+    /// Changes typed in the Data tab that are not saved yet.
+    edits: Edits,
 }
 
 /// The results the web view shows. It releases them when it no longer
@@ -38,15 +41,26 @@ impl ResultStore {
         let mut store = self.lock();
         store.next += 1;
         let id = store.next;
-        store.results.insert(id, Kept { conn, rows });
+        store.results.insert(
+            id,
+            Kept {
+                conn,
+                rows,
+                edits: Edits::default(),
+            },
+        );
         id
     }
 
     fn with<R>(&self, id: ResultId, f: impl FnOnce(&ResultSet) -> R) -> Result<R, String> {
+        self.with_kept(id, |kept| f(&kept.rows))
+    }
+
+    fn with_kept<R>(&self, id: ResultId, f: impl FnOnce(&mut Kept) -> R) -> Result<R, String> {
         self.lock()
             .results
-            .get(&id)
-            .map(|kept| f(&kept.rows))
+            .get_mut(&id)
+            .map(f)
             .ok_or_else(|| format!("result {id} is no longer kept"))
     }
 
@@ -140,6 +154,21 @@ enum ViewEvent {
         request: RequestId,
         result: Result<PageInfo, String>,
     },
+    Structure {
+        conn: ConnId,
+        request: RequestId,
+        result: Result<StructureInfo, String>,
+    },
+}
+
+/// The structure of an object, and the key that finds its rows.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StructureInfo {
+    structure: TableStructure,
+    /// `None` when rows cannot be told apart safely (no primary key, or
+    /// one over a column prefix).
+    primary_key: Option<Vec<String>>,
 }
 
 /// Hands a worker event to the web view, keeping the rows of results.
@@ -171,6 +200,21 @@ pub fn forward(app: &AppHandle, event: Event) {
                 },
             )
         }
+        Event::Structure {
+            conn,
+            request,
+            result,
+        } => app.emit(
+            crate::worker::EVENT,
+            ViewEvent::Structure {
+                conn,
+                request,
+                result: result.map(|structure| StructureInfo {
+                    primary_key: primary_key(&structure),
+                    structure,
+                }),
+            },
+        ),
         other => app.emit(crate::worker::EVENT, &other),
     };
     if let Err(error) = sent {
@@ -178,28 +222,219 @@ pub fn forward(app: &AppHandle, event: Event) {
     }
 }
 
-/// Rows `from..from + count` of a result, as the grid shows them: `None`
-/// for NULL, long texts cut.
+/// A row as the grid shows it, with the unsaved changes.
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RowView {
+    /// `None` for NULL, long texts cut.
+    cells: Vec<Option<String>>,
+    /// Columns with a changed value.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    changed: Vec<usize>,
+    /// Columns of a new row left to their default.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    defaults: Vec<usize>,
+    state: RowState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RowState {
+    Loaded,
+    New,
+    Deleted,
+}
+
+/// Rows `from..from + count` of a result: the loaded rows, then the new
+/// ones.
 #[tauri::command]
 pub fn result_rows(
     store: State<'_, ResultStore>,
     id: ResultId,
     from: usize,
     count: usize,
-) -> Result<Vec<Vec<Option<String>>>, String> {
-    store.with(id, |rows| cells(rows, from, count))
+) -> Result<Vec<RowView>, String> {
+    store.with_kept(id, |kept| rows_of(kept, from, count))
 }
 
-fn cells(rows: &ResultSet, from: usize, count: usize) -> Vec<Vec<Option<String>>> {
-    let end = from.saturating_add(count).min(rows.rows.len());
-    rows.rows[from.min(end)..end]
-        .iter()
+fn rows_of(kept: &Kept, from: usize, count: usize) -> Vec<RowView> {
+    let loaded = kept.rows.rows.len();
+    let shown = loaded + kept.edits.inserted.len();
+    let end = from.saturating_add(count).min(shown);
+    (from.min(end)..end)
         .map(|row| {
-            row.iter()
-                .map(|value| (!value.is_null()).then(|| value.to_cell_text(CELL_CHARS)))
-                .collect()
+            let mut view = RowView {
+                cells: Vec::with_capacity(kept.rows.columns.len()),
+                changed: Vec::new(),
+                defaults: Vec::new(),
+                state: if row >= loaded {
+                    RowState::New
+                } else if kept.edits.deleted.contains(&row) {
+                    RowState::Deleted
+                } else {
+                    RowState::Loaded
+                },
+            };
+            for column in 0..kept.rows.columns.len() {
+                let cell = match kept.edits.shown(&kept.rows, row, column) {
+                    Some(Shown::Value(value)) => {
+                        (!value.is_null()).then(|| value.to_cell_text(CELL_CHARS))
+                    }
+                    Some(Shown::Default) => {
+                        view.defaults.push(column);
+                        None
+                    }
+                    None => None,
+                };
+                if kept.edits.changed.contains_key(&(row, column)) {
+                    view.changed.push(column);
+                }
+                view.cells.push(cell);
+            }
+            view
         })
         .collect()
+}
+
+/// The unsaved changes of a result, after each edit.
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EditsSummary {
+    /// Rows shown: the loaded ones and the new ones.
+    row_count: usize,
+    /// Rows that will be updated, inserted or deleted.
+    changes: usize,
+}
+
+impl EditsSummary {
+    fn of(kept: &Kept) -> Self {
+        Self {
+            row_count: kept.rows.rows.len() + kept.edits.inserted.len(),
+            changes: kept.edits.row_count(),
+        }
+    }
+}
+
+/// The full text of a cell to type in, or `None` if it cannot be edited.
+#[tauri::command]
+pub fn edit_start(
+    store: State<'_, ResultStore>,
+    id: ResultId,
+    row: usize,
+    column: usize,
+) -> Result<Option<String>, String> {
+    store.with_kept(id, |kept| {
+        if !kept.edits.editable(&kept.rows, row, column) {
+            return None;
+        }
+        Some(match kept.edits.shown(&kept.rows, row, column) {
+            Some(Shown::Value(value)) if !value.is_null() => value.to_text(),
+            _ => String::new(),
+        })
+    })
+}
+
+/// A change of one cell.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum CellEdit {
+    /// Typed text; the server converts it to the column's type.
+    Text {
+        text: String,
+    },
+    Null,
+    /// The column's default; for a loaded row the loaded value.
+    Default,
+}
+
+#[tauri::command]
+pub fn edit_cell(
+    store: State<'_, ResultStore>,
+    id: ResultId,
+    row: usize,
+    column: usize,
+    edit: CellEdit,
+) -> Result<EditsSummary, String> {
+    store.with_kept(id, |kept| {
+        if kept.edits.editable(&kept.rows, row, column) || matches!(edit, CellEdit::Default) {
+            let value = match edit {
+                CellEdit::Text { text } => Some(Value::Text(text)),
+                CellEdit::Null => Some(Value::Null),
+                CellEdit::Default => None,
+            };
+            kept.edits.set(&kept.rows, row, column, value);
+        }
+        EditsSummary::of(kept)
+    })
+}
+
+#[tauri::command]
+pub fn edit_add_row(store: State<'_, ResultStore>, id: ResultId) -> Result<EditsSummary, String> {
+    store.with_kept(id, |kept| {
+        kept.edits.add_row(kept.rows.columns.len());
+        EditsSummary::of(kept)
+    })
+}
+
+/// Deletes loaded rows (or keeps them again) and drops new ones.
+#[tauri::command]
+pub fn edit_toggle_delete(
+    store: State<'_, ResultStore>,
+    id: ResultId,
+    rows: Vec<usize>,
+) -> Result<EditsSummary, String> {
+    store.with_kept(id, |kept| {
+        kept.edits.toggle_delete(kept.rows.rows.len(), &rows);
+        EditsSummary::of(kept)
+    })
+}
+
+#[tauri::command]
+pub fn edit_discard(store: State<'_, ResultStore>, id: ResultId) -> Result<EditsSummary, String> {
+    store.with_kept(id, |kept| {
+        kept.edits = Edits::default();
+        EditsSummary::of(kept)
+    })
+}
+
+/// Why the statements could not be built.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum PreviewError {
+    /// A key column is not among the loaded columns.
+    KeyMissing {
+        column: String,
+    },
+    Failed {
+        message: String,
+    },
+}
+
+/// The statements that save the changes, for the preview before they run.
+#[tauri::command]
+pub fn edit_preview(
+    store: State<'_, ResultStore>,
+    id: ResultId,
+    database: String,
+    table: String,
+    driver: String,
+    key: Vec<String>,
+) -> Result<Vec<String>, PreviewError> {
+    let driver = crate::drivers::registry()
+        .find(&driver)
+        .ok_or_else(|| PreviewError::Failed {
+            message: format!("unknown database type {driver}"),
+        })?;
+    store
+        .with_kept(id, |kept| kept.edits.row_edits(&kept.rows, &key))
+        .map_err(|message| PreviewError::Failed { message })?
+        .map_err(|column| PreviewError::KeyMissing { column })
+        .map(|edits| {
+            edits
+                .iter()
+                .map(|edit| statement(driver.dialect(), &database, &table, edit))
+                .collect()
+        })
 }
 
 /// What to copy from a result.
@@ -356,14 +591,48 @@ mod tests {
         assert_eq!(empty.row_count, 0);
     }
 
+    fn kept() -> Kept {
+        Kept {
+            conn: 1,
+            rows: result(),
+            edits: Edits::default(),
+        }
+    }
+
     #[test]
     fn cells_are_cut_and_null_is_none() {
-        let rows = cells(&result(), 1, 5);
+        let rows = rows_of(&kept(), 1, 5);
         assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0], vec![None, None]);
-        assert_eq!(rows[1][1].as_ref().unwrap().chars().count(), CELL_CHARS + 1);
-        assert_eq!(cells(&result(), 0, 1)[0][1].as_deref(), Some("Zoë B"));
-        assert!(cells(&result(), 10, 5).is_empty());
+        assert_eq!(rows[0].cells, vec![None, None]);
+        assert_eq!(rows[0].state, RowState::Loaded);
+        let long = rows[1].cells[1].as_ref().unwrap();
+        assert_eq!(long.chars().count(), CELL_CHARS + 1);
+        assert_eq!(rows_of(&kept(), 0, 1)[0].cells[1].as_deref(), Some("Zoë B"));
+        assert!(rows_of(&kept(), 10, 5).is_empty());
+    }
+
+    #[test]
+    fn rows_show_the_changes() {
+        let mut kept = kept();
+        kept.edits
+            .set(&kept.rows, 0, 1, Some(Value::Text("new".into())));
+        kept.edits.toggle_delete(3, &[1]);
+        kept.edits.add_row(2);
+        kept.edits.set(&kept.rows, 3, 0, Some(Value::Null));
+        let rows = rows_of(&kept, 0, 10);
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[0].cells[1].as_deref(), Some("new"));
+        assert_eq!(rows[0].changed, vec![1]);
+        assert_eq!(rows[1].state, RowState::Deleted);
+        assert_eq!(rows[3].state, RowState::New);
+        assert_eq!(rows[3].cells, vec![None, None]);
+        assert_eq!(rows[3].defaults, vec![1]);
+        let summary = EditsSummary::of(&kept);
+        assert_eq!(summary.row_count, 4);
+        assert_eq!(summary.changes, 3);
+        let json = serde_json::to_value(&rows[0]).unwrap();
+        assert_eq!(json["state"], "loaded");
+        assert!(json.get("defaults").is_none());
     }
 
     #[test]

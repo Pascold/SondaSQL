@@ -3,7 +3,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
-import type { PageInfo } from "./results";
+import type { PageInfo, StructureInfo } from "./results";
 
 export type ConnId = number;
 export type RequestId = number;
@@ -35,7 +35,15 @@ export type WorkerEvent =
   | { type: "databases"; conn: ConnId; request: RequestId; result: Result<string[]> }
   | { type: "objects"; conn: ConnId; request: RequestId; database: string; result: Result<DbObject[]> }
   | { type: "page"; conn: ConnId; request: RequestId; result: Result<PageInfo> }
+  | { type: "structure"; conn: ConnId; request: RequestId; result: Result<StructureInfo> }
+  | { type: "editsApplied"; conn: ConnId; request: RequestId; result: { Ok: number } | { Err: EditError } }
   | { type: "cancelFailed"; conn: ConnId; error: string };
+
+/** Why saving edits failed; nothing was saved. */
+export type EditError =
+  | { kind: "statement"; detail: { index: number; message: string } }
+  | { kind: "rowCount"; detail: { index: number; rows: number } }
+  | { kind: "other"; detail: string };
 
 export interface SortOrder {
   column: string;
@@ -58,7 +66,10 @@ export type WorkerCommand =
   | { type: "disconnect"; conn: ConnId }
   | { type: "listDatabases"; conn: ConnId; request: RequestId }
   | { type: "listObjects"; conn: ConnId; request: RequestId; database: string }
-  | { type: "selectPage"; conn: ConnId; request: RequestId; query: PageQuery };
+  | { type: "selectPage"; conn: ConnId; request: RequestId; query: PageQuery }
+  | { type: "loadStructure"; conn: ConnId; request: RequestId; database: string; name: string; kind: ObjectKind }
+  | { type: "applyEdits"; conn: ConnId; request: RequestId; statements: string[] };
+
 
 export function sendToWorker(command: WorkerCommand): Promise<void> {
   return invoke("worker_send", { command });
