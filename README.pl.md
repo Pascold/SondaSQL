@@ -1,0 +1,328 @@
+<div align="center">
+
+<a href="assets/icon/sondasql-512.png"><img src="assets/icon/sondasql-512.png" alt="Logo SondaSQL" width="128"></a>
+
+# SondaSQL
+
+**Lekki, szybki klient baz danych MariaDB i MySQL.**
+
+[English](README.md) | Polski
+
+[![CI](https://github.com/Pascold/SondaSQL/actions/workflows/ci.yml/badge.svg)](https://github.com/Pascold/SondaSQL/actions/workflows/ci.yml)
+[![Najnowsze wydanie](https://img.shields.io/github/v/release/Pascold/SondaSQL?sort=semver)](https://github.com/Pascold/SondaSQL/releases/latest)
+[![Pobrania](https://img.shields.io/github/downloads/Pascold/SondaSQL/total)](https://github.com/Pascold/SondaSQL/releases)
+[![Licencja: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](#licencja)
+[![Rust 1.95+](https://img.shields.io/badge/rust-1.95%2B-orange?logo=rust)](https://www.rust-lang.org)
+[![Platformy](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey)](#instalacja)
+[![PR mile widziane](https://img.shields.io/badge/PRs-welcome-brightgreen)](CONTRIBUTING.md)
+
+<a href="docs/screenshot.png"><img src="docs/screenshot.png" alt="Główne okno SondaSQL" width="820"></a>
+
+</div>
+
+SondaSQL to mała, jednoplikowa aplikacja desktopowa do przeglądania baz
+danych i wykonywania zapytań, w duchu HeidiSQL. Startuje szybko, nie
+zawiesza się, gdy trwa zapytanie, i nie potrzebuje instalatora: jej okno
+korzysta z web view, który system już ma. Łączysz się, wybierasz tabelę i
+oglądasz jej dane albo piszesz SQL i go uruchamiasz.
+
+## Funkcje
+
+- **Menedżer sesji**: zapisuj połączenia z hostem, portem, użytkownikiem,
+  domyślną bazą i TLS (ze sprawdzaniem certyfikatu albo bez). Dodawaj,
+  edytuj, duplikuj i usuwaj je. Hasła trafiają do systemowego magazynu haseł
+  (Menedżer poświadczeń Windows, pęk kluczy macOS, Secret Service na
+  Linuksie), nigdy do pliku. **Testuj połączenie** sprawdza sesję przed
+  zapisaniem.
+- **Drzewo obiektów**: serwer, bazy, tabele, widoki, procedury i funkcje,
+  wczytywane przy otwarciu węzła. **F5** odświeża zaznaczony węzeł. Można
+  mieć otwartych kilka połączeń naraz. Po połączeniu widać wersję serwera i
+  jego wariant (MariaDB albo MySQL). Kliknięcie pokazuje węzeł w karcie
+  podglądu, którą zastąpi następne kliknięcie; dwuklik ją zostawia.
+- **Karta Dane**: przeglądaj tabelę albo widok strona po stronie (domyślnie
+  1000 wierszy, do zmiany w ustawieniach), sortuj kliknięciem nagłówka
+  kolumny, filtruj warunkiem `WHERE` i kopiuj komórki albo wiersze. `NULL`
+  jest szarą kursywą, więc nigdy nie wygląda jak tekst „NULL”. Skopiowane
+  wiersze są rozdzielone tabulatorami i wklejają się do arkuszy.
+- **Karty Zapytanie** (Ctrl+T otwiera kolejną): edytor SQL z podświetlaniem
+  składni i numerami linii. Uruchom wszystko, zaznaczenie albo zapytanie pod
+  kursorem; zapytania działają w bazie wybranej w karcie (na start tej
+  zaznaczonej w drzewie). Każdy wynik otwiera się we własnej karcie, z
+  liczbą wierszy i czasem; `DELIMITER` działa jak w kliencie `mysql`. Błędy
+  wskazują linię i zaznaczają ją w edytorze. Trwające zapytanie można
+  anulować.
+- **Karta Struktura**: kolumny (typ, null, wartość domyślna, extra,
+  porównywanie, komentarz), indeksy, klucze obce i podświetlone polecenie
+  `CREATE` tabeli; kolumny i polecenie widoku; polecenie procedury albo
+  funkcji. Listy można zaznaczać i kopiować jak dane.
+- **Edycja danych**: edytuj komórki, ustawiaj je na `NULL` albo `DEFAULT`,
+  dodawaj i usuwaj wiersze. SondaSQL generuje polecenia `UPDATE`, `INSERT`
+  i `DELETE` po kluczu głównym, pokazuje je przed zapisem i wykonuje w
+  jednej transakcji. Tabele bez klucza głównego i widoki są tylko do odczytu.
+  Zamknięcie karty albo SondaSQL z niezapisanymi zmianami najpierw pyta.
+- **Eksport**: wiersze karty Dane albo wynik zapytania do CSV (przecinek,
+  średnik albo tabulator, opcjonalnie z BOM dla Excela) albo poleceń SQL
+  `INSERT`, do pliku albo do schowka.
+- **Eksport bazy**: prawy klik na bazie w drzewie eksportuje jej tabele i
+  widoki, z procedurami i funkcjami, jako skrypt SQL: strukturę, dane albo
+  jedno i drugie. Prawy klik na tabeli eksportuje całą tabelę jako SQL albo
+  CSV. Duże tabele są czytane porcjami, z postępem i możliwością anulowania.
+- **Historia zapytań** (Ctrl+H): każde wykonane zapytanie, z sesją, bazą i
+  czasem, z wyszukiwaniem; kliknięcie wstawia je z powrotem do edytora.
+- **Podpowiadanie nazw** (Ctrl+Spacja albo kropka po nazwie tabeli): tabele,
+  kolumny i słowa kluczowe bazy, w której działa edytor.
+- **Duże tabele** działają płynnie: rysowane są tylko widoczne wiersze siatki.
+- Interfejs po angielsku i po polsku, motyw jasny i ciemny (zgodny z
+  systemem, chyba że wybierzesz inaczej), panel boczny, który można
+  poszerzać i ukrywać (Ctrl+B), jeden plik wykonywalny, bez instalatora.
+
+## Obsługiwane bazy
+
+| Baza | Wersje | Status |
+|---|---|---|
+| MariaDB | 10.6 i nowsze | Obsługiwana |
+| MySQL | 8.0 i nowsze | Obsługiwana |
+| PostgreSQL | — | Planowana |
+| SQLite | — | Planowana |
+| MS SQL Server | — | Planowana |
+| Firebird / InterBase | — | Planowana |
+
+SondaSQL rozróżnia MariaDB i MySQL po wersji serwera i używa właściwych
+poleceń dla każdej z nich. Połączenia TLS korzystają z rustls, więc OpenSSL
+nie jest potrzebny.
+
+## Wymagania
+
+- Windows 10 lub nowszy z Microsoft Edge WebView2 Runtime (jest częścią
+  Windows 11 i każdego aktualnego Windows 10).
+- macOS 10.15 lub nowszy, na Apple Silicon albo Intelu.
+- Linux z WebKitGTK 4.1 (`libwebkit2gtk-4.1-0` na Debianie i Ubuntu,
+  `webkit2gtk4.1` na Fedorze).
+- Serwer MariaDB albo MySQL dostępny przez sieć.
+
+## Instalacja
+
+Pobierz plik dla swojego systemu z
+[najnowszego wydania](https://github.com/Pascold/SondaSQL/releases/latest):
+
+| System | Plik |
+|---|---|
+| Windows x86_64 | `sondasql-vX.Y.Z-windows-x86_64.exe` |
+| Linux x86_64 | `sondasql-vX.Y.Z-linux-x86_64.tar.gz` |
+| macOS (Apple Silicon i Intel) | `sondasql-vX.Y.Z-macos-universal.dmg` |
+| macOS, aplikacja bez obrazu dysku | `sondasql-vX.Y.Z-macos-universal.app.tar.gz` |
+
+Nie ma instalatora: umieść plik wykonywalny w dowolnym miejscu i uruchom go
+(na macOS przeciągnij **SondaSQL** z obrazu dysku do *Aplikacji*). Sumy
+kontrolne są w `SHA256SUMS.txt`. Każdy plik wydania ma też podpisane
+poświadczenie pochodzenia (build provenance attestation), które dowodzi, że
+zbudował go workflow wydań tego repozytorium. Aby sprawdzić pobrany plik
+przez [GitHub CLI](https://cli.github.com/):
+
+```sh
+gh attestation verify sondasql-vX.Y.Z-windows-x86_64.exe --repo Pascold/SondaSQL
+```
+
+- **Windows**: plik nie jest jeszcze podpisany cyfrowo, więc SmartScreen może
+  ostrzec przy pierwszym uruchomieniu (*Więcej informacji → Uruchom mimo
+  to*).
+- **macOS**: aplikacja nie jest notaryzowana. Po skopiowaniu usuń raz flagę
+  kwarantanny: `xattr -dr com.apple.quarantine /Applications/SondaSQL.app`.
+- **Linux**: zainstaluj WebKitGTK 4.1 (zobacz [Wymagania](#wymagania)),
+  potem `tar xzf sondasql-*.tar.gz && ./sondasql-*/sondasql`.
+
+## Użycie
+
+1. Uruchom SondaSQL. Otworzy się menedżer sesji.
+2. Kliknij **Nowa**, wpisz host, port, użytkownika i hasło, potem **Testuj
+   połączenie**. Zapisz sesję.
+3. Kliknij **Otwórz** (albo kliknij sesję dwukrotnie). Drzewo po lewej
+   pokazuje bazy serwera; kliknięcie węzła pokazuje jego szczegóły w karcie.
+   **Plik > Rozłącz** albo menu kontekstowe węzła zamyka połączenie.
+4. Rozwiń bazę i kliknij tabelę. **Dane** pokazuje jej wiersze,
+   **Struktura** jej kolumny, indeksy i klucze obce.
+5. Otwórz kartę zapytania (Ctrl+T), napisz SQL i naciśnij **F9**, żeby go
+   uruchomić. **Ctrl+Spacja** podpowiada nazwy tabel i kolumn.
+
+> **Nigdy nie używaj danych logowania z produkcji, kiedy wypróbowujesz
+> SondaSQL.** Najpierw podłącz go do bazy testowej, na przykład uruchomionej
+> przez [DBDock](https://github.com/Pascold/DBDock). Edycja danych zapisuje
+> na serwerze, gdy tylko potwierdzisz wygenerowany SQL.
+
+### Gdzie są moje pliki?
+
+| System | Folder danych |
+|---|---|
+| Windows | `%APPDATA%\SondaSQL\config` |
+| macOS | `~/Library/Application Support/SondaSQL` |
+| Linux | `~/.config/sondasql` |
+
+Zawiera `config.toml` z ustawieniami i sesjami, `history.toml` z ostatnimi
+500 wykonanymi zapytaniami i `window.toml` z rozmiarem i położeniem okna.
+Hasła nie są tam zapisywane; są w systemowym magazynie haseł pod nazwą
+usługi `SondaSQL`. Ustaw zmienną środowiskową `SONDASQL_HOME`, żeby użyć
+innego folderu.
+
+Jeśli nie da się odczytać `config.toml`, SondaSQL startuje z domyślnymi
+ustawieniami, informuje o tym na pasku stanu i zachowuje stary plik jako
+`config.toml.bak`.
+
+## Skróty klawiszowe
+
+| Skrót | Działanie |
+|---|---|
+| **F9** | Uruchom wszystkie zapytania karty Zapytanie |
+| **Ctrl+F9** | Uruchom zaznaczenie |
+| **Ctrl+Enter** | Uruchom zapytanie pod kursorem |
+| **Esc** (w trakcie wykonywania) | Anuluj trwające zapytanie |
+| **F5** | Odśwież kartę Dane albo Struktura, nazwy do podpowiadania w karcie zapytania albo zaznaczony węzeł drzewa |
+| **Ctrl+Spacja** | Podpowiedz nazwę tabeli, kolumny albo słowo kluczowe w edytorze; **Enter** albo **Tab** ją wstawia |
+| **Ctrl+T** | Nowa karta zapytania dla bieżącego połączenia |
+| **Ctrl+W** | Zamknij kartę (najpierw pyta, jeśli ma niezapisane zmiany) |
+| **Ctrl+B** | Pokaż albo ukryj panel boczny |
+| **Ctrl+H** | Historia zapytań |
+| **Ctrl+O** | Menedżer sesji |
+| **Ctrl+C** | Kopiuj zaznaczoną komórkę albo wiersze |
+| **Klik**, **Shift+klik**, **Ctrl+klik** na komórce albo numerze wiersza | Zaznacz wiersze |
+| **Ctrl+F** | Szukaj i zamieniaj w edytorze zapytań |
+| **Ctrl+,** | Ustawienia (język, motyw) |
+| **Ctrl+Q** | Zakończ |
+| **Dwuklik**, **F2** albo **Enter** na komórce | Edytuj ją (karta Dane); **Enter** zatwierdza tekst, **Esc** go odrzuca |
+
+Na macOS używaj **Cmd** zamiast **Ctrl**.
+
+## FAQ / Rozwiązywanie problemów
+
+**„Access denied for user”** — sprawdź nazwę użytkownika, hasło i host, z
+którego użytkownik może się łączyć (`'tester'@'%'` albo
+`'tester'@'localhost'`). MySQL traktuje `localhost` i `127.0.0.1` jako
+różne hosty.
+
+**„Authentication plugin is not supported”** — SondaSQL obsługuje
+`mysql_native_password` i `caching_sha2_password` (domyślny w MySQL 8), z
+TLS i bez. Inne wtyczki, takie jak `ed25519` w MariaDB, nie są jeszcze
+obsługiwane; użyj użytkownika z jedną z tych dwóch.
+
+**„Connection refused” albo „brak odpowiedzi w ciągu 10 sekund”** — serwer
+nie jest osiągalny pod tym hostem i portem. Sprawdź, czy działa, czy
+nasłuchuje w sieci (`bind-address`) i czy zapora nie blokuje portu.
+
+**„invalid peer certificate”** — opcja **Sprawdzaj certyfikat serwera** jest
+włączona, ale serwer używa certyfikatu samopodpisanego, jak większość
+serwerów testowych. Wyłącz tę opcję, żeby zachować szyfrowanie bez
+sprawdzania, albo daj serwerowi certyfikat od zaufanego urzędu.
+
+**Linux: hasło się nie zapisuje** — SondaSQL trzyma hasła w Secret Service
+(GNOME Keyring, KWallet). Upewnij się, że działa i jest odblokowany. Bez
+niego odznacz **Zapamiętaj hasło**; SondaSQL zapyta wtedy o hasło przy
+łączeniu.
+
+**Długie zapytanie się nie zatrzymuje** — **Anuluj** (albo **Esc**) wysyła
+`KILL QUERY` przez drugie połączenie. Każdy użytkownik może zatrzymać własne
+zapytania; zapytanie zatrzyma się w najbliższym miejscu, w którym serwer to
+sprawdza, a zapytania po nim zostaną pominięte.
+
+**Dlaczego widzę tylko 100000 wierszy?** — Karta Zapytanie trzyma najwyżej
+100000 wierszy jednego wyniku i mówi o tym nad siatką; serwer i tak wysyła
+wszystkie. Dodaj `LIMIT` albo przeglądaj tabelę w karcie **Dane**, która
+wczytuje ją strona po stronie.
+
+**Jak są formatowane skopiowane wartości?** — Pojedyncza komórka jest
+kopiowana jako jej tekst (`NULL` jako słowo `NULL`, dane binarne jako hex
+`0x…`). Wiersze są kopiowane jako linie rozdzielone tabulatorami; `NULL`
+staje się pustym polem, a pola z tabulatorami, znakami nowej linii albo
+cudzysłowami są ujmowane w cudzysłowy tak, jak oczekują arkusze.
+
+**Dlaczego nie mogę edytować tej tabeli?** — SondaSQL edytuje wiersze po ich
+kluczu głównym. Tabele bez niego (albo z kluczem na prefiksie kolumny) i
+widoki są tylko do odczytu, więc edycja nigdy nie zmieni więcej wierszy, niż
+widzisz.
+
+**„Nic nie zapisano” po Zapisz** — zmiany są wykonywane w jednej
+transakcji, a każde polecenie musi zmienić dokładnie jeden wiersz (`LIMIT 1`
+pilnuje, żeby nigdy nie zmieniło więcej). Jeśli ktoś w międzyczasie zmienił
+albo usunął wiersz, nic nie zostanie zapisane. **Odrzuć**, naciśnij **F5** i
+edytuj ponownie. Tabele silnika bez transakcji, takiego jak MyISAM,
+zachowują polecenia wykonane przed tym, które się nie udało.
+
+**Linux: okno się nie otwiera** — SondaSQL potrzebuje WebKitGTK 4.1:
+`sudo apt install libwebkit2gtk-4.1-0` na Debianie i Ubuntu, `sudo dnf
+install webkit2gtk4.1` na Fedorze.
+
+**Windows: okno zostaje puste** — brakuje Microsoft Edge WebView2 Runtime
+albo jest uszkodzony. Zainstaluj go od Microsoftu (środowisko „Evergreen”).
+
+## Budowanie ze źródeł
+
+```sh
+git clone https://github.com/Pascold/SondaSQL.git
+cd SondaSQL
+npm ci
+npm run tauri build
+```
+
+Plik wynikowy to `target/release/sondasql` (`sondasql.exe` na Windows), z
+interfejsem w środku; na macOS build tworzy też `SondaSQL.app` i obraz
+dysku. Wymagany jest Rust 1.95 lub nowszy i Node.js 20 lub nowszy. Na
+Linuksie najpierw zainstaluj `libwebkit2gtk-4.1-dev librsvg2-dev`.
+
+Workspace ma takie crate'y:
+
+| Crate | Przeznaczenie |
+|---|---|
+| `sondasql-core` | Wszystko poza interfejsem: interfejs `Driver`, ustawienia, sesje, hasła, historia, eksport, teksty i worker działający w tle |
+| `sondasql-mysql` | Sterownik MariaDB i MySQL |
+| `sondasql` | Aplikacja desktopowa (`src-tauri/`): cienka warstwa komend [Tauri 2](https://tauri.app) nad `sondasql-core`; jej interfejs jest w `ui/` (React, TypeScript, Tailwind CSS) |
+
+Aplikacja zna tylko `sondasql-core`. Nowa baza to nowy crate
+`sondasql-<baza>`, który implementuje `Driver`.
+
+## Rozwój
+
+Bazy testowe pochodzą z [DBDock](https://github.com/Pascold/DBDock), który
+uruchamia MariaDB i MySQL w Dockerze jednym kliknięciem. Przy jego
+domyślnych ustawieniach:
+
+| Baza | Port | Baza danych | Użytkownik / hasło |
+|---|---|---|---|
+| MariaDB | 3306 | `testdb` | `tester` / `tester123` |
+| MySQL | 3307 | `testdb` | `tester` / `tester123` |
+
+Testy jednostkowe działają bez bazy: `npm run build`, potem
+`cargo test --workspace`. Testy integracyjne `sondasql-mysql` potrzebują
+obu działających baz DBDock i uruchamia się je przez
+`cargo test -p sondasql-mysql -- --ignored`. Odczytują porty i dane
+logowania z `config.toml` DBDock, więc zmienione ustawienia DBDock też
+działają. Zobacz [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Plany
+
+- [x] Repozytorium, CI i workflow wydań
+- [x] Główne okno, ustawienia (język, motyw)
+- [x] Menedżer sesji z hasłami w systemowym magazynie haseł
+- [x] Połączenie i drzewo obiektów
+- [x] Karta Dane ze stronicowaniem, sortowaniem i filtrem
+- [x] Karta Zapytanie z podświetlaniem, wieloma wynikami i anulowaniem
+- [x] Karta Struktura
+- [x] Edycja danych po kluczu głównym
+- [x] Eksport do CSV i SQL
+- [x] Eksport całych tabel i baz
+- [x] Historia, autouzupełnianie, pierwsze wydanie `v0.1.0`
+- [x] Nowy interfejs na Tauri 2: karty, wiele edytorów zapytań,
+      motywy zgodne z systemem
+
+Później: PostgreSQL, SQLite, MS SQL Server, Firebird / InterBase, MongoDB,
+Redis, tunel SSH, import zrzutu.
+
+## Współtworzenie
+
+Zobacz [CONTRIBUTING.md](CONTRIBUTING.md) i
+[Kodeks postępowania](CODE_OF_CONDUCT.md). Problemy bezpieczeństwa:
+[SECURITY.md](SECURITY.md).
+
+## Licencja
+
+Do wyboru jedna z licencji:
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
+- licencja MIT ([LICENSE-MIT](LICENSE-MIT))

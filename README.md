@@ -6,6 +6,8 @@
 
 **A lightweight, fast database client for MariaDB and MySQL.**
 
+English | [Polski](README.pl.md)
+
 [![CI](https://github.com/Pascold/SondaSQL/actions/workflows/ci.yml/badge.svg)](https://github.com/Pascold/SondaSQL/actions/workflows/ci.yml)
 [![Latest release](https://img.shields.io/github/v/release/Pascold/SondaSQL?sort=semver)](https://github.com/Pascold/SondaSQL/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/Pascold/SondaSQL/total)](https://github.com/Pascold/SondaSQL/releases)
