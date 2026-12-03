@@ -3767,7 +3767,7 @@ dependencies = [
 
 [[package]]
 name = "sondasql"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -3783,7 +3783,7 @@ dependencies = [
 
 [[package]]
 name = "sondasql-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "directories",
  "keyring",
@@ -3799,7 +3799,7 @@ dependencies = [
 
 [[package]]
 name = "sondasql-mysql"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "directories",
  "mysql_async",

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-03
+
 ### Added
 
 - `sondasql.log` in the data folder keeps the warnings of the last run, for
@@ -197,6 +199,7 @@ Everything SondaSQL could do before is still there.
 - Release builds for Windows x86_64, Linux x86_64 and macOS (x86_64,
   aarch64) with SHA-256 checksums and build provenance attestations.
 
-[Unreleased]: https://github.com/Pascold/SondaSQL/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/Pascold/SondaSQL/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/Pascold/SondaSQL/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/Pascold/SondaSQL/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/Pascold/SondaSQL/releases/tag/v0.1.0
