@@ -23,6 +23,13 @@ Everything SondaSQL could do before is still there.
 - Closing a tab or disconnecting with unsaved changes in the Data tab asks
   first, as quitting already did.
 - The status bar shows the rows and the time of the active tab.
+- Rows are selected with a click, Shift+click or Ctrl+click on any cell,
+  not only on the row numbers.
+- A right click on a session in the session manager offers Open, Duplicate
+  and Delete.
+- **Ctrl+F** searches and replaces in the query editor.
+- After `CREATE`, `ALTER`, `DROP` or `RENAME` in a query tab, the tree shows
+  the changed tables without F5.
 
 ### Changed
 

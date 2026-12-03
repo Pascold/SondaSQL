@@ -175,7 +175,8 @@ says so in the status bar and keeps the old file as `config.toml.bak`.
 | **Ctrl+H** | Query history |
 | **Ctrl+O** | Session manager |
 | **Ctrl+C** | Copy the selected cell or rows |
-| **Click**, **Shift+click**, **Ctrl+click** on a row number | Select rows |
+| **Click**, **Shift+click**, **Ctrl+click** on a cell or row number | Select rows |
+| **Ctrl+F** | Search and replace in the query editor |
 | **Ctrl+,** | Settings (language, theme) |
 | **Ctrl+Q** | Quit |
 | **Double-click**, **F2** or **Enter** on a cell | Edit it (Data tab); **Enter** keeps the text, **Esc** throws it away |
