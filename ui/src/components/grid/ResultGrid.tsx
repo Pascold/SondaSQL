@@ -93,11 +93,29 @@ export function ResultGrid({ result, sort, firstRowNumber = 1, editing, onSelect
     }
   };
 
-  const selectCell = (row: number, column: number) => {
-    setSelected(new Set());
-    setAnchor(row);
+  /** A click on a cell selects it and its row; with Shift the rows from
+   *  the last click, with Ctrl (Cmd) one more row, as on row numbers. */
+  const selectCell = (row: number, column: number, event?: React.MouseEvent) => {
+    const command = event ? event.ctrlKey || event.metaKey : false;
+    if (event?.shiftKey && anchor !== null) {
+      const next = command ? new Set(selected) : new Set<number>();
+      for (let i = Math.min(anchor, row); i <= Math.max(anchor, row); i++) next.add(i);
+      setSelected(next);
+    } else if (command) {
+      const next = new Set(selected);
+      if (!next.delete(row)) next.add(row);
+      setSelected(next);
+      setAnchor(row);
+    } else {
+      setSelected(new Set([row]));
+      setAnchor(row);
+    }
     setCell([row, column]);
   };
+
+  /** One row with a selected cell copies the cell; more rows, or rows
+   *  picked by their numbers, copy the rows. */
+  const copiesCell = cell !== null && selected.size <= 1;
 
   const copy = useCallback(
     (what: CopyWhat) => {
@@ -112,8 +130,11 @@ export function ResultGrid({ result, sort, firstRowNumber = 1, editing, onSelect
   // Copying works on loaded rows; new rows are not saved yet.
   const loaded = (row: number) => row < result.rowCount;
   const copySelection = () => {
-    if (selected.size > 0) copy({ kind: "rows", rows: [...selected].filter(loaded).sort((a, b) => a - b) });
-    else if (cell && loaded(cell[0])) copy({ kind: "cell", row: cell[0], column: cell[1] });
+    if (copiesCell) {
+      if (loaded(cell[0])) copy({ kind: "cell", row: cell[0], column: cell[1] });
+    } else if (selected.size > 0) {
+      copy({ kind: "rows", rows: [...selected].filter(loaded).sort((a, b) => a - b) });
+    }
   };
 
   // Enter or Esc end the edit, and then the field loses the focus too:
@@ -294,7 +315,7 @@ export function ResultGrid({ result, sort, firstRowNumber = 1, editing, onSelect
                         <div
                           key={header.id}
                           onMouseDown={(event) => {
-                            if (event.button === 0 && !editingHere) selectCell(index, column);
+                            if (event.button === 0 && !editingHere) selectCell(index, column, event);
                           }}
                           onDoubleClick={() => startEdit(index, column)}
                           onContextMenu={() => {
@@ -392,7 +413,8 @@ export function ResultGrid({ result, sort, firstRowNumber = 1, editing, onSelect
           onSelect={() => cell && copy({ kind: "cell", row: cell[0], column: cell[1] })}
         >
           {t("data.copy_value")}
-          {selected.size === 0 && <ContextMenuShortcut>{shortcutLabel("Ctrl+C")}</ContextMenuShortcut>}
+          {copiesCell && <ContextMenuShortcut>{shortcutLabel("Ctrl+C")}</ContextMenuShortcut>}
+
         </ContextMenuItem>
         <ContextMenuItem
           disabled={menuRow === null || !loaded(menuRow)}
@@ -400,9 +422,13 @@ export function ResultGrid({ result, sort, firstRowNumber = 1, editing, onSelect
         >
           {t("data.copy_row")}
         </ContextMenuItem>
-        <ContextMenuItem disabled={selected.size === 0} onSelect={copySelection}>
+        <ContextMenuItem
+          disabled={selected.size === 0}
+          onSelect={() => copy({ kind: "rows", rows: [...selected].filter(loaded).sort((a, b) => a - b) })}
+        >
           {t("data.copy_selection")}
-          {selected.size > 0 && <ContextMenuShortcut>{shortcutLabel("Ctrl+C")}</ContextMenuShortcut>}
+          {!copiesCell && selected.size > 0 && <ContextMenuShortcut>{shortcutLabel("Ctrl+C")}</ContextMenuShortcut>}
+
         </ContextMenuItem>
         <ContextMenuItem disabled={result.rowCount === 0} onSelect={() => copy({ kind: "all" })}>
           {t("data.copy_all")}
