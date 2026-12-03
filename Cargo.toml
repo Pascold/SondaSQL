@@ -1,9 +1,6 @@
 [workspace]
 resolver = "2"
 members = ["crates/*", "src-tauri"]
-# `cargo build` without `--workspace` needs no Node: the Tauri crate embeds
-# the built frontend (`npm run build`) and is built on request.
-default-members = ["crates/*"]
 
 [workspace.package]
 version = "0.1.0"

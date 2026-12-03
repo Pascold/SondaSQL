@@ -1,6 +1,9 @@
 [package]
-name = "sondasql-tauri"
-description = "SondaSQL with the Tauri user interface"
+name = "sondasql"
+description = "Lightweight, fast database client for MariaDB and MySQL"
+readme = "../README.md"
+keywords = ["database", "sql", "mysql", "mariadb", "tauri"]
+categories = ["development-tools", "gui"]
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,8 +12,13 @@ repository.workspace = true
 authors.workspace = true
 publish.workspace = true
 
+# The library has its own name: a library and a binary both called
+# `sondasql` would write files of the same name on Windows.
+[lib]
+name = "sondasql_app"
+
 [[bin]]
-name = "sondasql-tauri"
+name = "sondasql"
 path = "src/main.rs"
 
 [build-dependencies]
@@ -23,7 +31,6 @@ sondasql-mysql = { version = "0.1.0", path = "../crates/sondasql-mysql" }
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
-tauri-plugin-window-state = "2"
 tracing = "0.1.41"
 tracing-subscriber = { version = "0.3.20", default-features = false, features = [
   "ansi",

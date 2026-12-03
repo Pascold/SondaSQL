@@ -289,7 +289,7 @@ impl Worker {
 
     /// Starts the runtime thread for a user interface that collects the
     /// events itself with [`Worker::events`]. `wake` is called after every
-    /// event, for example `egui::Context::request_repaint`.
+    /// event, for example to redraw the user interface.
     pub fn start_polled(
         drivers: Drivers,
         secrets: Arc<dyn SecretStore>,

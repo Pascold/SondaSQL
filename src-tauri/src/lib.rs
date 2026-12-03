@@ -1,36 +1,34 @@
-//! SondaSQL with the Tauri user interface. This crate is a thin layer: its
-//! commands call `sondasql_core` and hand the answers to the web view.
+//! SondaSQL: the desktop application. Its user interface is a web view
+//! (`ui/`); this crate is a thin layer whose commands call `sondasql_core`
+//! and hand the answers to the web view.
 
 mod commands;
 mod drivers;
 mod queries;
 mod results;
 mod sessions;
+mod window;
 mod worker;
 
 use std::collections::BTreeMap;
 
 use tauri::Manager;
-use tauri_plugin_window_state::StateFlags;
 
 /// Starts the application and blocks until it quits.
 pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
-        .plugin(
-            // The frontend shows the window once its theme is applied, so
-            // the visibility is not restored.
-            tauri_plugin_window_state::Builder::new()
-                .with_state_flags(StateFlags::all() - StateFlags::VISIBLE)
-                .build(),
-        )
         .manage(commands::AppState::load())
         .manage(worker::WorkerState::default())
         .manage(results::ResultStore::default())
         .manage(queries::QueryState::default())
         .manage(queries::HistoryState::load())
         .setup(|app| {
+            // The web view shows the window once its theme is applied.
+            if let Some(main) = app.get_webview_window("main") {
+                window::restore(&main);
+            }
             let handle = app.handle().clone();
             if let Err(error) = app.state::<worker::WorkerState>().start(handle) {
                 tracing::error!("cannot start the background runtime: {error}");
@@ -75,7 +73,13 @@ pub fn run() {
             queries::history_entries,
             queries::history_clear,
         ])
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { .. } = event {
+                window::save(window);
+            }
+        })
         .build(tauri::generate_context!());
+
     let app = match app {
         Ok(app) => app,
         Err(error) => {

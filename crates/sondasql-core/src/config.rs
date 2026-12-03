@@ -397,6 +397,38 @@ pub fn load_or_default(path: &Path) -> (AppConfig, Option<LoadProblem>) {
     }
 }
 
+/// Size and position of the main window, kept in `window.toml` so the
+/// window opens where it was closed. Sizes and positions are in logical
+/// pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct WindowState {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub maximized: bool,
+}
+
+impl WindowState {
+    /// The saved state; `None` if there is none or it cannot be read
+    /// (the window then opens with its default size).
+    pub fn load(path: &Path) -> Option<Self> {
+        let text = std::fs::read_to_string(path).ok()?;
+        let state: Self = toml::from_str(&text)
+            .map_err(|e| tracing::warn!("ignoring {}: {e}", path.display()))
+            .ok()?;
+        (state.width >= 100.0
+            && state.height >= 100.0
+            && state.x.is_finite()
+            && state.y.is_finite())
+        .then_some(state)
+    }
+
+    pub fn save(&self, path: &Path) -> Result<(), ConfigError> {
+        write_atomic(path, toml::to_string(self)?.as_bytes())
+    }
+}
+
 /// Copies a configuration file that could not be read next to it
 /// (`config.toml.bak`), so saving new settings does not lose it.
 pub fn back_up(path: &Path) -> Result<PathBuf, ConfigError> {
@@ -511,6 +543,32 @@ mod tests {
             std::fs::read_to_string(backup).unwrap(),
             std::fs::read_to_string(&path).unwrap()
         );
+    }
+
+    #[test]
+    fn window_state_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("window.toml");
+        assert_eq!(WindowState::load(&path), None);
+        let state = WindowState {
+            x: -1200.0,
+            y: 40.5,
+            width: 1280.0,
+            height: 800.0,
+            maximized: true,
+        };
+        state.save(&path).unwrap();
+        assert_eq!(WindowState::load(&path), Some(state));
+        // A tiny or broken window is not restored.
+        WindowState {
+            width: 10.0,
+            ..state
+        }
+        .save(&path)
+        .unwrap();
+        assert_eq!(WindowState::load(&path), None);
+        std::fs::write(&path, "width = [").unwrap();
+        assert_eq!(WindowState::load(&path), None);
     }
 
     #[test]

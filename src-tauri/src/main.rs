@@ -8,5 +8,5 @@ fn main() {
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn")),
         )
         .init();
-    sondasql_tauri::run();
+    sondasql_app::run();
 }

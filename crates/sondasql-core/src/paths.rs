@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 /// development and portable setups).
 pub const HOME_ENV: &str = "SONDASQL_HOME";
 
-/// All files live in one directory: `config.toml` and `window.ron`.
+/// All files live in one directory: `config.toml`, `history.toml` and
+/// `window.toml`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppPaths {
     base: PathBuf,
@@ -40,9 +41,9 @@ impl AppPaths {
         self.base.join("history.toml")
     }
 
-    /// Window size and position, written by eframe.
+    /// Window size and position, see [`crate::config::WindowState`].
     pub fn window_file(&self) -> PathBuf {
-        self.base.join("window.ron")
+        self.base.join("window.toml")
     }
 }
 
@@ -55,6 +56,6 @@ mod tests {
         let paths = AppPaths::new("/data");
         assert_eq!(paths.base(), Path::new("/data"));
         assert_eq!(paths.config_file(), Path::new("/data/config.toml"));
-        assert_eq!(paths.window_file(), Path::new("/data/window.ron"));
+        assert_eq!(paths.window_file(), Path::new("/data/window.toml"));
     }
 }
