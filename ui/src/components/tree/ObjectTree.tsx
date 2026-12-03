@@ -253,6 +253,7 @@ function Row({
   detail,
   className,
   onContextMenu,
+  style,
   ...rest
 }: RowProps) {
   return (
@@ -275,7 +276,8 @@ function Row({
         selected ? "bg-sidebar-accent text-sidebar-accent-foreground" : "hover:bg-sidebar-accent/50",
         className,
       )}
-      style={{ paddingLeft: indent(depth) }}
+      // A context menu trigger passes its own style; the indent stays.
+      style={{ ...style, paddingLeft: indent(depth) }}
       {...rest}
     >
       {leaf ? (
