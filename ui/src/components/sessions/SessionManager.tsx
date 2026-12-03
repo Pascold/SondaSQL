@@ -1,4 +1,4 @@
-import { CircleCheck, CircleX, Copy, Eye, EyeOff, Loader2, Plus, Server, Trash2 } from "lucide-react";
+import { CircleCheck, CircleX, Copy, Eye, EyeOff, Loader2, Plug, Plus, Server, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
@@ -13,6 +13,13 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuSeparator,
+  ContextMenuTrigger,
+} from "@/components/ui/context-menu";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -308,11 +315,16 @@ export function SessionManager() {
                 )}
                 {sessions.map((session) => {
                   const selected = draft?.session.id === session.id;
+                  // The menu works on the session in the form; a right click
+                  // selects it first (asking about unsaved changes).
+                  const ready = selected && draft !== null;
                   return (
+                    <ContextMenu key={session.id}>
+                    <ContextMenuTrigger asChild>
                     <button
-                      key={session.id}
                       type="button"
                       onClick={() => !selected && leave({ kind: "select", id: session.id })}
+                      onContextMenu={() => !selected && leave({ kind: "select", id: session.id })}
                       onDoubleClick={() => selected && openSession()}
                       title={t("sessions.open_hint")}
                       className={cn(
@@ -324,7 +336,25 @@ export function SessionManager() {
                       <span className="min-w-0 flex-1 truncate">{session.name}</span>
                       {selected && dirty && <span className="size-1.5 shrink-0 rounded-full bg-warning" />}
                     </button>
+                    </ContextMenuTrigger>
+                    <ContextMenuContent>
+                      <ContextMenuItem disabled={!ready || connecting} onSelect={() => openSession()}>
+                        <Plug />
+                        {t("sessions.open")}
+                      </ContextMenuItem>
+                      <ContextMenuItem disabled={!ready || dirty} onSelect={() => duplicate().catch(showError)}>
+                        <Copy />
+                        {t("sessions.duplicate")}
+                      </ContextMenuItem>
+                      <ContextMenuSeparator />
+                      <ContextMenuItem variant="destructive" disabled={!ready} onSelect={() => setDeleteAsked(true)}>
+                        <Trash2 />
+                        {t("sessions.delete")}
+                      </ContextMenuItem>
+                    </ContextMenuContent>
+                    </ContextMenu>
                   );
+
                 })}
                 {draft && !draft.original && (
                   <div className="flex items-center gap-2 rounded-md bg-sidebar-accent px-2 py-1.5 italic">
