@@ -9,6 +9,7 @@
 pub mod clipboard;
 pub mod config;
 pub mod drivers;
+pub mod dump;
 pub mod edit;
 pub mod export;
 pub mod history;

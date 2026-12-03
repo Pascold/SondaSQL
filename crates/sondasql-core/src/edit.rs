@@ -18,6 +18,23 @@ pub trait Dialect: Send + Sync {
     fn single_row_suffix(&self) -> &'static str {
         ""
     }
+
+    /// Written at the start of a dump, for example to switch off foreign key
+    /// checks while it loads.
+    fn dump_prologue(&self) -> String {
+        String::new()
+    }
+
+    /// Written at the end of a dump.
+    fn dump_epilogue(&self) -> String {
+        String::new()
+    }
+
+    /// The `CREATE` statement of a procedure or function as the database's
+    /// client reads it in a script.
+    fn routine_in_script(&self, create: &str) -> String {
+        format!("{create};\n")
+    }
 }
 
 /// One change to one row. Keys are the primary key columns with the

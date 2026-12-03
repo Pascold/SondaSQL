@@ -1,0 +1,731 @@
+//! Exports of whole tables and databases. Rows are read a chunk at a time
+//! and written at once, so a large database never sits in memory; the
+//! export reports its progress and stops when it is cancelled.
+
+use std::io::Write;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use serde::{Deserialize, Serialize};
+
+use crate::edit::{primary_key, Dialect};
+use crate::export::{self, CsvOptions};
+use crate::{Connection, DbObject, ObjectKind, PageQuery, SortOrder, TableStructure};
+
+/// Rows read from the server at once.
+const CHUNK: u64 = 1000;
+
+/// What an SQL export writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DumpContent {
+    #[default]
+    StructureAndData,
+    /// `CREATE` statements only.
+    Structure,
+    /// `INSERT` statements only.
+    Data,
+}
+
+impl DumpContent {
+    fn structure(self) -> bool {
+        self != DumpContent::Data
+    }
+
+    fn data(self) -> bool {
+        self != DumpContent::Structure
+    }
+}
+
+/// How an SQL export is written.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DumpOptions {
+    pub content: DumpContent,
+    /// Tables and views to write; empty means all of them.
+    pub objects: Vec<String>,
+    /// Write procedures and functions too.
+    pub routines: bool,
+    /// `DROP … IF EXISTS` before every `CREATE`.
+    pub drop_objects: bool,
+    /// Start with `CREATE DATABASE IF NOT EXISTS` and `USE`.
+    pub create_database: bool,
+    pub rows_per_insert: usize,
+}
+
+impl Default for DumpOptions {
+    fn default() -> Self {
+        Self {
+            content: DumpContent::StructureAndData,
+            objects: Vec::new(),
+            routines: true,
+            drop_objects: true,
+            create_database: false,
+            rows_per_insert: 100,
+        }
+    }
+}
+
+/// An export of whole objects to a file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum ExportJob {
+    /// Tables, views and routines of a database as an SQL script.
+    Sql {
+        database: String,
+        options: DumpOptions,
+    },
+    /// Every row of one table or view as CSV.
+    Csv {
+        database: String,
+        table: String,
+        options: CsvOptions,
+    },
+}
+
+/// How far an export is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportProgress {
+    /// The object being written.
+    pub object: String,
+    /// Objects finished, of `total`.
+    pub done: usize,
+    pub total: usize,
+    /// Rows written so far.
+    pub rows: u64,
+}
+
+/// What a finished export wrote.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportSummary {
+    pub objects: usize,
+    pub rows: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ExportError {
+    #[error("cancelled")]
+    Cancelled,
+    #[error("{0}")]
+    Failed(String),
+}
+
+impl From<std::io::Error> for ExportError {
+    fn from(error: std::io::Error) -> Self {
+        ExportError::Failed(error.to_string())
+    }
+}
+
+impl From<crate::Error> for ExportError {
+    fn from(error: crate::Error) -> Self {
+        ExportError::Failed(error.to_string())
+    }
+}
+
+/// Runs `job` over `connection`, writing to `out`. `progress` hears about
+/// every object and chunk; once `cancelled` is set the export stops.
+pub async fn run(
+    connection: &mut dyn Connection,
+    dialect: &dyn Dialect,
+    job: &ExportJob,
+    out: &mut dyn Write,
+    progress: &mut dyn FnMut(ExportProgress),
+    cancelled: &AtomicBool,
+) -> Result<ExportSummary, ExportError> {
+    let mut export = Export {
+        connection,
+        dialect,
+        out,
+        progress,
+        cancelled,
+        done: 0,
+        total: 0,
+        rows: 0,
+    };
+    match job {
+        ExportJob::Sql { database, options } => export.sql(database, options).await,
+        ExportJob::Csv {
+            database,
+            table,
+            options,
+        } => export.csv(database, table, options).await,
+    }
+}
+
+struct Export<'a> {
+    connection: &'a mut dyn Connection,
+    dialect: &'a dyn Dialect,
+    out: &'a mut dyn Write,
+    progress: &'a mut dyn FnMut(ExportProgress),
+    cancelled: &'a AtomicBool,
+    done: usize,
+    total: usize,
+    rows: u64,
+}
+
+impl Export<'_> {
+    fn report(&mut self, object: &str) -> Result<(), ExportError> {
+        if self.cancelled.load(Ordering::SeqCst) {
+            return Err(ExportError::Cancelled);
+        }
+        (self.progress)(ExportProgress {
+            object: object.to_owned(),
+            done: self.done,
+            total: self.total,
+            rows: self.rows,
+        });
+        Ok(())
+    }
+
+    fn summary(&mut self) -> Result<ExportSummary, ExportError> {
+        self.out.flush()?;
+        Ok(ExportSummary {
+            objects: self.done,
+            rows: self.rows,
+        })
+    }
+
+    async fn sql(
+        &mut self,
+        database: &str,
+        options: &DumpOptions,
+    ) -> Result<ExportSummary, ExportError> {
+        let objects = self.connection.list_objects(database).await?;
+        let chosen =
+            |o: &&DbObject| options.objects.is_empty() || options.objects.contains(&o.name);
+        let of_kind = |kind: ObjectKind| -> Vec<DbObject> {
+            objects
+                .iter()
+                .filter(|o| o.kind == kind)
+                .filter(chosen)
+                .cloned()
+                .collect()
+        };
+        let tables = of_kind(ObjectKind::Table);
+        let views = if options.content.structure() {
+            of_kind(ObjectKind::View)
+        } else {
+            Vec::new()
+        };
+        let routines: Vec<DbObject> = if options.routines && options.content.structure() {
+            objects
+                .iter()
+                .filter(|o| matches!(o.kind, ObjectKind::Procedure | ObjectKind::Function))
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
+        };
+        self.total = tables.len() + views.len() + routines.len();
+
+        let q = |name: &str| self.dialect.quote_identifier(name);
+        let content = match options.content {
+            DumpContent::StructureAndData => "structure and data",
+            DumpContent::Structure => "structure",
+            DumpContent::Data => "data",
+        };
+        let header = format!(
+            "-- SondaSQL export of the database {}\n-- Server: {}\n-- Content: {content}\n\n{}",
+            q(database),
+            self.connection.server_info(),
+            self.dialect.dump_prologue()
+        );
+        self.out.write_all(header.as_bytes())?;
+        if options.create_database {
+            let name = q(database);
+            write!(
+                self.out,
+                "\nCREATE DATABASE IF NOT EXISTS {name};\nUSE {name};\n"
+            )?;
+        }
+
+        for table in &tables {
+            self.report(&table.name)?;
+            write!(self.out, "\n-- Table {}\n", q(&table.name))?;
+            if options.content.structure() {
+                let create = self
+                    .connection
+                    .create_statement(database, &table.name, ObjectKind::Table)
+                    .await?;
+                if options.drop_objects {
+                    writeln!(self.out, "DROP TABLE IF EXISTS {};", q(&table.name))?;
+                }
+                writeln!(self.out, "{create};")?;
+            }
+            if options.content.data() {
+                self.rows_of(database, &table.name, |export, rows| {
+                    let text = export::inserts(
+                        export.dialect,
+                        None,
+                        &table.name,
+                        rows,
+                        options.rows_per_insert,
+                    );
+                    export.out.write_all(text.as_bytes())
+                })
+                .await?;
+            }
+            self.done += 1;
+        }
+        for view in &views {
+            self.report(&view.name)?;
+            let create = self
+                .connection
+                .create_statement(database, &view.name, ObjectKind::View)
+                .await?;
+            write!(self.out, "\n-- View {}\n", q(&view.name))?;
+            if options.drop_objects {
+                writeln!(self.out, "DROP VIEW IF EXISTS {};", q(&view.name))?;
+            }
+            writeln!(self.out, "{create};")?;
+            self.done += 1;
+        }
+        for routine in &routines {
+            self.report(&routine.name)?;
+            let create = self
+                .connection
+                .create_statement(database, &routine.name, routine.kind)
+                .await?;
+            let word = if routine.kind == ObjectKind::Procedure {
+                "PROCEDURE"
+            } else {
+                "FUNCTION"
+            };
+            write!(
+                self.out,
+                "\n-- {} {}\n",
+                word.to_lowercase(),
+                q(&routine.name)
+            )?;
+            if options.drop_objects {
+                writeln!(self.out, "DROP {word} IF EXISTS {};", q(&routine.name))?;
+            }
+            self.out
+                .write_all(self.dialect.routine_in_script(&create).as_bytes())?;
+            self.done += 1;
+        }
+        write!(self.out, "\n{}", self.dialect.dump_epilogue())?;
+        self.summary()
+    }
+
+    async fn csv(
+        &mut self,
+        database: &str,
+        table: &str,
+        options: &CsvOptions,
+    ) -> Result<ExportSummary, ExportError> {
+        self.total = 1;
+        self.report(table)?;
+        let mut first = true;
+        self.rows_of(database, table, |export, rows| {
+            // The header and the byte order mark come once, at the start.
+            let chunk = CsvOptions {
+                header: options.header && first,
+                bom: options.bom && first,
+                ..options.clone()
+            };
+            first = false;
+            export.out.write_all(export::csv(rows, &chunk).as_bytes())
+        })
+        .await?;
+        self.done = 1;
+        self.summary()
+    }
+
+    /// Reads every row of `table` a chunk at a time, in the order of its
+    /// primary key when it has a single-column one, and hands each chunk to
+    /// `write`.
+    async fn rows_of(
+        &mut self,
+        database: &str,
+        table: &str,
+        mut write: impl FnMut(&mut Self, &crate::ResultSet) -> std::io::Result<()>,
+    ) -> Result<(), ExportError> {
+        let indexes = self
+            .connection
+            .table_indexes(database, table)
+            .await
+            .unwrap_or_default();
+        let structure = TableStructure {
+            indexes,
+            ..TableStructure::default()
+        };
+        let order = primary_key(&structure)
+            .filter(|key| key.len() == 1)
+            .map(|key| SortOrder {
+                column: key[0].clone(),
+                descending: false,
+            });
+        let mut offset = 0;
+        loop {
+            let query = PageQuery {
+                database: database.to_owned(),
+                table: table.to_owned(),
+                filter: None,
+                order: order.clone(),
+                offset,
+                limit: CHUNK,
+            };
+            let page = match self.connection.select_page(&query).await {
+                Ok(page) => page,
+                // A query stopped by a cancel fails; that is the cancel.
+                Err(_) if self.cancelled.load(Ordering::SeqCst) => {
+                    return Err(ExportError::Cancelled)
+                }
+                Err(error) => return Err(error.into()),
+            };
+            write(self, &page.rows)?;
+            self.rows += page.rows.rows.len() as u64;
+            self.report(table)?;
+            if !page.has_more {
+                return Ok(());
+            }
+            offset += CHUNK;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use super::*;
+    use crate::{
+        BoxFuture, Column, ColumnInfo, Error, ForeignKeyInfo, IndexInfo, Page, Product,
+        QueryOutcome, ResultSet, ServerInfo, Value,
+    };
+
+    /// A database with tables `a` (2500 rows, key `id`) and `b` (no
+    /// rows), the view `v` and the procedure `p`.
+    struct Fake {
+        info: ServerInfo,
+        queries: Mutex<Vec<PageQuery>>,
+    }
+
+    impl Fake {
+        fn new() -> Self {
+            Self {
+                info: ServerInfo {
+                    product: Product::MariaDb,
+                    version: "11.4".into(),
+                    version_string: "11.4".into(),
+                    tls: false,
+                },
+                queries: Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    struct Plain;
+
+    impl Dialect for Plain {
+        fn quote_identifier(&self, name: &str) -> String {
+            format!("`{name}`")
+        }
+
+        fn literal(&self, value: &Value) -> String {
+            value.to_text()
+        }
+
+        fn dump_prologue(&self) -> String {
+            "PROLOGUE;\n".into()
+        }
+
+        fn routine_in_script(&self, create: &str) -> String {
+            format!("DELIMITER ;;\n{create} ;;\nDELIMITER ;\n")
+        }
+    }
+
+    impl Connection for Fake {
+        fn server_info(&self) -> &ServerInfo {
+            &self.info
+        }
+
+        fn list_databases(&mut self) -> BoxFuture<'_, Result<Vec<String>, Error>> {
+            Box::pin(async { Ok(vec!["db".into()]) })
+        }
+
+        fn list_objects<'a>(
+            &'a mut self,
+            _: &'a str,
+        ) -> BoxFuture<'a, Result<Vec<DbObject>, Error>> {
+            let object = |name: &str, kind| DbObject {
+                name: name.into(),
+                kind,
+            };
+            Box::pin(async move {
+                Ok(vec![
+                    object("a", ObjectKind::Table),
+                    object("b", ObjectKind::Table),
+                    object("v", ObjectKind::View),
+                    object("p", ObjectKind::Procedure),
+                ])
+            })
+        }
+
+        fn select_page<'a>(
+            &'a mut self,
+            query: &'a PageQuery,
+        ) -> BoxFuture<'a, Result<Page, Error>> {
+            self.queries.lock().unwrap().push(query.clone());
+            let total = if query.table == "a" { 2500 } else { 0 };
+            let from = query.offset.min(total);
+            let to = (query.offset + query.limit).min(total);
+            Box::pin(async move {
+                Ok(Page {
+                    rows: ResultSet {
+                        columns: vec![Column {
+                            name: "id".into(),
+                            type_name: "INT".into(),
+                        }],
+                        rows: (from..to).map(|i| vec![Value::UInt(i)]).collect(),
+                    },
+                    has_more: to < total,
+                })
+            })
+        }
+
+        fn connection_id(&self) -> u64 {
+            1
+        }
+
+        fn use_database<'a>(&'a mut self, _: &'a str) -> BoxFuture<'a, Result<(), Error>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn execute<'a>(
+            &'a mut self,
+            _: &'a str,
+            _: usize,
+        ) -> BoxFuture<'a, Result<Vec<QueryOutcome>, Error>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn database_columns<'a>(
+            &'a mut self,
+            _: &'a str,
+        ) -> BoxFuture<'a, Result<Vec<(String, String)>, Error>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn table_columns<'a>(
+            &'a mut self,
+            _: &'a str,
+            _: &'a str,
+        ) -> BoxFuture<'a, Result<Vec<ColumnInfo>, Error>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn table_indexes<'a>(
+            &'a mut self,
+            _: &'a str,
+            table: &'a str,
+        ) -> BoxFuture<'a, Result<Vec<IndexInfo>, Error>> {
+            let indexes = if table == "a" {
+                vec![IndexInfo {
+                    name: "PRIMARY".into(),
+                    primary: true,
+                    unique: true,
+                    method: "BTREE".into(),
+                    columns: vec!["id".into()],
+                }]
+            } else {
+                Vec::new()
+            };
+            Box::pin(async move { Ok(indexes) })
+        }
+
+        fn table_foreign_keys<'a>(
+            &'a mut self,
+            _: &'a str,
+            _: &'a str,
+        ) -> BoxFuture<'a, Result<Vec<ForeignKeyInfo>, Error>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn create_statement<'a>(
+            &'a mut self,
+            _: &'a str,
+            name: &'a str,
+            kind: ObjectKind,
+        ) -> BoxFuture<'a, Result<String, Error>> {
+            let text = format!("CREATE {kind:?} `{name}`");
+            Box::pin(async move { Ok(text) })
+        }
+
+        fn close(self: Box<Self>) -> BoxFuture<'static, Result<(), Error>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    fn export(
+        job: ExportJob,
+        cancel_after: Option<usize>,
+    ) -> (
+        Result<ExportSummary, ExportError>,
+        String,
+        Vec<ExportProgress>,
+        Fake,
+    ) {
+        let mut fake = Fake::new();
+        let mut out = Vec::new();
+        let mut seen = Vec::new();
+        let cancelled = AtomicBool::new(false);
+        let result = {
+            let mut progress = |p: ExportProgress| {
+                seen.push(p);
+                if cancel_after.is_some_and(|n| seen.len() >= n) {
+                    cancelled.store(true, Ordering::SeqCst);
+                }
+            };
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap();
+            runtime.block_on(run(
+                &mut fake,
+                &Plain,
+                &job,
+                &mut out,
+                &mut progress,
+                &cancelled,
+            ))
+        };
+        (result, String::from_utf8(out).unwrap(), seen, fake)
+    }
+
+    #[test]
+    fn whole_database_with_structure_and_data() {
+        let job = ExportJob::Sql {
+            database: "db".into(),
+            options: DumpOptions {
+                rows_per_insert: 1000,
+                ..DumpOptions::default()
+            },
+        };
+        let (result, text, progress, fake) = export(job, None);
+        assert_eq!(
+            result.unwrap(),
+            ExportSummary {
+                objects: 4,
+                rows: 2500
+            }
+        );
+        assert!(text.starts_with("-- SondaSQL export of the database `db`"));
+        assert!(text.contains("PROLOGUE;\n"));
+        assert!(text.contains("DROP TABLE IF EXISTS `a`;\nCREATE Table `a`;\n"));
+        assert_eq!(
+            text.matches("INSERT INTO `a`").count(),
+            3,
+            "1000 rows per statement"
+        );
+        assert!(text.contains("DROP VIEW IF EXISTS `v`;\nCREATE View `v`;"));
+        assert!(
+            text.contains("DROP PROCEDURE IF EXISTS `p`;\nDELIMITER ;;\nCREATE Procedure `p` ;;")
+        );
+        // Views come after every table they may read.
+        assert!(text.find("CREATE Table `b`").unwrap() < text.find("CREATE View `v`").unwrap());
+        // Rows are read a chunk at a time, in the order of the key.
+        let queries = fake.queries.lock().unwrap();
+        let offsets: Vec<u64> = queries
+            .iter()
+            .filter(|q| q.table == "a")
+            .map(|q| q.offset)
+            .collect();
+        assert_eq!(offsets, [0, 1000, 2000]);
+        assert_eq!(queries[0].order.as_ref().unwrap().column, "id");
+        assert!(queries.iter().any(|q| q.table == "b" && q.order.is_none()));
+        assert_eq!(progress.last().unwrap().rows, 2500);
+    }
+
+    #[test]
+    fn structure_only_and_chosen_tables() {
+        let job = ExportJob::Sql {
+            database: "db".into(),
+            options: DumpOptions {
+                content: DumpContent::Structure,
+                objects: vec!["b".into()],
+                routines: false,
+                drop_objects: false,
+                create_database: true,
+                rows_per_insert: 100,
+            },
+        };
+        let (result, text, _, fake) = export(job, None);
+        assert_eq!(result.unwrap().objects, 1);
+        assert!(text.contains("CREATE DATABASE IF NOT EXISTS `db`;\nUSE `db`;"));
+        assert!(text.contains("CREATE Table `b`;"));
+        assert!(!text.contains("`a`"));
+        assert!(!text.contains("DROP"));
+        assert!(!text.contains("INSERT"));
+        assert!(!text.contains("Procedure"));
+        assert!(fake.queries.lock().unwrap().is_empty(), "no rows read");
+    }
+
+    #[test]
+    fn data_only_has_no_create_statements() {
+        let job = ExportJob::Sql {
+            database: "db".into(),
+            options: DumpOptions {
+                content: DumpContent::Data,
+                ..DumpOptions::default()
+            },
+        };
+        let (result, text, _, _) = export(job, None);
+        assert_eq!(
+            result.unwrap(),
+            ExportSummary {
+                objects: 2,
+                rows: 2500
+            }
+        );
+        assert!(!text.contains("CREATE"));
+        assert!(!text.contains("DROP"));
+        assert!(text.contains("INSERT INTO `a`"));
+    }
+
+    #[test]
+    fn a_whole_table_as_csv() {
+        let job = ExportJob::Csv {
+            database: "db".into(),
+            table: "a".into(),
+            options: CsvOptions {
+                bom: true,
+                ..CsvOptions::default()
+            },
+        };
+        let (result, text, _, _) = export(job, None);
+        assert_eq!(result.unwrap().rows, 2500);
+        assert_eq!(text.matches('\u{feff}').count(), 1, "one byte order mark");
+        assert_eq!(text.matches("id\r\n").count(), 1, "one header");
+        assert_eq!(text.lines().count(), 2501);
+    }
+
+    #[test]
+    fn cancelling_stops_the_export() {
+        let job = ExportJob::Sql {
+            database: "db".into(),
+            options: DumpOptions::default(),
+        };
+        let (result, _, _, fake) = export(job, Some(2));
+        assert_eq!(result.unwrap_err(), ExportError::Cancelled);
+        assert!(fake.queries.lock().unwrap().len() < 3);
+    }
+
+    #[test]
+    fn jobs_as_json() {
+        let job: ExportJob = serde_json::from_str(
+            r#"{"kind":"sql","database":"db","options":{"content":"structure","objects":["a"]}}"#,
+        )
+        .unwrap();
+        let ExportJob::Sql { options, .. } = job else {
+            panic!("an SQL job");
+        };
+        assert_eq!(options.content, DumpContent::Structure);
+        assert!(options.routines, "defaults for the rest");
+    }
+}

@@ -24,6 +24,20 @@ impl Dialect for MySqlDialect {
     fn single_row_suffix(&self) -> &'static str {
         " LIMIT 1"
     }
+
+    fn dump_prologue(&self) -> String {
+        "SET NAMES utf8mb4;\nSET FOREIGN_KEY_CHECKS = 0;\n".into()
+    }
+
+    fn dump_epilogue(&self) -> String {
+        "SET FOREIGN_KEY_CHECKS = 1;\n".into()
+    }
+
+    /// Routine bodies contain `;`, so the script switches the delimiter,
+    /// as `mysqldump` does.
+    fn routine_in_script(&self, create: &str) -> String {
+        format!("DELIMITER ;;\n{create} ;;\nDELIMITER ;\n")
+    }
 }
 
 /// `value` as a literal. Texts with a backslash or a control character are
