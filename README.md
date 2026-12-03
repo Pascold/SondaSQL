@@ -20,8 +20,9 @@
 
 SondaSQL is a small, single-file desktop app for browsing and querying
 databases, in the spirit of HeidiSQL. It starts fast, never freezes while a
-query runs and needs no installer or runtime. You connect, pick a table and
-look at its data, or write SQL and run it.
+query runs and needs no installer: its window uses the web view the system
+already has. You connect, pick a table and look at its data, or write SQL
+and run it.
 
 ## Features
 
@@ -33,17 +34,20 @@ look at its data, or write SQL and run it.
 - **Object tree**: server, databases, tables, views, procedures and
   functions, loaded when a node is opened. **F5** refreshes the selected
   node. Several connections can be open at once. The server version and
-  variant (MariaDB or MySQL) are shown on connect.
+  variant (MariaDB or MySQL) are shown on connect. A click shows a node in
+  a preview tab that the next click replaces; a double click keeps it.
 - **Data tab**: browse a table or view page by page (1000 rows by default,
   changeable in the settings), sort by clicking a column header, filter with
   a `WHERE` condition and copy cells or rows. `NULL` is shown in grey
   italics, so it never looks like the text "NULL". Copied rows are
   tab-separated and paste into spreadsheets.
-- **Query tab**: SQL editor with syntax highlighting and line numbers. Run
-  everything, the selection or the statement under the cursor; statements
-  run in the database selected in the tree. Each result opens in its own
-  tab, with row count and time; `DELIMITER` works as in the `mysql` client.
-  Errors point to the line. A running query can be cancelled.
+- **Query tabs** (Ctrl+T opens one more): SQL editor with syntax
+  highlighting and line numbers. Run everything, the selection or the
+  statement under the cursor; statements run in the database chosen in the
+  tab (the one selected in the tree to start with). Each result opens in
+  its own tab, with row count and time; `DELIMITER` works as in the `mysql`
+  client. Errors point to the line and mark it in the editor. A running
+  query can be cancelled.
 - **Structure tab**: columns (type, null, default, extra, collation,
   comment), indexes, foreign keys and the highlighted `CREATE` statement of
   a table; columns and statement of a view; the statement of a procedure
@@ -52,6 +56,7 @@ look at its data, or write SQL and run it.
   delete rows. SondaSQL generates the `UPDATE`, `INSERT` and `DELETE`
   statements by primary key, shows them before saving and runs them in one
   transaction. Tables without a primary key and views are read-only.
+  Closing a tab or SondaSQL with unsaved changes asks first.
 - **Export**: the rows of the Data tab or a query result to CSV (comma,
   semicolon or tab, optionally with a BOM for Excel) or SQL `INSERT`
   statements, as a file or to the clipboard.
@@ -60,7 +65,9 @@ look at its data, or write SQL and run it.
 - **Name completion** (Ctrl+Space, or a dot after a table name): tables,
   columns and keywords of the database the editor runs in.
 - **Large tables** stay smooth: only the visible rows of the grid are drawn.
-- English and Polish UI, light and dark theme, one executable, no installer.
+- English and Polish UI, light and dark theme (following the system unless
+  you choose one), a side panel you can resize and hide (Ctrl+B), one
+  executable, no installer.
 
 ## Supported databases
 
@@ -79,8 +86,11 @@ needed.
 
 ## Requirements
 
-- Windows 10 or newer, macOS 11 or newer, or Linux with X11 or Wayland.
-- A graphics driver with OpenGL 2.0 or newer.
+- Windows 10 or newer with the Microsoft Edge WebView2 Runtime (part of
+  Windows 11 and of every up-to-date Windows 10).
+- macOS 10.15 or newer, on Apple Silicon or Intel.
+- Linux with WebKitGTK 4.1 (`libwebkit2gtk-4.1-0` on Debian and Ubuntu,
+  `webkit2gtk4.1` on Fedora).
 - A MariaDB or MySQL server you can reach over the network.
 
 ## Installation
@@ -92,10 +102,11 @@ Download the file for your system from the
 |---|---|
 | Windows x86_64 | `sondasql-vX.Y.Z-windows-x86_64.exe` |
 | Linux x86_64 | `sondasql-vX.Y.Z-linux-x86_64.tar.gz` |
-| macOS Apple Silicon | `sondasql-vX.Y.Z-macos-aarch64.tar.gz` |
-| macOS Intel | `sondasql-vX.Y.Z-macos-x86_64.tar.gz` |
+| macOS (Apple Silicon and Intel) | `sondasql-vX.Y.Z-macos-universal.dmg` |
+| macOS, the app without a disk image | `sondasql-vX.Y.Z-macos-universal.app.tar.gz` |
 
-There is no installer: put the executable anywhere and run it. Checksums are
+There is no installer: put the executable anywhere and run it (on macOS,
+drag **SondaSQL** from the disk image to *Applications*). Checksums are
 in `SHA256SUMS.txt`. Every release file also has a signed build provenance
 attestation, which proves it was built by this repository's release workflow.
 To check a download with the [GitHub CLI](https://cli.github.com/):
@@ -106,9 +117,10 @@ gh attestation verify sondasql-vX.Y.Z-windows-x86_64.exe --repo Pascold/SondaSQL
 
 - **Windows**: the binary is not code-signed yet, so SmartScreen may warn on
   the first start (*More info → Run anyway*).
-- **macOS**: the binary is not notarized. After unpacking, remove the
-  quarantine flag once: `xattr -d com.apple.quarantine ./sondasql`.
-- **Linux**: `tar xzf sondasql-*.tar.gz && ./sondasql-*/sondasql`.
+- **macOS**: the app is not notarized. After copying it, remove the
+  quarantine flag once: `xattr -dr com.apple.quarantine /Applications/SondaSQL.app`.
+- **Linux**: install WebKitGTK 4.1 (see [Requirements](#requirements)),
+  then `tar xzf sondasql-*.tar.gz && ./sondasql-*/sondasql`.
 
 ## Usage
 
@@ -116,12 +128,12 @@ gh attestation verify sondasql-vX.Y.Z-windows-x86_64.exe --repo Pascold/SondaSQL
 2. Click **New**, enter host, port, user and password, then **Test
    connection**. Save the session.
 3. Click **Open** (or double-click the session). The tree on the left lists
-   the databases of the server; the right side shows the details of the
-   selected node. **File > Disconnect** or the node's context menu closes
+   the databases of the server; a click on a node shows its details in a
+   tab. **File > Disconnect** or the node's context menu closes
    the connection.
 4. Expand a database and click a table. **Data** shows its rows,
    **Structure** its columns, indexes and foreign keys.
-5. Open the **Query** tab (Ctrl+T), write SQL and press **F9** to run it.
+5. Open a query tab (Ctrl+T), write SQL and press **F9** to run it.
    **Ctrl+Space** completes table and column names.
 
 > **Never use production credentials while you try SondaSQL.** Point it at a
@@ -138,7 +150,7 @@ gh attestation verify sondasql-vX.Y.Z-windows-x86_64.exe --repo Pascold/SondaSQL
 | Linux | `~/.config/sondasql` |
 
 It contains `config.toml` with the settings and the sessions,
-`history.toml` with the last 500 statements run, and `window.ron` with the
+`history.toml` with the last 500 statements run, and `window.toml` with the
 window size and position. Passwords are not stored
 there; they are in the system password store under the service name
 `SondaSQL`. Set the environment variable `SONDASQL_HOME` to use another
@@ -155,9 +167,11 @@ says so in the status bar and keeps the old file as `config.toml.bak`.
 | **Ctrl+F9** | Run the selection |
 | **Ctrl+Enter** | Run the statement under the cursor |
 | **Esc** (while running) | Cancel the running query |
-| **F5** | Refresh the selected tree node or the Data tab |
-| **Ctrl+Space** | Complete a table, column or keyword name in the editor |
-| **Ctrl+T** | Show the Query tab of the current connection |
+| **F5** | Refresh the Data or Structure tab, the names for completion in a query tab, or the selected tree node |
+| **Ctrl+Space** | Complete a table, column or keyword name in the editor; **Enter** or **Tab** takes it |
+| **Ctrl+T** | New query tab for the current connection |
+| **Ctrl+W** | Close the tab (asks first if it has unsaved changes) |
+| **Ctrl+B** | Show or hide the side panel |
 | **Ctrl+H** | Query history |
 | **Ctrl+O** | Session manager |
 | **Ctrl+C** | Copy the selected cell or rows |
@@ -220,21 +234,26 @@ meantime, nothing is saved. **Discard**, press **F5** and edit again.
 Tables of an engine without transactions, such as MyISAM, keep the
 statements that ran before the failing one.
 
-**Linux: the window does not open** — install the OpenGL and xkbcommon
-libraries of your distribution, for example `libgl1` and `libxkbcommon0` on
-Debian and Ubuntu.
+**Linux: the window does not open** — SondaSQL needs WebKitGTK 4.1:
+`sudo apt install libwebkit2gtk-4.1-0` on Debian and Ubuntu, `sudo dnf
+install webkit2gtk4.1` on Fedora.
+
+**Windows: the window stays empty** — the Microsoft Edge WebView2 Runtime
+is missing or broken. Install it from Microsoft (the "Evergreen" runtime).
 
 ## Building from source
 
 ```sh
 git clone https://github.com/Pascold/SondaSQL.git
 cd SondaSQL
-cargo build --release
+npm ci
+npm run tauri build
 ```
 
-The binary is `target/release/sondasql` (`sondasql.exe` on Windows). On
-Linux, install `libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev
-libxkbcommon-dev` first. Rust 1.95 or newer is required.
+The binary is `target/release/sondasql` (`sondasql.exe` on Windows), with
+the user interface inside; on macOS the build also makes `SondaSQL.app`
+and a disk image. Rust 1.95 or newer and Node.js 20 or newer are required.
+On Linux, install `libwebkit2gtk-4.1-dev librsvg2-dev` first.
 
 The workspace has these crates:
 
@@ -242,8 +261,7 @@ The workspace has these crates:
 |---|---|
 | `sondasql-core` | Everything that is not user interface: the `Driver` interface, settings, sessions, passwords, history, export, texts and the background worker |
 | `sondasql-mysql` | MariaDB and MySQL driver |
-| `sondasql` | The desktop application (egui) |
-| `sondasql-tauri` | The new Tauri user interface, in progress (`src-tauri/`, web view in `ui/`); see [CONTRIBUTING.md](CONTRIBUTING.md) to build it |
+| `sondasql` | The desktop application (`src-tauri/`): a thin layer of [Tauri 2](https://tauri.app) commands over `sondasql-core`; its user interface is in `ui/` (React, TypeScript, Tailwind CSS) |
 
 The application only knows `sondasql-core`. A new database is a new crate
 `sondasql-<database>` that implements `Driver`.
@@ -258,7 +276,8 @@ starts MariaDB and MySQL in Docker with one click. With its default settings:
 | MariaDB | 3306 | `testdb` | `tester` / `tester123` |
 | MySQL | 3307 | `testdb` | `tester` / `tester123` |
 
-Unit tests run without a database: `cargo test`. The integration tests of
+Unit tests run without a database: `npm run build`, then
+`cargo test --workspace`. The integration tests of
 `sondasql-mysql` need both DBDock databases running and are started with
 `cargo test -p sondasql-mysql -- --ignored`. They read the ports and the
 credentials from DBDock's `config.toml`, so changed DBDock settings work
@@ -276,8 +295,9 @@ too. See [CONTRIBUTING.md](CONTRIBUTING.md).
 - [x] Data editing by primary key
 - [x] Export to CSV and SQL
 - [x] History, autocompletion, first release `v0.1.0`
-- [ ] New user interface with Tauri 2 (every feature of the egui window is
-      there; the release build follows)
+- [x] New user interface with Tauri 2: tabs, several query editors,
+      themes that follow the system
+
 
 Later: PostgreSQL, SQLite, MS SQL Server, Firebird / InterBase, MongoDB,
 Redis, SSH tunnel, database dump and import.

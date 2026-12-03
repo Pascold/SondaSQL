@@ -7,25 +7,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+A new, modern user interface built with Tauri 2 replaces the egui window.
+Everything SondaSQL could do before is still there.
+
 ### Added
 
-- A new user interface built with Tauri 2 is in progress (`src-tauri`,
-  `ui`). It has the window with its menu, a side panel that can be resized
-  and hidden (**Ctrl+B**), tabs that close with **Ctrl+W**, the status bar,
-  the settings (language, theme, rows per page), the About window and
-  light and dark themes that follow the system. The session manager
-  (**Ctrl+O**), the object tree, the Data tab with editing, the query tabs
-  (**Ctrl+T**, CodeMirror) with completion and history, the Structure tab
-  and the export work as in the egui window; a click in the tree shows the node in a preview tab, a
-  double click keeps it. The Data tab draws only the visible rows, so
-  large pages scroll smoothly. It
-  shares the settings, sessions, passwords, texts and data folder with the
-  egui window, which is still the released one.
+- **Tabs** for tables, servers, databases and queries. A click in the tree
+  shows a node in a preview tab that the next click replaces; a double
+  click keeps it. **Ctrl+W** closes a tab.
+- **Several query editors**: **Ctrl+T** opens another one for the current
+  connection, and each tab chooses the database its statements run in.
+  The editor (CodeMirror) marks the line of an error until the text
+  changes, and **Tab** takes a suggested name like **Enter**.
+- A side panel that can be resized and hidden (**Ctrl+B**).
+- Closing a tab or disconnecting with unsaved changes in the Data tab asks
+  first, as quitting already did.
+- The status bar shows the rows and the time of the active tab.
 
 ### Changed
 
+- The user interface runs in the system web view: WebView2 on Windows,
+  WKWebView on macOS and WebKitGTK 4.1 on Linux, which must be installed
+  there. The executable is smaller (about 7 MB).
+- macOS gets one universal app for Apple Silicon and Intel, as a disk image
+  (`sondasql-vX.Y.Z-macos-universal.dmg`) and as an archive of the app,
+  instead of two archives with a bare binary.
 - The theme follows the system theme until another one is chosen in the
   settings.
+- The window size and position are kept in `window.toml` instead of
+  `window.ron`, so the window opens with its default size once after the
+  update.
+- The Polish question before saving edits no longer uses a wrong plural.
+
+### Removed
+
+- The egui window. Settings, sessions, saved passwords and the query
+  history stay where they were and are used by the new window.
 
 ## [0.1.0] - 2026-12-01
 

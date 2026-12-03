@@ -15,54 +15,37 @@ requests are all welcome. By participating you agree to follow the
 
 ## Development setup
 
-You need a stable Rust toolchain (see `rust-version` in `Cargo.toml`).
-
-On Linux, install the libraries eframe needs to build:
+You need a stable Rust toolchain (see `rust-version` in `Cargo.toml`) and
+Node.js 20 or newer. On Linux, install the WebKitGTK libraries:
 
 ```sh
-sudo apt-get install libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev
+sudo apt-get install libwebkit2gtk-4.1-dev librsvg2-dev
 ```
 
-Then:
+The application is built with [Tauri 2](https://tauri.app). Its Rust side
+is `src-tauri/`, a thin layer of commands over `sondasql-core`; everything
+that is not user interface (sessions, the worker, SQL handling, export)
+lives in the core. The user interface is in `ui/` (React, TypeScript,
+Tailwind CSS, shadcn/ui, TanStack Table, CodeMirror). Then:
 
 ```sh
-cargo run
+npm ci
+npm run tauri dev     # window with live reload of the user interface
+npm run tauri build   # target/release/sondasql(.exe)
 ```
 
 Set `SONDASQL_HOME` to a scratch folder to keep your real configuration out
 of the way while developing:
 
 ```sh
-SONDASQL_HOME=/tmp/sondasql-dev cargo run
+SONDASQL_HOME=/tmp/sondasql-dev npm run tauri dev
 ```
 
 `RUST_LOG=sondasql=debug` shows more log output in the terminal.
 
-### The new user interface (Tauri)
-
-A new user interface built with [Tauri 2](https://tauri.app) is in progress
-and will replace the egui one. Its Rust side is `src-tauri/`, a thin layer
-of commands over `sondasql-core`; the web view is in `ui/` (React,
-TypeScript, Tailwind CSS). It needs Node.js 20 or newer and, on Linux, the
-WebKitGTK libraries:
-
-```sh
-sudo apt-get install libwebkit2gtk-4.1-dev librsvg2-dev
-```
-
-Then:
-
-```sh
-npm ci
-npm run tauri dev                  # window with live reload of the web view
-npm run tauri build -- --no-bundle # target/release/sondasql-tauri(.exe)
-```
-
-The Tauri crate embeds the built web view, so `cargo clippy --workspace`
-and `cargo test --workspace` need `npm run build` first. Plain
-`cargo build`, `cargo run` and `cargo test` cover the other crates and need
-no Node.js. Texts of the web view come from `assets/i18n/*.toml` like the
-ones of the egui window; a test checks that every key used in `ui/src`
+The application embeds the built user interface, so `cargo clippy` and
+`cargo test` of the whole workspace need `npm run build` first. Texts come
+from `assets/i18n/*.toml`; a test checks that every key used in `ui/src`
 exists.
 
 ### Test databases
@@ -73,13 +56,14 @@ The integration tests and manual testing use databases started by
 (database `testdb`, user `tester`, password `tester123`), then:
 
 ```sh
-cargo test                                   # unit tests, no database needed
+cargo test --workspace                       # unit tests, no database needed
 cargo test -p sondasql-mysql -- --ignored    # integration tests against DBDock
 ```
 
 The integration tests read the ports and credentials from DBDock's
 `config.toml` (set `DBDOCK_HOME` if DBDock uses another folder).
-`cargo test -p sondasql -- --ignored` also writes, reads and removes one
+`cargo test -p sondasql-core -- --ignored` also writes, reads and removes one
+
 test entry in your system password store.
 
 > Never point the tests or a development build at a production server.
