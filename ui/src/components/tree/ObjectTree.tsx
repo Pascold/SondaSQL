@@ -1,6 +1,7 @@
 import {
   ChevronRight,
   Database,
+  Download,
   Eye,
   FunctionSquare,
   Loader2,
@@ -25,6 +26,7 @@ import { cn } from "@/lib/utils";
 import { serverLabel, type ObjectKind } from "@/lib/worker";
 import { nodeKey, useConnections, type Connection, type DatabaseNode, type Loadable, type Node } from "@/stores/connections";
 import { disconnect } from "@/components/shell/UnsavedDialogs";
+import { useApp } from "@/stores/app";
 import { useTabs } from "@/stores/tabs";
 
 /** Server → databases → tables, views and routines. */
@@ -123,6 +125,11 @@ function DatabaseRow({ conn, database }: { conn: number; database: DatabaseNode 
             {t("menu.refresh")}
             <ContextMenuShortcut>F5</ContextMenuShortcut>
           </ContextMenuItem>
+          <ContextMenuSeparator />
+          <ContextMenuItem onSelect={() => useApp.setState({ objectExport: { conn, database: database.name } })}>
+            <Download />
+            {t("dump.menu_database")}
+          </ContextMenuItem>
         </ContextMenuContent>
       </ContextMenu>
       {state.expanded && (
@@ -166,7 +173,7 @@ function ObjectRow({ node }: { node: Extract<Node, { kind: "object" }> }) {
   const { t } = useI18n();
   const state = useNode(node);
   const kind = node.object.kind;
-  return (
+  const row = (
     <Row
       depth={2}
       {...state}
@@ -175,6 +182,21 @@ function ObjectRow({ node }: { node: Extract<Node, { kind: "object" }> }) {
       label={node.object.name}
       detail={kind === "table" ? undefined : t(KIND_KEYS[kind])}
     />
+  );
+  // Procedures and functions have no rows to export.
+  if (kind !== "table" && kind !== "view") return row;
+  const open = () =>
+    useApp.setState({ objectExport: { conn: node.conn, database: node.database, table: node.object.name } });
+  return (
+    <ContextMenu>
+      <ContextMenuTrigger asChild>{row}</ContextMenuTrigger>
+      <ContextMenuContent>
+        <ContextMenuItem onSelect={open}>
+          <Download />
+          {t("dump.menu_table")}
+        </ContextMenuItem>
+      </ContextMenuContent>
+    </ContextMenu>
   );
 }
 

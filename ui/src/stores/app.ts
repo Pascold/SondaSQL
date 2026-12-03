@@ -23,7 +23,16 @@ export interface ExportSource {
  *  changes; the answer decides. */
 export type Leaving = { kind: "tab"; id: string; table: string } | { kind: "disconnect"; conn: number; table: string };
 
+/** What the window for whole objects exports: a database, or one table
+ *  or view of it. */
+export interface ObjectExport {
+  conn: number;
+  database: string;
+  table?: string;
+}
+
 interface AppStore {
+
   leaving: Leaving | null;
   /** The query history window. */
   historyOpen: boolean;
@@ -36,6 +45,8 @@ interface AppStore {
   setSessionManagerOpen: (open: boolean) => void;
   /** Rows per page of the Data tab, from the settings. */
   pageSize: number;
+  /** The window that exports whole tables or a database, when open. */
+  objectExport: ObjectExport | null;
   /** The export window, when open. */
   exportSource: ExportSource | null;
   setExportSource: (source: ExportSource | null) => void;
@@ -55,6 +66,7 @@ export const useApp = create<AppStore>((set) => ({
   setSessionManagerOpen: (sessionManagerOpen) => set({ sessionManagerOpen }),
   pageSize: 1000,
   exportSource: null,
+  objectExport: null,
   setExportSource: (exportSource) => set({ exportSource }),
   exportOptions: DEFAULT_EXPORT_OPTIONS,
   setExportOptions: (exportOptions) => set({ exportOptions }),

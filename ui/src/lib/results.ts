@@ -152,3 +152,27 @@ export const resultsApi = {
   /** The path written, or `null` when the user cancelled. */
   exportFile: (request: ExportRequest) => invoke<string | null>("export_file", { request }),
 };
+
+export type DumpContent = "structureAndData" | "structure" | "data";
+
+export interface DumpOptions {
+  content: DumpContent;
+  /** Tables and views; empty means all. */
+  objects: string[];
+  routines: boolean;
+  dropObjects: boolean;
+  createDatabase: boolean;
+  rowsPerInsert: number;
+}
+
+/** An export of whole objects to a file, done by the core. */
+export type ExportJob =
+  | { kind: "sql"; database: string; options: DumpOptions }
+  | { kind: "csv"; database: string; table: string; options: CsvOptions };
+
+export const exportsApi = {
+  /** The path chosen, or `null` when the save dialog was cancelled. */
+  start: (conn: number, request: number, job: ExportJob) =>
+    invoke<string | null>("export_objects", { conn, request, job }),
+  cancel: (request: number) => invoke<void>("cancel_export", { request }),
+};

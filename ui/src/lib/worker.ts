@@ -41,7 +41,22 @@ export type WorkerEvent =
   | { type: "statement"; conn: ConnId; request: RequestId; index: number; result: { Ok: StatementInfo } | { Err: StatementError } }
   | { type: "executed"; conn: ConnId; request: RequestId; cancelled: boolean }
   | { type: "completions"; conn: ConnId; request: RequestId; database: string; result: Result<number> }
+  | { type: "exportProgress"; request: RequestId; progress: ExportProgress }
+  | { type: "exported"; request: RequestId; result: Result<ExportSummary>; cancelled: boolean }
   | { type: "cancelFailed"; conn: ConnId; error: string };
+
+export interface ExportProgress {
+  object: string;
+  done: number;
+  total: number;
+  rows: number;
+}
+
+export interface ExportSummary {
+  objects: number;
+  rows: number;
+}
+
 
 /** Why saving edits failed; nothing was saved. */
 export type EditError =

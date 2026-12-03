@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PanelImperativeHandle } from "react-resizable-panels";
 
 import { ExportDialog } from "@/components/export/ExportDialog";
+import { ObjectExportDialog } from "@/components/export/ObjectExportDialog";
 import { HistoryDialog } from "@/components/query/HistoryDialog";
 import { QueryTab } from "@/components/query/QueryTab";
 import { SessionManager } from "@/components/sessions/SessionManager";
@@ -321,6 +322,7 @@ function Shell({ startup }: { startup: Startup }) {
       </div>
       <SessionManager />
       <ExportDialog />
+      <ObjectExportDialog />
       <UnsavedDialogs />
       <HistoryDialog />
       <SettingsDialog

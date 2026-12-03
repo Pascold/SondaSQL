@@ -4,6 +4,7 @@
 
 mod commands;
 mod drivers;
+mod exports;
 mod queries;
 mod results;
 mod sessions;
@@ -67,6 +68,8 @@ pub fn run() {
             results::edit_discard,
             results::edit_preview,
             queries::run_query,
+            exports::export_objects,
+            exports::cancel_export,
             queries::load_structure,
             queries::complete,
             queries::append_statement,

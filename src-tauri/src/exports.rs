@@ -1,0 +1,66 @@
+//! Exports of whole tables and databases to a file. The core writes them
+//! in the background; progress and the end come as worker events.
+
+use sondasql_core::dump::ExportJob;
+use sondasql_core::export;
+use sondasql_core::worker::{Command, ConnId, RequestId};
+use tauri::{AppHandle, Manager};
+
+use crate::commands::{text_with, AppState};
+use crate::worker::WorkerState;
+
+/// Asks where to save the export and starts it. Returns the path, or
+/// `None` when the user cancelled the dialog; the export then runs in the
+/// background (events `exportProgress` and `exported`).
+#[tauri::command]
+pub async fn export_objects(
+    app: AppHandle,
+    conn: ConnId,
+    request: RequestId,
+    job: ExportJob,
+) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let (name, filter, extension) = match &job {
+        ExportJob::Sql { database, options } => {
+            // One table is named after the table, more after the database.
+            let base = match options.objects.as_slice() {
+                [single] => single.as_str(),
+                _ => database.as_str(),
+            };
+            (export::file_name(base, export::Format::Sql), "SQL", "sql")
+        }
+        ExportJob::Csv { table, .. } => {
+            (export::file_name(table, export::Format::Csv), "CSV", "csv")
+        }
+    };
+    let Some(path) = app
+        .dialog()
+        .file()
+        .set_file_name(name)
+        .add_filter(filter, &[extension])
+        .blocking_save_file()
+    else {
+        return Ok(None);
+    };
+    let path = path.into_path().map_err(|e| e.to_string())?;
+    let shown = path.display().to_string();
+    let command = Command::Export {
+        conn,
+        request,
+        job,
+        path,
+    };
+    if app.state::<WorkerState>().send(command) {
+        Ok(Some(shown))
+    } else {
+        let language = app.state::<AppState>().language();
+        Err(text_with(language, "status.worker_missing", &[]))
+    }
+}
+
+/// Stops a running export; the file it began is removed.
+#[tauri::command]
+pub fn cancel_export(app: AppHandle, request: RequestId) {
+    app.state::<WorkerState>()
+        .send(Command::CancelExport { request });
+}

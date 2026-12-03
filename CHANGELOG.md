@@ -30,6 +30,13 @@ Everything SondaSQL could do before is still there.
 - **Ctrl+F** searches and replaces in the query editor.
 - After `CREATE`, `ALTER`, `DROP` or `RENAME` in a query tab, the tree shows
   the changed tables without F5.
+- **Export of a database** from the right-click menu of the tree: the
+  chosen tables and views, with procedures and functions, as an SQL
+  script with the structure, the data or both, optionally with
+  `DROP ... IF EXISTS` and `CREATE DATABASE`. A right click on a table or
+  view exports all its rows, not only the page shown, as SQL or CSV. The
+  export runs in the background with progress and can be cancelled; no
+  half-written file is left behind.
 
 ### Changed
 

@@ -60,6 +60,11 @@ and run it.
 - **Export**: the rows of the Data tab or a query result to CSV (comma,
   semicolon or tab, optionally with a BOM for Excel) or SQL `INSERT`
   statements, as a file or to the clipboard.
+- **Database export**: a right click on a database in the tree exports its
+  tables and views, with procedures and functions, as an SQL script:
+  structure, data or both. A right click on a table exports the whole
+  table as SQL or CSV. Large tables are read in chunks, with progress and
+  cancel.
 - **Query history** (Ctrl+H): every statement run, with session, database
   and time, searchable; a click puts it back into the editor.
 - **Name completion** (Ctrl+Space, or a dot after a table name): tables,
@@ -295,13 +300,14 @@ too. See [CONTRIBUTING.md](CONTRIBUTING.md).
 - [x] Structure tab
 - [x] Data editing by primary key
 - [x] Export to CSV and SQL
+- [x] Export of whole tables and databases
 - [x] History, autocompletion, first release `v0.1.0`
 - [x] New user interface with Tauri 2: tabs, several query editors,
       themes that follow the system
 
 
 Later: PostgreSQL, SQLite, MS SQL Server, Firebird / InterBase, MongoDB,
-Redis, SSH tunnel, database dump and import.
+Redis, SSH tunnel, import of a dump.
 
 ## Contributing
 
