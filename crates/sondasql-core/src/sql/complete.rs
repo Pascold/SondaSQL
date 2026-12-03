@@ -144,7 +144,8 @@ pub fn suggest(text: &str, cursor: usize, names: &Names, explicit: bool) -> Opti
                 text: identifier(column),
                 kind: Kind::Column,
             }));
-            if !prefix.is_empty() {
+            // Keywords need a prefix, unless the list was asked for (Ctrl+Space).
+            if !prefix.is_empty() || explicit {
                 items.extend(KEYWORDS.iter().filter(|k| matches(k)).map(|k| Suggestion {
                     label: (*k).to_owned(),
                     text: (*k).to_owned(),
@@ -230,8 +231,12 @@ mod tests {
     fn nothing_without_a_prefix_unless_asked() {
         let text = "SELECT ";
         assert!(suggest(text, text.len(), &names(), false).is_none());
-        let all = suggest(text, text.len(), &names(), true);
-        assert_eq!(labels(&all).len(), 3 + 4, "tables and distinct columns");
+        let all = suggest(text, text.len(), &names(), true).unwrap();
+        // Tables and distinct columns first, then keywords.
+        let kinds: Vec<Kind> = all.items.iter().map(|i| i.kind).collect();
+        assert!(kinds[..3 + 4].iter().all(|k| *k != Kind::Keyword));
+        assert!(kinds[3 + 4..].iter().all(|k| *k == Kind::Keyword));
+        assert!(kinds.len() > 3 + 4);
         // A complete word has nothing left to complete.
         let text = "SELECT total";
         assert!(suggest(text, text.len(), &names(), false).is_none());
@@ -258,5 +263,14 @@ mod tests {
         assert_eq!(identifier("order items"), "`order items`");
         assert_eq!(identifier("1st"), "`1st`");
         assert_eq!(identifier("we`ird"), "`we``ird`");
+    }
+
+    #[test]
+    fn ctrl_space_without_names_still_lists_keywords() {
+        let empty = Names::default();
+        let found = suggest("SELECT ", 7, &empty, true).unwrap();
+        assert!(found.items.iter().all(|i| i.kind == Kind::Keyword));
+        assert!(!found.items.is_empty());
+        assert!(suggest("SELECT ", 7, &empty, false).is_none());
     }
 }

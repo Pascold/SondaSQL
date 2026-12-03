@@ -17,12 +17,16 @@ document.addEventListener("contextmenu", (event) => {
 // open connections), printing, searching the page and so on. SondaSQL
 // gives some of them its own meaning.
 const BROWSER_KEYS = new Set(["f3", "f5", "f7", "mod+r", "mod+shift+r", "mod+p", "mod+f", "mod+g", "mod+u", "mod+j"]);
+// The SQL editor searches with these itself.
+const EDITOR_KEYS = new Set(["f3", "mod+f", "mod+g", "mod+shift+g"]);
 window.addEventListener(
   "keydown",
   (event) => {
     const key = event.key.toLowerCase();
     const mod = event.ctrlKey || event.metaKey;
     const name = mod ? `mod+${event.shiftKey ? "shift+" : ""}${key}` : key;
+    const inEditor = (event.target as HTMLElement | null)?.closest?.(".cm-editor");
+    if (inEditor && EDITOR_KEYS.has(name)) return;
     if (BROWSER_KEYS.has(name)) event.preventDefault();
   },
   { capture: true },

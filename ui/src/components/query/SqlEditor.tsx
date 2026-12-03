@@ -9,7 +9,7 @@ import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirro
 import { MySQL, sql } from "@codemirror/lang-sql";
 import { bracketMatching, HighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { highlightSelectionMatches, searchKeymap } from "@codemirror/search";
-import { EditorState, Prec, StateEffect, StateField } from "@codemirror/state";
+import { Compartment, EditorState, Prec, StateEffect, StateField } from "@codemirror/state";
 import {
   Decoration,
   drawSelection,
@@ -41,6 +41,9 @@ export interface SqlEditorProps {
    *  `key` tells runs apart. */
   errorMark: { line: number; key: number } | null;
   placeholder: string;
+  /** Texts of the search panel (Ctrl+F) in the user's language, keyed
+   *  by CodeMirror's English phrases. */
+  phrases: Record<string, string>;
   /** The editor gets the focus when it is shown. */
   autoFocus?: boolean;
 }
@@ -96,7 +99,26 @@ export const theme = EditorView.theme({
   },
   ".cm-completionDetail": { color: "var(--muted-foreground)", fontStyle: "normal", marginLeft: "1em" },
   ".cm-panels": { backgroundColor: "var(--sidebar)", color: "var(--foreground)", borderColor: "var(--border)" },
-  ".cm-panels input, .cm-panels button": { fontSize: "12px" },
+  ".cm-panel.cm-search": { padding: "6px 8px", fontFamily: "inherit", fontSize: "12px" },
+  ".cm-panel.cm-search label": { fontSize: "12px", color: "var(--muted-foreground)" },
+  ".cm-textfield": {
+    backgroundColor: "var(--background)",
+    color: "var(--foreground)",
+    border: "1px solid var(--border)",
+    borderRadius: "5px",
+    padding: "3px 6px",
+    fontSize: "12px",
+  },
+  ".cm-button": {
+    backgroundImage: "none",
+    backgroundColor: "var(--secondary)",
+    color: "var(--foreground)",
+    border: "1px solid var(--border)",
+    borderRadius: "5px",
+    padding: "3px 8px",
+    fontSize: "12px",
+  },
+  ".cm-panel.cm-search [name=close]": { color: "var(--muted-foreground)", fontSize: "16px" },
 });
 
 /** Marks the line of an error. */
@@ -121,6 +143,7 @@ const errorLineField = StateField.define<DecorationSet>({
  *  completion of names. */
 export function SqlEditor(props: SqlEditorProps) {
   const host = useRef<HTMLDivElement>(null);
+  const language = useRef(new Compartment());
   const view = useRef<EditorView | null>(null);
   // The handlers change with every render; the editor calls the latest.
   const latest = useRef(props);
@@ -161,6 +184,7 @@ export function SqlEditor(props: SqlEditorProps) {
         autocompletion({ override: [source], icons: false }),
         keymap.of([...completionKeymap, ...searchKeymap, ...historyKeymap, ...defaultKeymap, indentWithTab]),
         placeholder(latest.current.placeholder),
+        language.current.of(EditorState.phrases.of(latest.current.phrases)),
         errorLineField,
         theme,
         EditorView.updateListener.of((update) => {
@@ -199,6 +223,14 @@ export function SqlEditor(props: SqlEditorProps) {
   useEffect(() => {
     view.current?.dispatch({ effects: setErrorLine.of(markLine) });
   }, [markLine, markKey]);
+
+  // Another language: the search panel follows.
+  useEffect(() => {
+    view.current?.dispatch({
+      effects: language.current.reconfigure(EditorState.phrases.of(props.phrases)),
+    });
+  }, [props.phrases]);
+
 
   return <div ref={host} className="h-full min-h-0 overflow-hidden" />;
 }

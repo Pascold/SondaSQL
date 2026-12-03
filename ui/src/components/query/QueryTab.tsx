@@ -1,6 +1,7 @@
 import type { CompletionResult } from "@codemirror/autocomplete";
 import { CircleAlert, CircleCheck, Download, History, Loader2, Play, Square, TextCursorInput, TextSelect } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+
 
 
 import { ResultGrid } from "@/components/grid/ResultGrid";
@@ -47,7 +48,9 @@ export function QueryTab({ id }: { id: string }) {
       return {
         from: found.from,
         to: found.to,
-        options: found.items.map((item) => ({
+        // The core's order (tables, columns, keywords) stays.
+        options: found.items.map((item, index) => ({
+          boost: 99 - index,
           label: item.label,
           apply: item.text,
           detail: t(`query.complete_${item.kind}`),
@@ -56,6 +59,23 @@ export function QueryTab({ id }: { id: string }) {
       };
     },
     [id, t],
+  );
+
+  const phrases = useMemo(
+    () => ({
+      Find: t("editor.find"),
+      Replace: t("editor.replace"),
+      next: t("editor.next"),
+      previous: t("editor.previous"),
+      all: t("editor.all"),
+      "match case": t("editor.match_case"),
+      regexp: t("editor.regexp"),
+      "by word": t("editor.by_word"),
+      replace: t("editor.replace_one"),
+      "replace all": t("editor.replace_all"),
+      close: t("editor.close"),
+    }),
+    [t],
   );
 
   if (!tab) return null;
@@ -133,6 +153,7 @@ export function QueryTab({ id }: { id: string }) {
             complete={complete}
             errorMark={runState?.error ? { line: runState.error.line, key: runState.request } : null}
             placeholder={t("query.hint")}
+            phrases={phrases}
             autoFocus
           />
         </ResizablePanel>

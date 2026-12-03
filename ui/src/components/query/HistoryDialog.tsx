@@ -27,7 +27,9 @@ export function insertIntoEditor(sql: string): boolean {
     return false;
   }
   const selected = useConnections.getState().selected;
-  const database = selected && selected.kind !== "server" && selected.conn === connection.id ? selected.database : null;
+  const database =
+    (selected && selected.kind !== "server" && selected.conn === connection.id ? selected.database : null) ??
+    (connection.session.database || null);
   const id = useTabs.getState().openQuery(connection.id, database);
   useQueries.getState().append(id, sql);
   return true;

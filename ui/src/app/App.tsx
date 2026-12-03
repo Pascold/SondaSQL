@@ -151,7 +151,9 @@ function Shell({ startup }: { startup: Startup }) {
       return;
     }
     const node = activeTab?.kind === "info" || activeTab?.kind === "object" ? activeTab.node : selected;
-    const database = node && node.kind !== "server" && node.conn === currentConnection.id ? node.database : null;
+    // Without a selected database, the one the session opens with.
+    const selectedDatabase = node && node.kind !== "server" && node.conn === currentConnection.id ? node.database : null;
+    const database = selectedDatabase ?? (currentConnection.session.database || null);
     useTabs.getState().openQuery(currentConnection.id, database);
   };
 
