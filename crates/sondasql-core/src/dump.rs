@@ -133,8 +133,8 @@ pub async fn run(
     connection: &mut dyn Connection,
     dialect: &dyn Dialect,
     job: &ExportJob,
-    out: &mut dyn Write,
-    progress: &mut dyn FnMut(ExportProgress),
+    out: &mut (dyn Write + Send),
+    progress: &mut (dyn FnMut(ExportProgress) + Send),
     cancelled: &AtomicBool,
 ) -> Result<ExportSummary, ExportError> {
     let mut export = Export {
@@ -160,8 +160,8 @@ pub async fn run(
 struct Export<'a> {
     connection: &'a mut dyn Connection,
     dialect: &'a dyn Dialect,
-    out: &'a mut dyn Write,
-    progress: &'a mut dyn FnMut(ExportProgress),
+    out: &'a mut (dyn Write + Send),
+    progress: &'a mut (dyn FnMut(ExportProgress) + Send),
     cancelled: &'a AtomicBool,
     done: usize,
     total: usize,

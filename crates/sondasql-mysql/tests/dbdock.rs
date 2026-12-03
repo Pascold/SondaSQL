@@ -671,3 +671,126 @@ async fn mariadb_applies_row_edits() {
 async fn mysql_applies_row_edits() {
     applies_row_edits("mysql").await;
 }
+
+/// Row count and a checksum over every value of the export test table.
+async fn checksum(
+    connection: &mut dyn sondasql_core::Connection,
+    table: &str,
+) -> Vec<sondasql_core::Value> {
+    let sql = format!(
+        "SELECT COUNT(*), CRC32(GROUP_CONCAT(id, '|', IFNULL(note, '-'), '|', amount, '|', HEX(data) ORDER BY id SEPARATOR '#')) FROM {table}"
+    );
+    match &connection.execute(&sql, 1).await.expect("checksum")[0] {
+        sondasql_core::QueryOutcome::Rows { rows, .. } => rows.rows[0].clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Exports a table to an SQL script, drops it, runs the script and finds
+/// the same rows again.
+async fn export_round_trip(engine: &str) {
+    use std::sync::atomic::AtomicBool;
+
+    use sondasql_core::dump::{self, DumpOptions, ExportJob};
+    use sondasql_core::sql::split::split;
+
+    /// The digits 0 to 9; four of them joined count to 9999.
+    const DIGITS: &str = "(SELECT 0 d UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3 \
+                          UNION ALL SELECT 4 UNION ALL SELECT 5 UNION ALL SELECT 6 UNION ALL SELECT 7 \
+                          UNION ALL SELECT 8 UNION ALL SELECT 9)";
+
+    let target = target(engine);
+    let db = target.database.clone();
+    let table = "sondasql_export_test";
+    let driver = MySqlDriver;
+    let mut connection = driver
+        .connect(&params(&target, TlsMode::Disabled))
+        .await
+        .expect("connect");
+    connection
+        .execute(&format!("DROP TABLE IF EXISTS {table}"), 1)
+        .await
+        .expect("drop before");
+    connection
+        .execute(
+            &format!(
+                "CREATE TABLE {table} (id INT PRIMARY KEY, note TEXT NULL, amount DECIMAL(10,2), data VARBINARY(8))"
+            ),
+            1,
+        )
+        .await
+        .expect("create");
+    connection
+        .execute(
+            &format!(
+                "INSERT INTO {table} \
+                 SELECT i, IF(i % 3 = 0, NULL, CONCAT('O''Neil \\\\ ', i, '\n;')), i * 1.25, UNHEX('00FF') \
+                 FROM (SELECT a.d + 10 * b.d + 100 * c.d + 1000 * e.d + 1 AS i \
+                       FROM {DIGITS} a, {DIGITS} b, {DIGITS} c, {DIGITS} e) n \
+                 WHERE i <= 2500"
+            ),
+            1,
+        )
+        .await
+        .expect("fill");
+
+    let job = ExportJob::Sql {
+        database: db.clone(),
+        options: DumpOptions {
+            objects: vec![table.into()],
+            routines: false,
+            ..DumpOptions::default()
+        },
+    };
+    let mut out = Vec::new();
+    let summary = dump::run(
+        connection.as_mut(),
+        driver.dialect(),
+        &job,
+        &mut out,
+        &mut |_| {},
+        &AtomicBool::new(false),
+    )
+    .await
+    .expect("export");
+    assert_eq!(summary.rows, 2500);
+    let script = String::from_utf8(out).expect("UTF-8 script");
+    assert!(script.contains("DROP TABLE IF EXISTS `sondasql_export_test`;"));
+
+    connection
+        .execute("SET SESSION group_concat_max_len = 10000000", 1)
+        .await
+        .expect("group_concat_max_len");
+    let before = checksum(connection.as_mut(), table).await;
+    connection
+        .execute(&format!("DROP TABLE {table}"), 1)
+        .await
+        .expect("drop");
+    for statement in split(&script) {
+        connection
+            .execute(&statement.text, 1)
+            .await
+            .unwrap_or_else(|e| panic!("line {}: {e}", statement.line + 1));
+    }
+    let after = checksum(connection.as_mut(), table).await;
+    assert_eq!(before, after);
+    assert_eq!(after[0], sondasql_core::Value::Int(2500));
+
+    connection
+        .execute(&format!("DROP TABLE {table}"), 1)
+        .await
+        .expect("drop after");
+    connection.close().await.expect("close");
+}
+
+#[tokio::test]
+#[ignore = "needs the DBDock MariaDB database"]
+async fn mariadb_export_round_trip() {
+    export_round_trip("mariadb").await;
+}
+
+#[tokio::test]
+#[ignore = "needs the DBDock MySQL database"]
+async fn mysql_export_round_trip() {
+    export_round_trip("mysql").await;
+}

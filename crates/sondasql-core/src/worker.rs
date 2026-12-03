@@ -9,6 +9,7 @@
 
 use std::collections::HashMap;
 use std::future::Future;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::Arc;
@@ -19,6 +20,7 @@ use tokio::sync::mpsc as tokio_mpsc;
 use tokio::task::JoinSet;
 
 use crate::drivers::Drivers;
+use crate::dump::{self, ExportError, ExportJob, ExportProgress, ExportSummary};
 use crate::secrets::SecretStore;
 use crate::{
     ConnectParams, Connection, DbObject, ObjectKind, Page, PageQuery, QueryOutcome, ServerInfo,
@@ -117,6 +119,18 @@ pub enum Command {
     Cancel {
         conn: ConnId,
     },
+    /// Writes whole tables or a database to the file `path`, over a
+    /// connection of its own, so the connection `conn` stays free.
+    Export {
+        conn: ConnId,
+        request: RequestId,
+        job: ExportJob,
+        path: PathBuf,
+    },
+    /// Stops the export `request`; the file it began is removed.
+    CancelExport {
+        request: RequestId,
+    },
 }
 
 /// Results are `{"Ok": …}` or `{"Err": "message"}` in JSON.
@@ -194,6 +208,18 @@ pub enum Event {
     CancelFailed {
         conn: ConnId,
         error: String,
+    },
+    /// An [`Command::Export`] moved on.
+    ExportProgress {
+        request: RequestId,
+        progress: ExportProgress,
+    },
+    /// An [`Command::Export`] is over; after a failure or a cancel there
+    /// is no file.
+    Exported {
+        request: RequestId,
+        result: Result<ExportSummary, String>,
+        cancelled: bool,
     },
 }
 
@@ -379,6 +405,7 @@ async fn dispatch(
 ) {
     let mut connections: HashMap<ConnId, ConnHandle> = HashMap::new();
     let mut tasks = JoinSet::new();
+    let exports: Exports = Arc::default();
     while let Some(command) = commands.recv().await {
         while tasks.try_join_next().is_some() {}
         match command {
@@ -559,6 +586,53 @@ async fn dispatch(
                             server_id,
                             emitter.clone(),
                         ));
+                    }
+                }
+            }
+            Command::Export {
+                conn,
+                request,
+                job,
+                path,
+            } => match connections.get(&conn) {
+                Some(handle) => {
+                    let running = Arc::new(RunningExport {
+                        driver: handle.driver.clone(),
+                        params: handle.params.clone(),
+                        cancelled: AtomicBool::new(false),
+                        server_id: AtomicU64::new(0),
+                    });
+                    lock(&exports).insert(request, running.clone());
+                    tasks.spawn(export(
+                        drivers.clone(),
+                        request,
+                        job,
+                        path,
+                        running,
+                        exports.clone(),
+                        emitter.clone(),
+                    ));
+                }
+                None => emitter.emit(Event::Exported {
+                    request,
+                    result: Err(NOT_CONNECTED.into()),
+                    cancelled: false,
+                }),
+            },
+            Command::CancelExport { request } => {
+                if let Some(running) = lock(&exports).get(&request).cloned() {
+                    running.cancelled.store(true, Ordering::SeqCst);
+                    let server_id = running.server_id.load(Ordering::SeqCst);
+                    if server_id != 0 {
+                        let drivers = drivers.clone();
+                        tokio::spawn(async move {
+                            if let Some(driver) = drivers.find(&running.driver) {
+                                if let Err(error) = driver.cancel(&running.params, server_id).await
+                                {
+                                    tracing::warn!("cancelling export {request} failed: {error}");
+                                }
+                            }
+                        });
                     }
                 }
             }
@@ -880,7 +954,9 @@ async fn handle(
         | Command::LoadStructure { .. }
         | Command::ApplyEdits { .. }
         | Command::LoadCompletions { .. }
-        | Command::Cancel { .. } => return None,
+        | Command::Cancel { .. }
+        | Command::Export { .. }
+        | Command::CancelExport { .. } => return None,
     };
     Some(event)
 }
@@ -907,6 +983,77 @@ async fn test_connection(
         tracing::debug!("closing the test connection failed: {error}");
     }
     Ok(info)
+}
+
+/// An export in progress, for cancelling it.
+struct RunningExport {
+    driver: String,
+    params: ConnectParams,
+    cancelled: AtomicBool,
+    /// Server-side id of the export's own connection (0 before).
+    server_id: AtomicU64,
+}
+
+type Exports = Arc<std::sync::Mutex<HashMap<RequestId, Arc<RunningExport>>>>;
+
+fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// One export: its own connection, the file, progress events, and the
+/// file removed again if the export does not finish.
+async fn export(
+    drivers: Drivers,
+    request: RequestId,
+    job: ExportJob,
+    path: PathBuf,
+    running: Arc<RunningExport>,
+    exports: Exports,
+    emitter: Emitter,
+) {
+    let result = async {
+        let mut connection = connect(&drivers, &running.driver, &running.params)
+            .await
+            .map_err(ExportError::Failed)?;
+        running
+            .server_id
+            .store(connection.connection_id(), Ordering::SeqCst);
+        let dialect = drivers
+            .find(&running.driver)
+            .map(|driver| driver.dialect())
+            .ok_or_else(|| {
+                ExportError::Failed(format!("unknown database type {}", running.driver))
+            })?;
+        let file = std::fs::File::create(&path)
+            .map_err(|e| ExportError::Failed(format!("{}: {e}", path.display())))?;
+        let mut out = std::io::BufWriter::new(file);
+        let mut progress = |progress| emitter.emit(Event::ExportProgress { request, progress });
+        let result = dump::run(
+            connection.as_mut(),
+            dialect,
+            &job,
+            &mut out,
+            &mut progress,
+            &running.cancelled,
+        )
+        .await;
+        drop(out);
+        if let Err(error) = connection.close().await {
+            tracing::debug!("closing the export connection failed: {error}");
+        }
+        result
+    }
+    .await;
+    if result.is_err() {
+        // Half a file would look like a whole one.
+        let _ = std::fs::remove_file(&path);
+    }
+    lock(&exports).remove(&request);
+    emitter.emit(Event::Exported {
+        request,
+        cancelled: matches!(result, Err(ExportError::Cancelled)),
+        result: result.map_err(|e| e.to_string()),
+    });
 }
 
 /// Runs a blocking call (the password store) off the runtime's threads.
@@ -1128,6 +1275,39 @@ mod tests {
             }
         );
         assert_eq!(worker.events().count(), 0);
+    }
+
+    #[test]
+    fn exports_need_an_open_connection() {
+        let (worker, _) = worker();
+        let dir = std::env::temp_dir().join(format!("sondasql-export-{}", std::process::id()));
+        let path = dir.join("dump.sql");
+        worker.send(Command::Export {
+            conn: 3,
+            request: 9,
+            job: ExportJob::Sql {
+                database: "db".into(),
+                options: crate::dump::DumpOptions::default(),
+            },
+            path: path.clone(),
+        });
+        assert_eq!(
+            worker.wait(),
+            Event::Exported {
+                request: 9,
+                result: Err(NOT_CONNECTED.into()),
+                cancelled: false
+            }
+        );
+        assert!(!path.exists());
+        // Cancelling an export that does not run does nothing.
+        worker.send(Command::CancelExport { request: 9 });
+        let command: Command = serde_json::from_str(
+            r#"{"type":"export","conn":1,"request":2,"path":"C:/x.sql",
+                "job":{"kind":"csv","database":"db","table":"t","options":{}}}"#,
+        )
+        .unwrap();
+        assert!(matches!(command, Command::Export { request: 2, .. }));
     }
 
     #[test]
