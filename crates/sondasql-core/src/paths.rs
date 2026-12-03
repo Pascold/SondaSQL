@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 /// development and portable setups).
 pub const HOME_ENV: &str = "SONDASQL_HOME";
 
-/// All files live in one directory: `config.toml`, `history.toml` and
-/// `window.toml`.
+/// All files live in one directory: `config.toml`, `history.toml`,
+/// `window.toml` and `sondasql.log`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppPaths {
     base: PathBuf,
@@ -39,6 +39,12 @@ impl AppPaths {
     /// Statements run in the Query tab.
     pub fn history_file(&self) -> PathBuf {
         self.base.join("history.toml")
+    }
+
+    /// Warnings of the last run, for bug reports; written anew at every
+    /// start.
+    pub fn log_file(&self) -> PathBuf {
+        self.base.join("sondasql.log")
     }
 
     /// Window size and position, see [`crate::config::WindowState`].
