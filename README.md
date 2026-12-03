@@ -157,9 +157,9 @@ gh attestation verify sondasql-vX.Y.Z-windows-x86_64.exe --repo Pascold/SondaSQL
 | Linux | `~/.config/sondasql` |
 
 It contains `config.toml` with the settings and the sessions,
-`history.toml` with the last 500 statements run, and `window.toml` with the
-window size and position. Passwords are not stored
-there; they are in the system password store under the service name
+`history.toml` with the last 500 statements run, `window.toml` with the
+window size and position, and `sondasql.log` with the warnings of the last
+run, which helps in a bug report. Passwords are not stored there; they are in the system password store under the service name
 `SondaSQL`. Set the environment variable `SONDASQL_HOME` to use another
 folder.
 
@@ -220,6 +220,14 @@ when connecting.
 over a second connection. Every user may stop its own queries; the query
 stops at the next point where the server checks for it, and the statements
 after it are skipped.
+If the statement does not stop within 5 seconds (the server ignores the
+cancel, or the connection waits for an answer that never comes), SondaSQL
+gives it up and opens the connection again.
+
+**The tree or the structure does not load** — reading databases, tables,
+structure and names may take 30 seconds at most. After that the request
+ends with an error and the connection is opened again; press **F5** to try
+once more. `sondasql.log` in the data folder says which request waited.
 
 **Why do I see only 100000 rows?** — The Query tab keeps at most 100000
 rows of one result and says so above the grid; the server still sends all

@@ -8,7 +8,6 @@
 //! from a second, short connection.
 
 use std::collections::HashMap;
-use std::future::Future;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
@@ -23,8 +22,8 @@ use crate::drivers::Drivers;
 use crate::dump::{self, ExportError, ExportJob, ExportProgress, ExportSummary};
 use crate::secrets::SecretStore;
 use crate::{
-    ConnectParams, Connection, DbObject, ObjectKind, Page, PageQuery, QueryOutcome, ServerInfo,
-    TableStructure,
+    BoxFuture, ConnectParams, Connection, DbObject, ObjectKind, Page, PageQuery, QueryOutcome,
+    ServerInfo, TableStructure,
 };
 
 /// Identifies a request so its answer can be matched, and an answer to an
@@ -272,15 +271,113 @@ enum ConnCommand {
     },
 }
 
+impl ConnCommand {
+    /// Name for the log.
+    fn name(&self) -> &'static str {
+        match self {
+            Self::ListDatabases { .. } => "list databases",
+            Self::ListObjects { .. } => "list objects",
+            Self::SelectPage { .. } => "select page",
+            Self::LoadStructure { .. } => "load structure",
+            Self::LoadCompletions { .. } => "load completions",
+            Self::ApplyEdits { .. } => "apply edits",
+            Self::Execute { .. } => "execute",
+        }
+    }
+
+    /// How long the server may take. Reading the server's lists must be
+    /// quick; what the user runs may take as long as it takes and is
+    /// stopped with a cancel instead.
+    fn limit(&self) -> Option<Duration> {
+        match self {
+            Self::ListDatabases { .. }
+            | Self::ListObjects { .. }
+            | Self::LoadStructure { .. }
+            | Self::LoadCompletions { .. } => Some(METADATA_LIMIT),
+            Self::SelectPage { .. } | Self::ApplyEdits { .. } | Self::Execute { .. } => None,
+        }
+    }
+
+    /// The events that end this command with `error`, so the user
+    /// interface never waits for an answer that does not come.
+    fn failed(&self, conn: ConnId, error: &str, cancelled: bool) -> Vec<Event> {
+        let error = error.to_owned();
+        match self {
+            Self::ListDatabases { request } => vec![Event::Databases {
+                conn,
+                request: *request,
+                result: Err(error),
+            }],
+            Self::ListObjects { request, database } => vec![Event::Objects {
+                conn,
+                request: *request,
+                database: database.clone(),
+                result: Err(error),
+            }],
+            Self::SelectPage { request, .. } => vec![Event::Page {
+                conn,
+                request: *request,
+                result: Err(error),
+            }],
+            Self::LoadStructure { request, .. } => vec![Event::Structure {
+                conn,
+                request: *request,
+                result: Err(error),
+            }],
+            Self::LoadCompletions { request, database } => vec![Event::Completions {
+                conn,
+                request: *request,
+                database: database.clone(),
+                result: Err(error),
+            }],
+            Self::ApplyEdits { request, .. } => vec![Event::EditsApplied {
+                conn,
+                request: *request,
+                result: Err(EditError::Other(error)),
+            }],
+            Self::Execute { request, .. } if cancelled => vec![Event::Executed {
+                conn,
+                request: *request,
+                cancelled: true,
+            }],
+            Self::Execute { request, .. } => vec![
+                Event::Statement {
+                    conn,
+                    request: *request,
+                    index: 0,
+                    result: Err(error),
+                },
+                Event::Executed {
+                    conn,
+                    request: *request,
+                    cancelled: false,
+                },
+            ],
+        }
+    }
+}
+
 /// What the dispatcher keeps of an open connection.
 struct ConnHandle {
     queue: tokio_mpsc::UnboundedSender<ConnCommand>,
     driver: String,
     params: ConnectParams,
+    link: Arc<Link>,
+}
+
+/// State shared by the dispatcher and the task of one connection.
+#[derive(Default)]
+struct Link {
     /// Server-side id, known once connected (0 before).
-    server_id: Arc<AtomicU64>,
+    server_id: AtomicU64,
     /// Set by a cancel; the connection skips the remaining statements.
-    cancelled: Arc<AtomicBool>,
+    cancelled: AtomicBool,
+    /// Number of the command the connection runs (0 when idle).
+    busy: AtomicU64,
+    /// Receives the number of a command to give up: a cancel that did not
+    /// stop it in time. The connection is then opened anew, as nobody
+    /// knows what it still waits for.
+    abort: tokio::sync::watch::Sender<u64>,
 }
 
 /// Hands events to the sink of the user interface.
@@ -395,6 +492,27 @@ const NOT_CONNECTED: &str = "the connection is closed";
 /// How long the exit waits for the connections to close.
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(2);
 
+/// How long reading databases, objects, structure and names may take.
+const METADATA_LIMIT: Duration = if cfg!(test) {
+    Duration::from_millis(300)
+} else {
+    Duration::from_secs(30)
+};
+
+/// How long a command may go on after a cancel before it is given up.
+const CANCEL_GRACE: Duration = if cfg!(test) {
+    Duration::from_millis(300)
+} else {
+    Duration::from_secs(5)
+};
+
+/// How often the log notes that a command is still waiting.
+const SLOW_NOTE: Duration = Duration::from_secs(10);
+
+const TIMED_OUT: &str = "the server did not answer in time; the connection was opened again";
+
+const GIVEN_UP: &str = "cancelled; the connection was opened again";
+
 /// Hands every command to a task. Connections keep a queue each; when the
 /// UI goes away, the loop ends and the runtime closes everything.
 async fn dispatch(
@@ -420,19 +538,16 @@ async fn dispatch(
                     queue,
                     driver: driver.clone(),
                     params: params.clone(),
-                    server_id: Arc::default(),
-                    cancelled: Arc::default(),
+                    link: Arc::default(),
                 };
                 let drivers = drivers.clone();
-                let connecting = async move { connect(&drivers, &driver, &params).await };
-                let task = run_connection(
-                    conn,
-                    connecting,
-                    work,
-                    handle.server_id.clone(),
-                    handle.cancelled.clone(),
-                    emitter.clone(),
-                );
+                let opening = move || -> BoxFuture<'static, Result<Box<dyn Connection>, String>> {
+                    let (drivers, driver, params) =
+                        (drivers.clone(), driver.clone(), params.clone());
+                    Box::pin(async move { connect(&drivers, &driver, &params).await })
+                };
+                let task =
+                    run_connection(conn, opening, work, handle.link.clone(), emitter.clone());
                 connections.insert(conn, handle);
                 tasks.spawn(task);
             }
@@ -492,7 +607,7 @@ async fn dispatch(
                 max_rows,
             } => {
                 if let Some(handle) = connections.get(&conn) {
-                    handle.cancelled.store(false, Ordering::SeqCst);
+                    handle.link.cancelled.store(false, Ordering::SeqCst);
                 }
                 let work = ConnCommand::Execute {
                     request,
@@ -575,8 +690,9 @@ async fn dispatch(
             }
             Command::Cancel { conn } => {
                 if let Some(handle) = connections.get(&conn) {
-                    handle.cancelled.store(true, Ordering::SeqCst);
-                    let server_id = handle.server_id.load(Ordering::SeqCst);
+                    let link = &handle.link;
+                    link.cancelled.store(true, Ordering::SeqCst);
+                    let server_id = link.server_id.load(Ordering::SeqCst);
                     if server_id != 0 {
                         tokio::spawn(cancel(
                             drivers.clone(),
@@ -586,6 +702,19 @@ async fn dispatch(
                             server_id,
                             emitter.clone(),
                         ));
+                    }
+                    // A command that does not end after the cancel (it
+                    // may wait for an answer that never comes) is given up.
+                    let busy = link.busy.load(Ordering::SeqCst);
+                    if busy != 0 {
+                        let link = link.clone();
+                        tokio::spawn(async move {
+                            tokio::time::sleep(CANCEL_GRACE).await;
+                            if link.busy.load(Ordering::SeqCst) == busy {
+                                tracing::warn!(conn, "the command goes on after the cancel");
+                                link.abort.send_replace(busy);
+                            }
+                        });
                     }
                 }
             }
@@ -687,18 +816,18 @@ async fn cancel(
     }
 }
 
-/// One open connection: waits for `connecting`, then works through its
-/// queue until the queue is dropped.
+/// One open connection: opens it, then works through its queue until the
+/// queue is dropped. A command that times out or is given up after a
+/// cancel ends with an error, and the connection is opened anew.
 async fn run_connection(
     conn: ConnId,
-    connecting: impl Future<Output = Result<Box<dyn Connection>, String>>,
+    opening: impl Fn() -> BoxFuture<'static, Result<Box<dyn Connection>, String>>,
     mut queue: tokio_mpsc::UnboundedReceiver<ConnCommand>,
-    server_id: Arc<AtomicU64>,
-    cancelled: Arc<AtomicBool>,
+    link: Arc<Link>,
     emitter: Emitter,
 ) {
-    let mut connection = match connecting.await {
-        Ok(connection) => connection,
+    let mut connection = match opening().await {
+        Ok(connection) => Some(connection),
         Err(error) => {
             emitter.emit(Event::Connected {
                 conn,
@@ -707,100 +836,210 @@ async fn run_connection(
             return;
         }
     };
-    server_id.store(connection.connection_id(), Ordering::SeqCst);
-    emitter.emit(Event::Connected {
-        conn,
-        result: Ok(connection.server_info().clone()),
-    });
+    if let Some(connection) = &connection {
+        link.server_id
+            .store(connection.connection_id(), Ordering::SeqCst);
+        emitter.emit(Event::Connected {
+            conn,
+            result: Ok(connection.server_info().clone()),
+        });
+    }
+    let mut abort = link.abort.subscribe();
+    let mut number = 0;
     while let Some(work) = queue.recv().await {
-        match work {
-            ConnCommand::ListDatabases { request } => emitter.emit(Event::Databases {
+        number += 1;
+        let name = work.name();
+        if connection.is_none() {
+            connection = reopen(conn, &opening, &link).await;
+        }
+        let Some(open) = connection.as_mut() else {
+            for event in work.failed(conn, NOT_CONNECTED, false) {
+                emitter.emit(event);
+            }
+            continue;
+        };
+        tracing::debug!(conn, command = name, "started");
+        let started = Instant::now();
+        link.busy.store(number, Ordering::SeqCst);
+        let stop = {
+            let running = perform(conn, open.as_mut(), &work, &link, &emitter);
+            tokio::pin!(running);
+            let deadline = work
+                .limit()
+                .map(|limit| tokio::time::Instant::now() + limit);
+            let mut notes =
+                tokio::time::interval_at(tokio::time::Instant::now() + SLOW_NOTE, SLOW_NOTE);
+            loop {
+                tokio::select! {
+                    () = &mut running => break None,
+                    _ = notes.tick() => tracing::warn!(
+                        conn,
+                        command = name,
+                        seconds = started.elapsed().as_secs(),
+                        "still waiting for the server"
+                    ),
+                    Ok(_) = abort.wait_for(|given_up| *given_up == number) => break Some(GIVEN_UP),
+                    () = sleep_until(deadline) => break Some(TIMED_OUT),
+                }
+            }
+        };
+        link.busy.store(0, Ordering::SeqCst);
+        match stop {
+            None => tracing::debug!(
                 conn,
-                request,
-                result: connection.list_databases().await.map_err(|e| e.to_string()),
-            }),
-            ConnCommand::ListObjects { request, database } => {
-                let result = connection
-                    .list_objects(&database)
-                    .await
-                    .map_err(|e| e.to_string());
-                emitter.emit(Event::Objects {
+                command = name,
+                millis = started.elapsed().as_millis() as u64,
+                "done"
+            ),
+            Some(reason) => {
+                tracing::warn!(
                     conn,
-                    request,
-                    database,
-                    result,
-                });
-            }
-            ConnCommand::SelectPage { request, query } => {
-                let started = Instant::now();
-                let result = connection
-                    .select_page(&query)
-                    .await
-                    .map(|page| (page, started.elapsed()))
-                    .map_err(|e| e.to_string());
-                emitter.emit(Event::Page {
-                    conn,
-                    request,
-                    result,
-                });
-            }
-            ConnCommand::LoadCompletions { request, database } => {
-                let result = connection
-                    .database_columns(&database)
-                    .await
-                    .map_err(|e| e.to_string());
-                emitter.emit(Event::Completions {
-                    conn,
-                    request,
-                    database,
-                    result,
-                });
-            }
-            ConnCommand::ApplyEdits {
-                request,
-                statements,
-            } => {
-                let result = apply_edits(connection.as_mut(), &statements).await;
-                emitter.emit(Event::EditsApplied {
-                    conn,
-                    request,
-                    result,
-                });
-            }
-            ConnCommand::LoadStructure {
-                request,
-                database,
-                name,
-                kind,
-            } => {
-                let result = load_structure(connection.as_mut(), &database, &name, kind)
-                    .await
-                    .map_err(|e| e.to_string());
-                emitter.emit(Event::Structure {
-                    conn,
-                    request,
-                    result,
-                });
-            }
-            ConnCommand::Execute {
-                request,
-                database,
-                statements,
-                max_rows,
-            } => {
-                let run = Run {
-                    conn,
-                    request,
-                    cancelled: &cancelled,
-                    emitter: &emitter,
-                };
-                run.execute(connection.as_mut(), database, statements, max_rows)
-                    .await;
+                    command = name,
+                    seconds = started.elapsed().as_secs(),
+                    "{reason}"
+                );
+                for event in work.failed(conn, reason, reason == GIVEN_UP) {
+                    emitter.emit(event);
+                }
+                // Nobody knows what the old connection still waits for;
+                // dropping it closes its socket.
+                link.server_id.store(0, Ordering::SeqCst);
+                drop(connection.take());
+                connection = reopen(conn, &opening, &link).await;
             }
         }
     }
-    if let Err(error) = connection.close().await {
-        tracing::debug!("closing connection {conn} failed: {error}");
+    if let Some(connection) = connection {
+        if let Err(error) = connection.close().await {
+            tracing::debug!("closing connection {conn} failed: {error}");
+        }
+    }
+}
+
+/// Waits until `deadline`, or forever without one.
+async fn sleep_until(deadline: Option<tokio::time::Instant>) {
+    match deadline {
+        Some(deadline) => tokio::time::sleep_until(deadline).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Opens the connection again after a command was given up.
+async fn reopen(
+    conn: ConnId,
+    opening: &impl Fn() -> BoxFuture<'static, Result<Box<dyn Connection>, String>>,
+    link: &Link,
+) -> Option<Box<dyn Connection>> {
+    match tokio::time::timeout(METADATA_LIMIT, opening()).await {
+        Ok(Ok(connection)) => {
+            tracing::info!(conn, "connection opened again");
+            link.server_id
+                .store(connection.connection_id(), Ordering::SeqCst);
+            Some(connection)
+        }
+        Ok(Err(error)) => {
+            tracing::warn!(conn, "opening the connection again failed: {error}");
+            None
+        }
+        Err(_) => {
+            tracing::warn!(conn, "opening the connection again timed out");
+            None
+        }
+    }
+}
+
+/// Runs one command and sends its answer.
+async fn perform(
+    conn: ConnId,
+    connection: &mut dyn Connection,
+    work: &ConnCommand,
+    link: &Link,
+    emitter: &Emitter,
+) {
+    match work {
+        ConnCommand::ListDatabases { request } => emitter.emit(Event::Databases {
+            conn,
+            request: *request,
+            result: connection.list_databases().await.map_err(|e| e.to_string()),
+        }),
+        ConnCommand::ListObjects { request, database } => {
+            let result = connection
+                .list_objects(database)
+                .await
+                .map_err(|e| e.to_string());
+            emitter.emit(Event::Objects {
+                conn,
+                request: *request,
+                database: database.clone(),
+                result,
+            });
+        }
+        ConnCommand::SelectPage { request, query } => {
+            let started = Instant::now();
+            let result = connection
+                .select_page(query)
+                .await
+                .map(|page| (page, started.elapsed()))
+                .map_err(|e| e.to_string());
+            emitter.emit(Event::Page {
+                conn,
+                request: *request,
+                result,
+            });
+        }
+        ConnCommand::LoadCompletions { request, database } => {
+            let result = connection
+                .database_columns(database)
+                .await
+                .map_err(|e| e.to_string());
+            emitter.emit(Event::Completions {
+                conn,
+                request: *request,
+                database: database.clone(),
+                result,
+            });
+        }
+        ConnCommand::ApplyEdits {
+            request,
+            statements,
+        } => {
+            let result = apply_edits(connection, statements).await;
+            emitter.emit(Event::EditsApplied {
+                conn,
+                request: *request,
+                result,
+            });
+        }
+        ConnCommand::LoadStructure {
+            request,
+            database,
+            name,
+            kind,
+        } => {
+            let result = load_structure(connection, database, name, *kind)
+                .await
+                .map_err(|e| e.to_string());
+            emitter.emit(Event::Structure {
+                conn,
+                request: *request,
+                result,
+            });
+        }
+        ConnCommand::Execute {
+            request,
+            database,
+            statements,
+            max_rows,
+        } => {
+            let run = Run {
+                conn,
+                request: *request,
+                cancelled: &link.cancelled,
+                emitter,
+            };
+            run.execute(connection, database.as_deref(), statements, *max_rows)
+                .await;
+        }
     }
 }
 
@@ -873,13 +1112,13 @@ impl Run<'_> {
     async fn execute(
         &self,
         connection: &mut dyn Connection,
-        database: Option<String>,
-        statements: Vec<String>,
+        database: Option<&str>,
+        statements: &[String],
         max_rows: usize,
     ) {
         let mut stopped = false;
         if let Some(database) = database {
-            if let Err(error) = connection.use_database(&database).await {
+            if let Err(error) = connection.use_database(database).await {
                 self.statement(0, Err(error.to_string()));
                 stopped = true;
             }
@@ -1357,5 +1596,284 @@ mod tests {
         assert_eq!(event["type"], "editsApplied");
         assert_eq!(event["result"]["Err"]["kind"], "rowCount");
         assert_eq!(event["result"]["Err"]["detail"]["rows"], 2);
+    }
+
+    /// A server that never answers `SELECT hang` and, on the first
+    /// connection only, the list of databases.
+    struct Stuck {
+        opened: Arc<AtomicUsize>,
+    }
+
+    struct StuckConnection {
+        number: usize,
+        info: ServerInfo,
+    }
+
+    impl crate::Driver for Stuck {
+        fn id(&self) -> &'static str {
+            "stuck"
+        }
+
+        fn name(&self) -> &'static str {
+            "Stuck"
+        }
+
+        fn default_port(&self) -> u16 {
+            1
+        }
+
+        fn connect<'a>(
+            &'a self,
+            _params: &'a ConnectParams,
+        ) -> BoxFuture<'a, Result<Box<dyn Connection>, crate::Error>> {
+            let number = self.opened.fetch_add(1, Ordering::SeqCst) + 1;
+            Box::pin(async move {
+                let info = ServerInfo {
+                    product: crate::Product::MariaDb,
+                    version: "11.4.4".into(),
+                    version_string: "11.4.4-MariaDB".into(),
+                    tls: false,
+                };
+                Ok(Box::new(StuckConnection { number, info }) as Box<dyn Connection>)
+            })
+        }
+
+        fn dialect(&self) -> &'static dyn crate::edit::Dialect {
+            crate::drivers::tests::Unreachable("x").dialect()
+        }
+
+        fn cancel<'a>(
+            &'a self,
+            _params: &'a ConnectParams,
+            _connection_id: u64,
+        ) -> BoxFuture<'a, Result<(), crate::Error>> {
+            // The server ignores the cancel, as in the case being tested.
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    impl Connection for StuckConnection {
+        fn server_info(&self) -> &ServerInfo {
+            &self.info
+        }
+
+        fn list_databases(&mut self) -> BoxFuture<'_, Result<Vec<String>, crate::Error>> {
+            let number = self.number;
+            Box::pin(async move {
+                if number == 1 {
+                    std::future::pending::<()>().await;
+                }
+                Ok(vec![format!("db{number}")])
+            })
+        }
+
+        fn list_objects<'a>(
+            &'a mut self,
+            _database: &'a str,
+        ) -> BoxFuture<'a, Result<Vec<DbObject>, crate::Error>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn select_page<'a>(
+            &'a mut self,
+            _query: &'a PageQuery,
+        ) -> BoxFuture<'a, Result<Page, crate::Error>> {
+            Box::pin(async { Err(crate::Error::Other("no pages".into())) })
+        }
+
+        fn connection_id(&self) -> u64 {
+            self.number as u64
+        }
+
+        fn use_database<'a>(&'a mut self, _: &'a str) -> BoxFuture<'a, Result<(), crate::Error>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn execute<'a>(
+            &'a mut self,
+            sql: &'a str,
+            _max_rows: usize,
+        ) -> BoxFuture<'a, Result<Vec<QueryOutcome>, crate::Error>> {
+            Box::pin(async move {
+                if sql == "SELECT hang" {
+                    std::future::pending::<()>().await;
+                }
+                Ok(vec![QueryOutcome::Affected {
+                    rows: 0,
+                    last_insert_id: None,
+                    warnings: 0,
+                }])
+            })
+        }
+
+        fn database_columns<'a>(
+            &'a mut self,
+            _: &'a str,
+        ) -> BoxFuture<'a, Result<Vec<(String, String)>, crate::Error>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn table_columns<'a>(
+            &'a mut self,
+            _: &'a str,
+            _: &'a str,
+        ) -> BoxFuture<'a, Result<Vec<crate::ColumnInfo>, crate::Error>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn table_indexes<'a>(
+            &'a mut self,
+            _: &'a str,
+            _: &'a str,
+        ) -> BoxFuture<'a, Result<Vec<crate::IndexInfo>, crate::Error>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn table_foreign_keys<'a>(
+            &'a mut self,
+            _: &'a str,
+            _: &'a str,
+        ) -> BoxFuture<'a, Result<Vec<crate::ForeignKeyInfo>, crate::Error>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn create_statement<'a>(
+            &'a mut self,
+            _: &'a str,
+            _: &'a str,
+            _: ObjectKind,
+        ) -> BoxFuture<'a, Result<String, crate::Error>> {
+            Box::pin(async { Ok(String::new()) })
+        }
+
+        fn close(self: Box<Self>) -> BoxFuture<'static, Result<(), crate::Error>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    fn stuck_worker() -> (Worker, Arc<AtomicUsize>) {
+        let opened = Arc::new(AtomicUsize::new(0));
+        let drivers = Drivers::new(vec![Arc::new(Stuck {
+            opened: opened.clone(),
+        })]);
+        let worker =
+            Worker::start_polled(drivers, Arc::new(MemoryStore::default()), || {}).unwrap();
+        worker.send(Command::Connect {
+            conn: 1,
+            driver: "stuck".into(),
+            params: ConnectParams {
+                host: "127.0.0.1".into(),
+                port: 1,
+                user: "u".into(),
+                password: String::new(),
+                database: None,
+                tls: TlsMode::Disabled,
+            },
+        });
+        assert!(matches!(
+            worker.wait(),
+            Event::Connected {
+                conn: 1,
+                result: Ok(_)
+            }
+        ));
+        (worker, opened)
+    }
+
+    fn execute(worker: &Worker, request: RequestId, sql: &str) {
+        worker.send(Command::Execute {
+            conn: 1,
+            request,
+            database: None,
+            statements: vec![sql.into()],
+            max_rows: 10,
+        });
+    }
+
+    #[test]
+    fn a_list_without_answer_times_out_and_the_queue_goes_on() {
+        let (worker, opened) = stuck_worker();
+        worker.send(Command::ListDatabases {
+            conn: 1,
+            request: 1,
+        });
+        execute(&worker, 2, "SELECT 1");
+        assert_eq!(
+            worker.wait(),
+            Event::Databases {
+                conn: 1,
+                request: 1,
+                result: Err(TIMED_OUT.into())
+            }
+        );
+        assert!(matches!(
+            worker.wait(),
+            Event::Statement {
+                request: 2,
+                result: Ok(_),
+                ..
+            }
+        ));
+        assert!(matches!(
+            worker.wait(),
+            Event::Executed {
+                request: 2,
+                cancelled: false,
+                ..
+            }
+        ));
+        // The statement ran on a new connection.
+        assert_eq!(opened.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn a_statement_that_ignores_the_cancel_is_given_up() {
+        let (worker, opened) = stuck_worker();
+        execute(&worker, 1, "SELECT hang");
+        // Wait until the connection runs the statement.
+        std::thread::sleep(Duration::from_millis(100));
+        worker.send(Command::Cancel { conn: 1 });
+        assert_eq!(
+            worker.wait(),
+            Event::Executed {
+                conn: 1,
+                request: 1,
+                cancelled: true
+            }
+        );
+        // The new connection answers.
+        worker.send(Command::ListDatabases {
+            conn: 1,
+            request: 2,
+        });
+        assert_eq!(
+            worker.wait(),
+            Event::Databases {
+                conn: 1,
+                request: 2,
+                result: Ok(vec!["db2".into()])
+            }
+        );
+        assert_eq!(opened.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn a_finished_command_is_not_given_up_by_an_old_cancel() {
+        let (worker, opened) = stuck_worker();
+        execute(&worker, 1, "SELECT 1");
+        assert!(matches!(worker.wait(), Event::Statement { .. }));
+        assert!(matches!(worker.wait(), Event::Executed { .. }));
+        worker.send(Command::Cancel { conn: 1 });
+        std::thread::sleep(CANCEL_GRACE + Duration::from_millis(200));
+        execute(&worker, 2, "SELECT 2");
+        assert!(matches!(
+            worker.wait(),
+            Event::Statement {
+                request: 2,
+                result: Ok(_),
+                ..
+            }
+        ));
+        assert_eq!(opened.load(Ordering::SeqCst), 1);
     }
 }

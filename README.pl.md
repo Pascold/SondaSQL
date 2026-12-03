@@ -158,7 +158,9 @@ gh attestation verify sondasql-vX.Y.Z-windows-x86_64.exe --repo Pascold/SondaSQL
 | Linux | `~/.config/sondasql` |
 
 Zawiera `config.toml` z ustawieniami i sesjami, `history.toml` z ostatnimi
-500 wykonanymi zapytaniami i `window.toml` z rozmiarem i położeniem okna.
+500 wykonanymi zapytaniami, `window.toml` z rozmiarem i położeniem okna
+oraz `sondasql.log` z ostrzeżeniami z ostatniego uruchomienia, przydatny
+przy zgłaszaniu błędów.
 Hasła nie są tam zapisywane; są w systemowym magazynie haseł pod nazwą
 usługi `SondaSQL`. Ustaw zmienną środowiskową `SONDASQL_HOME`, żeby użyć
 innego folderu.
@@ -221,6 +223,14 @@ niego odznacz **Zapamiętaj hasło**; SondaSQL zapyta wtedy o hasło przy
 `KILL QUERY` przez drugie połączenie. Każdy użytkownik może zatrzymać własne
 zapytania; zapytanie zatrzyma się w najbliższym miejscu, w którym serwer to
 sprawdza, a zapytania po nim zostaną pominięte.
+Jeśli zapytanie nie zatrzyma się w ciągu 5 sekund (serwer ignoruje
+anulowanie albo połączenie czeka na odpowiedź, która nie przychodzi),
+SondaSQL je porzuca i otwiera połączenie na nowo.
+
+**Drzewo albo struktura się nie wczytuje** — odczyt baz, tabel, struktury i
+nazw może trwać najwyżej 30 sekund. Potem żądanie kończy się błędem, a
+połączenie jest otwierane na nowo; naciśnij **F5**, żeby spróbować jeszcze
+raz. `sondasql.log` w folderze danych mówi, które żądanie czekało.
 
 **Dlaczego widzę tylko 100000 wierszy?** — Karta Zapytanie trzyma najwyżej
 100000 wierszy jednego wyniku i mówi o tym nad siatką; serwer i tak wysyła

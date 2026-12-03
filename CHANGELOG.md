@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `sondasql.log` in the data folder keeps the warnings of the last run, for
+  bug reports, as the Windows build has no console.
+
+### Fixed
+
+- A connection no longer stays busy for good when the server does not
+  answer. Reading databases, tables, structure and names ends with an error
+  after 30 seconds, and a statement that goes on 5 seconds after **Cancel**
+  is given up; the connection is then opened again, and the requests that
+  waited behind it run.
+
 ## [0.2.0] - 2026-12-03
 
 A new, modern user interface built with Tauri 2 replaces the egui window.

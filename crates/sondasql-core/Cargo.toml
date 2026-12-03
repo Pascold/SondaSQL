@@ -15,7 +15,7 @@ keyring = "4.2"
 serde = { version = "1.0.229", features = ["derive"] }
 sys-locale = "0.3.2"
 thiserror = "2.0.21"
-tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
 toml = "1.2.3"
 tracing = "0.1.41"
 
