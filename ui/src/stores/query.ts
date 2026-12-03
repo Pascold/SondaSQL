@@ -221,7 +221,16 @@ export const useQueries = create<QueryStore>((set, get) => {
             },
           }));
           // Tables or columns may have changed: their names are read again.
-          if (entry?.[1].run?.changesNames) get().loadNames(entry[0], true);
+          if (entry?.[1].run?.changesNames) {
+            get().loadNames(entry[0], true);
+            // The tree shows the new or dropped tables without F5.
+            const { conn, database } = entry[1];
+            const node = connectionOf(useConnections.getState().list, conn)?.databases;
+            const shown = node?.state === "loaded" && node.value.find((d) => d.name === database);
+            if (database && shown && shown.objects.state !== "idle") {
+              useConnections.getState().loadObjects(conn, database);
+            }
+          }
           return;
         }
         case "cancelFailed": {
