@@ -10,7 +10,7 @@ import {
   Table2,
   Unplug,
 } from "lucide-react";
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 
 import {
   ContextMenu,
@@ -106,6 +106,11 @@ function DatabaseRow({ conn, database }: { conn: number; database: DatabaseNode 
   const node: Node = { kind: "database", conn, database: database.name };
   const state = useNode(node);
   const refresh = useConnections((s) => s.refresh);
+  // An open database whose list was dropped (F5 on the server) loads it again.
+  const reload = state.expanded && database.objects.state === "idle";
+  useEffect(() => {
+    if (reload) useConnections.getState().loadObjects(conn, database.name);
+  }, [reload, conn, database.name]);
   return (
     <>
       <ContextMenu>

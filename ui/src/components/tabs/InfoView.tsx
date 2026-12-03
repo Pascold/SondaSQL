@@ -1,5 +1,5 @@
 import { Database, Loader2, Server, Table2 } from "lucide-react";
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 
 import { KIND_KEYS } from "@/components/tree/ObjectTree";
 import { useI18n } from "@/lib/i18n";
@@ -47,6 +47,12 @@ function DatabaseInfo({ connection, name }: { connection: Connection; name: stri
   const { t } = useI18n();
   const node = connection.databases.state === "loaded" ? connection.databases.value.find((d) => d.name === name) : undefined;
   const objects = node?.objects;
+  // The counts need the objects, which the tree loads only when the node
+  // is opened.
+  const idle = objects?.state === "idle";
+  useEffect(() => {
+    if (idle) useConnections.getState().loadObjects(connection.id, name);
+  }, [idle, connection.id, name]);
   let body: ReactNode;
   if (objects?.state === "loaded") {
     const count = (kind: ObjectKind) => String(objects.value.filter((o) => o.kind === kind).length);
