@@ -26,16 +26,17 @@ jobs:
           - name: windows-x86_64
             os: windows-latest
             target: x86_64-pc-windows-msvc
+            rust-targets: x86_64-pc-windows-msvc
           - name: linux-x86_64
             # The oldest supported runner keeps the glibc requirement low.
             os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
-          - name: macos-x86_64
+            rust-targets: x86_64-unknown-linux-gnu
+          # One universal binary runs on Apple Silicon and Intel Macs.
+          - name: macos-universal
             os: macos-latest
-            target: x86_64-apple-darwin
-          - name: macos-aarch64
-            os: macos-latest
-            target: aarch64-apple-darwin
+            target: universal-apple-darwin
+            rust-targets: aarch64-apple-darwin,x86_64-apple-darwin
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -55,21 +56,28 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libxcb-render0-dev libxcb-shape0-dev \
-            libxcb-xfixes0-dev libxkbcommon-dev
+          sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+          cache: npm
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.rust-targets }}
 
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
 
-      # Until the Tauri user interface replaces it, releases contain the
-      # egui application only.
+      # Builds the web view and the application with the web view inside.
+      # On macOS it also makes the .app and the .dmg (tauri.macos.conf.json).
       - name: Build
-        run: cargo build --release --locked --target ${{ matrix.target }} -p sondasql
+        shell: bash
+        run: |
+          npm ci
+          npm run tauri -- build --ci --target ${{ matrix.target }} -- --locked
 
       - name: Package (Windows)
         if: runner.os == 'Windows'
@@ -80,8 +88,8 @@ jobs:
           cp "target/${{ matrix.target }}/release/sondasql.exe" "dist/$asset"
           (cd dist && sha256sum "$asset" > "$asset.sha256")
 
-      - name: Package (Linux, macOS)
-        if: runner.os != 'Windows'
+      - name: Package (Linux)
+        if: runner.os == 'Linux'
         shell: bash
         run: |
           name="sondasql-$TAG-${{ matrix.name }}"
@@ -89,7 +97,19 @@ jobs:
           cp "target/${{ matrix.target }}/release/sondasql" "dist/$name/"
           cp README.md LICENSE-MIT LICENSE-APACHE CHANGELOG.md "dist/$name/"
           (cd dist && tar czf "$name.tar.gz" "$name" && rm -r "$name")
-          (cd dist && shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256")
+          (cd dist && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
+
+      - name: Package (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          bundle="target/${{ matrix.target }}/release/bundle"
+          name="sondasql-$TAG-${{ matrix.name }}"
+          mkdir dist
+          cp "$bundle"/dmg/*.dmg "dist/$name.dmg"
+          tar czf "dist/$name.app.tar.gz" -C "$bundle/macos" SondaSQL.app
+          (cd dist && shasum -a 256 "$name.dmg" > "$name.dmg.sha256")
+          (cd dist && shasum -a 256 "$name.app.tar.gz" > "$name.app.tar.gz.sha256")
 
       - uses: actions/upload-artifact@v7
         with:
