@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-04
+
+SondaSQL tells when a newer release is out, completes columns after a table
+alias and edits binary values as hex; a cancelled query is no longer shown
+as an error.
+
 ### Added
 
 - **Update notice**: "New version" in the status bar opens the page of the
@@ -218,7 +224,8 @@ Everything SondaSQL could do before is still there.
 - Release builds for Windows x86_64, Linux x86_64 and macOS (x86_64,
   aarch64) with SHA-256 checksums and build provenance attestations.
 
-[Unreleased]: https://github.com/Pascold/SondaSQL/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/Pascold/SondaSQL/compare/v0.2.2...HEAD
+[0.2.2]: https://github.com/Pascold/SondaSQL/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/Pascold/SondaSQL/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/Pascold/SondaSQL/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/Pascold/SondaSQL/releases/tag/v0.1.0
