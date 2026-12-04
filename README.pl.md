@@ -69,8 +69,8 @@ oglądasz jej dane albo piszesz SQL i go uruchamiasz.
   CSV. Duże tabele są czytane porcjami, z postępem i możliwością anulowania.
 - **Historia zapytań** (Ctrl+H): każde wykonane zapytanie, z sesją, bazą i
   czasem, z wyszukiwaniem; kliknięcie wstawia je z powrotem do edytora.
-- **Podpowiadanie nazw** (Ctrl+Spacja albo kropka po nazwie tabeli): tabele,
-  kolumny i słowa kluczowe bazy, w której działa edytor.
+- **Podpowiadanie nazw** (Ctrl+Spacja albo kropka po nazwie lub aliasie tabeli):
+  tabele, kolumny i słowa kluczowe bazy, w której działa edytor.
 - **Duże tabele** działają płynnie: rysowane są tylko widoczne wiersze siatki.
 - Interfejs po angielsku i po polsku, motyw jasny i ciemny (zgodny z
   systemem, chyba że wybierzesz inaczej), panel boczny, który można

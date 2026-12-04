@@ -69,8 +69,8 @@ and run it.
   cancel.
 - **Query history** (Ctrl+H): every statement run, with session, database
   and time, searchable; a click puts it back into the editor.
-- **Name completion** (Ctrl+Space, or a dot after a table name): tables,
-  columns and keywords of the database the editor runs in.
+- **Name completion** (Ctrl+Space, or a dot after a table name or alias):
+  tables, columns and keywords of the database the editor runs in.
 - **Large tables** stay smooth: only the visible rows of the grid are drawn.
 - English and Polish UI, light and dark theme (following the system unless
   you choose one), a side panel you can resize and hide (Ctrl+B), one

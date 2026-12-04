@@ -2,7 +2,8 @@
 //! with tables, columns and keywords; after `table.` only that table's
 //! columns.
 
-use super::tokens::KEYWORDS;
+use super::split::{split, statement_at};
+use super::tokens::{tokenize, Token, TokenKind, KEYWORDS};
 
 /// Tables and columns of the database the editor runs in.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -73,6 +74,103 @@ fn identifier(name: &str) -> String {
     }
 }
 
+/// The name `head` ends with, plain or in backticks.
+fn last_name(head: &str) -> Option<String> {
+    if let Some(inner) = head.strip_suffix('`') {
+        // Back to the opening backtick; doubled backticks are part of the name.
+        let bytes = inner.as_bytes();
+        let mut i = inner.len();
+        while i > 0 {
+            i -= 1;
+            if bytes[i] == b'`' {
+                if i > 0 && bytes[i - 1] == b'`' {
+                    i -= 1;
+                    continue;
+                }
+                return Some(inner[i + 1..].replace("``", "`"));
+            }
+        }
+        return None;
+    }
+    let name = head
+        .rsplit(|c: char| !is_word_char(c))
+        .next()
+        .unwrap_or_default();
+    Some(name.to_owned())
+}
+
+/// The name of an identifier token, without backticks.
+fn token_name(text: &str, token: &Token) -> String {
+    let raw = &text[token.start..token.end];
+    match token.kind {
+        TokenKind::QuotedIdentifier => raw
+            .strip_prefix('`')
+            .map(|r| r.strip_suffix('`').unwrap_or(r))
+            .unwrap_or(raw)
+            .replace("``", "`"),
+        _ => raw.to_owned(),
+    }
+}
+
+/// The table that the statement around `cursor` names `alias`, as in
+/// `FROM customers c`, `JOIN orders AS o` or `UPDATE items i`.
+fn table_of_alias(text: &str, cursor: usize, alias: &str) -> Option<String> {
+    let statements = split(text);
+    let range = statement_at(&statements, cursor).map_or(0..text.len(), |s| s.start..s.end);
+    let sql = &text[range];
+    let tokens: Vec<Token> = tokenize(sql)
+        .into_iter()
+        .filter(|t| !matches!(t.kind, TokenKind::Whitespace | TokenKind::Comment))
+        .collect();
+    let word = |i: usize| tokens.get(i).map(|t| &sql[t.start..t.end]);
+    let is_name = |i: usize| {
+        tokens
+            .get(i)
+            .is_some_and(|t| matches!(t.kind, TokenKind::Identifier | TokenKind::QuotedIdentifier))
+    };
+    let starts_list = |w: &str| {
+        ["FROM", "JOIN", "UPDATE", "INTO", "STRAIGHT_JOIN"]
+            .iter()
+            .any(|k| w.eq_ignore_ascii_case(k))
+    };
+
+    let mut i = 0;
+    while i < tokens.len() {
+        if !word(i).is_some_and(starts_list) {
+            i += 1;
+            continue;
+        }
+        // A list of tables: `name [AS] alias, name [AS] alias …`.
+        i += 1;
+        loop {
+            if !is_name(i) {
+                break;
+            }
+            let mut table = token_name(sql, &tokens[i]);
+            i += 1;
+            // `database.table`
+            if word(i) == Some(".") && is_name(i + 1) {
+                table = token_name(sql, &tokens[i + 1]);
+                i += 2;
+            }
+            if word(i).is_some_and(|w| w.eq_ignore_ascii_case("AS")) {
+                i += 1;
+            }
+            if is_name(i) {
+                if token_name(sql, &tokens[i]).eq_ignore_ascii_case(alias) {
+                    return Some(table);
+                }
+                i += 1;
+            }
+            if word(i) != Some(",") {
+                break;
+            }
+            i += 1;
+        }
+    }
+    None
+}
+
 /// Suggestions for the word before `cursor` (a byte offset). Without a
 /// prefix there are suggestions only after `table.` or when `explicit`
 /// (Ctrl+Space).
@@ -89,14 +187,9 @@ pub fn suggest(text: &str, cursor: usize, names: &Names, explicit: bool) -> Opti
         .last()
         .map_or(cursor, |(i, _)| i);
     let prefix = &text[start..cursor];
-    let qualifier = text[..start].strip_suffix('.').map(|head| {
-        let name = head
-            .trim_end_matches('`')
-            .rsplit(|c: char| !is_word_char(c))
-            .next()
-            .unwrap_or_default();
-        name.to_owned()
-    });
+    let qualifier = text[..start]
+        .strip_suffix('.')
+        .map(|head| last_name(head).unwrap_or_default());
     if prefix.is_empty() && qualifier.is_none() && !explicit {
         return None;
     }
@@ -108,7 +201,18 @@ pub fn suggest(text: &str, cursor: usize, names: &Names, explicit: bool) -> Opti
 
     let mut items: Vec<Suggestion> = Vec::new();
     match qualifier.filter(|q| !q.is_empty()) {
-        Some(table) => {
+        Some(qualifier) => {
+            // `alias.` stands for the table the statement gives that alias,
+            // unless a table has the same name.
+            let is_table = names
+                .tables
+                .iter()
+                .any(|t| t.eq_ignore_ascii_case(&qualifier));
+            let table = if is_table {
+                qualifier
+            } else {
+                table_of_alias(text, cursor, &qualifier).unwrap_or(qualifier)
+            };
             for (_, column) in names
                 .columns
                 .iter()
@@ -225,6 +329,39 @@ mod tests {
             labels(&suggest(text, text.len(), &names(), false)),
             ["total"]
         );
+    }
+
+    #[test]
+    fn columns_after_an_alias_and_a_dot() {
+        let cases = [
+            ("SELECT c. FROM customers c", 9),
+            ("SELECT c. FROM customers AS c", 9),
+            ("SELECT c. FROM shop.`customers` `c`", 9),
+            ("SELECT o.total, c. FROM orders o JOIN customers c ON 1", 18),
+            ("SELECT * FROM orders o, customers c WHERE c.", 44),
+            ("UPDATE customers c SET c.", 25),
+        ];
+        for (text, cursor) in cases {
+            assert_eq!(
+                labels(&suggest(text, cursor, &names(), false)),
+                ["id", "city"],
+                "{text}"
+            );
+        }
+        // The alias of another statement does not count.
+        let text = "SELECT * FROM orders c;\nSELECT c. FROM customers c";
+        assert_eq!(labels(&suggest(text, 33, &names(), false)), ["id", "city"]);
+        let text = "SELECT * FROM customers c;\nSELECT c.";
+        assert!(suggest(text, text.len(), &names(), false).is_none());
+        // A table wins over an alias with the same name.
+        let text = "SELECT orders. FROM customers orders";
+        assert_eq!(
+            labels(&suggest(text, 14, &names(), false)),
+            ["customer_id", "total"]
+        );
+        // A quoted table name with a space.
+        let text = "SELECT `order items`.";
+        assert_eq!(labels(&suggest(text, text.len(), &names(), false)), ["id"]);
     }
 
     #[test]

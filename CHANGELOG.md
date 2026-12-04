@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- After `alias.` the query editor suggests the columns of the table the
+  statement gives that alias, as in `FROM customers c` or
+  `JOIN orders AS o`.
+
 ### Fixed
 
 - A cancelled query is no longer shown as an error in line 1 with the
