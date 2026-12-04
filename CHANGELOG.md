@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A cancelled query is no longer shown as an error in line 1 with the
+  server's "Query execution was interrupted"; the status bar and the
+  Messages tab say it was cancelled.
+
 ## [0.2.1] - 2026-12-03
 
 ### Added

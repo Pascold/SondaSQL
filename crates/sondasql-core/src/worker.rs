@@ -1133,6 +1133,13 @@ impl Run<'_> {
                 .await
                 .map(|outcomes| (outcomes, started.elapsed()))
                 .map_err(|e| e.to_string());
+            // The server ends a statement stopped by a cancel with an error
+            // (1317 "Query execution was interrupted"). That is the cancel
+            // the user asked for, not a mistake in the statement, so it is
+            // reported only as the cancel of the whole run.
+            if result.is_err() && self.cancelled.load(Ordering::SeqCst) {
+                break;
+            }
             stopped = result.is_err();
             self.statement(index, result);
         }
@@ -1599,14 +1606,17 @@ mod tests {
     }
 
     /// A server that never answers `SELECT hang` and, on the first
-    /// connection only, the list of databases.
+    /// connection only, the list of databases. `SELECT interruptible`
+    /// runs until a cancel and then fails as a real server does.
     struct Stuck {
         opened: Arc<AtomicUsize>,
+        interrupt: Arc<tokio::sync::Notify>,
     }
 
     struct StuckConnection {
         number: usize,
         info: ServerInfo,
+        interrupt: Arc<tokio::sync::Notify>,
     }
 
     impl crate::Driver for Stuck {
@@ -1627,6 +1637,7 @@ mod tests {
             _params: &'a ConnectParams,
         ) -> BoxFuture<'a, Result<Box<dyn Connection>, crate::Error>> {
             let number = self.opened.fetch_add(1, Ordering::SeqCst) + 1;
+            let interrupt = self.interrupt.clone();
             Box::pin(async move {
                 let info = ServerInfo {
                     product: crate::Product::MariaDb,
@@ -1634,7 +1645,11 @@ mod tests {
                     version_string: "11.4.4-MariaDB".into(),
                     tls: false,
                 };
-                Ok(Box::new(StuckConnection { number, info }) as Box<dyn Connection>)
+                Ok(Box::new(StuckConnection {
+                    number,
+                    info,
+                    interrupt,
+                }) as Box<dyn Connection>)
             })
         }
 
@@ -1647,7 +1662,9 @@ mod tests {
             _params: &'a ConnectParams,
             _connection_id: u64,
         ) -> BoxFuture<'a, Result<(), crate::Error>> {
-            // The server ignores the cancel, as in the case being tested.
+            // Only `SELECT interruptible` stops; `SELECT hang` ignores the
+            // cancel, as a server that does not answer.
+            self.interrupt.notify_one();
             Box::pin(async { Ok(()) })
         }
     }
@@ -1697,6 +1714,13 @@ mod tests {
             Box::pin(async move {
                 if sql == "SELECT hang" {
                     std::future::pending::<()>().await;
+                }
+                if sql == "SELECT interruptible" {
+                    self.interrupt.notified().await;
+                    return Err(crate::Error::Server {
+                        code: 1317,
+                        message: "Query execution was interrupted".into(),
+                    });
                 }
                 Ok(vec![QueryOutcome::Affected {
                     rows: 0,
@@ -1755,6 +1779,7 @@ mod tests {
         let opened = Arc::new(AtomicUsize::new(0));
         let drivers = Drivers::new(vec![Arc::new(Stuck {
             opened: opened.clone(),
+            interrupt: Arc::default(),
         })]);
         let worker =
             Worker::start_polled(drivers, Arc::new(MemoryStore::default()), || {}).unwrap();
@@ -1855,6 +1880,52 @@ mod tests {
             }
         );
         assert_eq!(opened.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn the_error_of_a_cancelled_statement_is_not_reported() {
+        let (worker, opened) = stuck_worker();
+        worker.send(Command::Execute {
+            conn: 1,
+            request: 1,
+            database: None,
+            statements: vec![
+                "SELECT 1".into(),
+                "SELECT interruptible".into(),
+                "SELECT 3".into(),
+            ],
+            max_rows: 10,
+        });
+        assert!(matches!(
+            worker.wait(),
+            Event::Statement {
+                index: 0,
+                result: Ok(_),
+                ..
+            }
+        ));
+        std::thread::sleep(Duration::from_millis(100));
+        worker.send(Command::Cancel { conn: 1 });
+        // No error for the interrupted statement, and the rest is skipped.
+        assert_eq!(
+            worker.wait(),
+            Event::Executed {
+                conn: 1,
+                request: 1,
+                cancelled: true
+            }
+        );
+        // The connection stays open and is not opened again.
+        execute(&worker, 2, "SELECT 2");
+        assert!(matches!(
+            worker.wait(),
+            Event::Statement {
+                request: 2,
+                result: Ok(_),
+                ..
+            }
+        ));
+        assert_eq!(opened.load(Ordering::SeqCst), 1);
     }
 
     #[test]

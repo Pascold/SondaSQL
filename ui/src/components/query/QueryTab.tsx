@@ -273,6 +273,10 @@ function Messages({ run, i18n }: { run: QueryRun; i18n: I18n }) {
     }
   }
   if (run.error) lines.push({ text: tf("query.error", { line: run.error.line + 1, message: run.error.message }), error: true });
+  else if (run.cancelled && !run.running) {
+    const seconds = (run.seconds ?? 0).toFixed(3);
+    lines.push({ text: tf("query.cancelled", { done: run.done.length, count: run.statements.length, seconds }) });
+  }
   if (lines.length === 0 && !run.running && run.statements.length === 0) lines.push({ text: t("query.nothing") });
   return (
     <div className="selectable h-full overflow-auto p-3 font-mono text-xs">
