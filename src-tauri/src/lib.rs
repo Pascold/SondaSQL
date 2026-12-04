@@ -8,6 +8,7 @@ mod exports;
 mod queries;
 mod results;
 mod sessions;
+mod updates;
 mod window;
 mod worker;
 
@@ -25,6 +26,7 @@ pub fn run() {
         .manage(results::ResultStore::default())
         .manage(queries::QueryState::default())
         .manage(queries::HistoryState::load())
+        .manage(updates::UpdateState::default())
         .setup(|app| {
             // The web view shows the window once its theme is applied.
             if let Some(main) = app.get_webview_window("main") {
@@ -39,12 +41,14 @@ pub fn run() {
                         args: BTreeMap::from([("error", error)]),
                     });
             }
+            updates::start(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             commands::startup,
             commands::texts,
             commands::save_settings,
+            updates::latest_release,
             sessions::drivers,
             sessions::sessions,
             sessions::new_session,

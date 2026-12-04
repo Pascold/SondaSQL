@@ -1,5 +1,7 @@
-import { CircleAlert, Lock, Plug, PlugZap, X } from "lucide-react";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { ArrowUpCircle, CircleAlert, Lock, Plug, PlugZap, X } from "lucide-react";
 
+import type { Release } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import { serverLabel } from "@/lib/worker";
 import type { Connection } from "@/stores/connections";
@@ -12,13 +14,15 @@ interface Props {
   /** An error to show, already translated. */
   notice: string | null;
   onDismiss: () => void;
+  /** A newer release to offer, or `null`. */
+  release: Release | null;
   version: string;
   name: string;
 }
 
 /** The bar at the bottom: the connection now, query time and rows with
  *  the later steps. */
-export function StatusBar({ connection, detail, notice, onDismiss, version, name }: Props) {
+export function StatusBar({ connection, detail, notice, onDismiss, release, version, name }: Props) {
   const { t, tf } = useI18n();
   return (
     <footer className="flex h-6 shrink-0 items-center gap-3 border-t bg-sidebar px-2.5 text-xs text-muted-foreground">
@@ -57,7 +61,18 @@ export function StatusBar({ connection, detail, notice, onDismiss, version, name
           </button>
         </span>
       )}
-      <span className="ml-auto shrink-0 tabular-nums">
+      {release && (
+        <button
+          type="button"
+          onClick={() => openUrl(release.url).catch(() => {})}
+          title={tf("status.update_hint", { latest: release.tag, current: `v${version}` })}
+          className="ml-auto flex shrink-0 items-center gap-1 rounded-sm px-1 text-primary hover:bg-accent"
+        >
+          <ArrowUpCircle className="size-3.5" />
+          {tf("status.update", { latest: release.tag })}
+        </button>
+      )}
+      <span className={release ? "shrink-0 tabular-nums" : "ml-auto shrink-0 tabular-nums"}>
         {name} v{version}
       </span>
     </footer>

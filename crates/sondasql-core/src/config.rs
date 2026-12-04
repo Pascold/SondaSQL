@@ -271,6 +271,8 @@ pub struct AppConfig {
     pub theme: Theme,
     /// Rows per page in the Data tab.
     pub page_size: u32,
+    /// Ask GitHub on start whether a newer release exists.
+    pub check_updates: bool,
     /// In the order of the session list.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sessions: Vec<Session>,
@@ -283,6 +285,7 @@ impl Default for AppConfig {
             language: None,
             theme: Theme::default(),
             page_size: DEFAULT_PAGE_SIZE,
+            check_updates: true,
             sessions: Vec::new(),
         }
     }
@@ -495,6 +498,20 @@ mod tests {
     fn newer_files_are_rejected() {
         let error = AppConfig::from_toml("config_version = 99\n").unwrap_err();
         assert!(matches!(error, ConfigError::TooNew(99)));
+    }
+
+    #[test]
+    fn update_check_is_on_by_default_and_can_be_disabled() {
+        assert!(AppConfig::default().check_updates);
+        assert!(
+            AppConfig::from_toml("config_version = 1\n")
+                .unwrap()
+                .check_updates
+        );
+        let config = AppConfig::from_toml("check_updates = false\n").unwrap();
+        assert!(!config.check_updates);
+        let text = config.to_toml().unwrap();
+        assert!(!AppConfig::from_toml(&text).unwrap().check_updates);
     }
 
     #[test]

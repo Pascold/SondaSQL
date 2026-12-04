@@ -21,7 +21,7 @@ import { ObjectTab } from "@/components/tabs/ObjectTab";
 import { Button } from "@/components/ui/button";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { useShortcuts } from "@/hooks/useShortcuts";
-import { api, type Settings, type Startup } from "@/lib/api";
+import { api, type Release, type Settings, type Startup } from "@/lib/api";
 import { I18nContext, makeI18n, type I18n } from "@/lib/i18n";
 import { applyTheme } from "@/lib/theme";
 import { listenToWorker, onWorkerEvent } from "@/lib/worker";
@@ -96,6 +96,15 @@ function Shell({ startup }: { startup: Startup }) {
   // flashes white.
   useEffect(() => applyTheme(settings.theme), [settings.theme]);
   useEffect(() => useApp.setState({ pageSize: settings.pageSize }), [settings.pageSize]);
+  // A newer release, found on start or by the daily check.
+  const [release, setRelease] = useState<Release | null>(null);
+  useEffect(() => {
+    api.latestRelease().then((found) => found && setRelease(found), () => {});
+    const unlisten = api.onUpdate(setRelease);
+    return () => {
+      unlisten.then((stop) => stop());
+    };
+  }, []);
   useEffect(() => {
     getCurrentWindow().show().catch(() => {});
   }, []);
@@ -316,6 +325,7 @@ function Shell({ startup }: { startup: Startup }) {
           detail={pageStatus ?? queryStatus}
           notice={noticeText}
           onDismiss={() => setNotice(null)}
+          release={settings.checkUpdates ? release : null}
           version={app.version}
           name={app.name}
         />

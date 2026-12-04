@@ -73,6 +73,10 @@ and run it.
 - **Name completion** (Ctrl+Space, or a dot after a table name or alias):
   tables, columns and keywords of the database the editor runs in.
 - **Large tables** stay smooth: only the visible rows of the grid are drawn.
+- **Update notice**: "New version" in the status bar links to the newest
+  release. SondaSQL makes one anonymous request to the public GitHub API on
+  start and once a day while it stays open (switch it off with "Check for
+  updates" in the settings); nothing else leaves your computer.
 - English and Polish UI, light and dark theme (following the system unless
   you choose one), a side panel you can resize and hide (Ctrl+B), one
   executable, no installer.

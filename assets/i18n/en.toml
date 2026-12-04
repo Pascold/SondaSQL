@@ -37,6 +37,8 @@ language = "Language"
 theme = "Theme"
 page_size = "Rows per page"
 page_size_hint = "How many rows the Data tab loads at once."
+check_updates = "Check for updates"
+check_updates_hint = "On start and once a day, ask GitHub whether a newer SondaSQL release exists (one anonymous request)."
 saved_in = "Settings are saved in {path}"
 no_folder = "No settings folder was found, so changes are not saved."
 
@@ -50,6 +52,8 @@ config_save_failed = "Could not save the settings: {error}"
 password_store_failed = "Could not save the password in the system password store: {error}"
 worker_failed = "Could not start the background tasks ({error}). Connections are not possible."
 worker_missing = "Background tasks are not running, so this is not possible. Restart SondaSQL."
+update = "New version {latest}"
+update_hint = "A new version {latest} is available (you have {current}). Click to open the download page."
 
 [welcome]
 tagline = "A lightweight, fast database client for MariaDB and MySQL."

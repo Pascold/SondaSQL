@@ -1,6 +1,7 @@
 // Typed calls into the Rust side. The web view holds no database logic:
 // everything goes through these commands.
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 
 export type Language = "en" | "pl";
 export type Theme = "dark" | "light" | "system";
@@ -10,6 +11,8 @@ export interface Settings {
   language: Language | null;
   theme: Theme;
   pageSize: number;
+  /** Ask GitHub on start whether a newer release exists. */
+  checkUpdates: boolean;
   /** Smallest and largest page size. */
   pageSizes: [number, number];
 }
@@ -32,6 +35,14 @@ export interface Notice {
   args: Record<string, string>;
 }
 
+/** A newer release than this build. */
+export interface Release {
+  /** Tag such as `v0.2.2`. */
+  tag: string;
+  /** Release page with the downloads. */
+  url: string;
+}
+
 export interface Startup {
   app: AppInfo;
   settings: Settings;
@@ -45,4 +56,7 @@ export const api = {
   startup: () => invoke<Startup>("startup"),
   texts: (language: Language | null) => invoke<TextsReply>("texts", { language }),
   saveSettings: (settings: Settings) => invoke<Settings>("save_settings", { settings }),
+  latestRelease: () => invoke<Release | null>("latest_release"),
+  /** Calls `handler` when the daily check finds a newer release. */
+  onUpdate: (handler: (release: Release) => void) => listen<Release>("update", ({ payload }) => handler(payload)),
 };

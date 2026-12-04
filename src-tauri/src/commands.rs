@@ -122,6 +122,8 @@ pub struct Settings {
     pub language: Option<Language>,
     pub theme: Theme,
     pub page_size: u32,
+    /// Ask GitHub on start whether a newer release exists.
+    pub check_updates: bool,
     /// Smallest and largest page size, for the settings window.
     #[serde(default, skip_deserializing)]
     pub page_sizes: (u32, u32),
@@ -133,6 +135,7 @@ impl Settings {
             language: config.language,
             theme: config.theme,
             page_size: config.page_size,
+            check_updates: config.check_updates,
             page_sizes: config::PAGE_SIZES,
         }
     }
@@ -211,16 +214,24 @@ pub fn texts(language: Option<Language>) -> TextsReply {
 /// page size is limited) or why they could not be saved.
 #[tauri::command]
 pub fn save_settings(
+    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     settings: Settings,
 ) -> Result<Settings, String> {
-    save(&state, settings)
+    let was_on = state.config().check_updates;
+    let saved = save(&state, settings)?;
+    // Switched on: check now rather than at the next start.
+    if saved.check_updates && !was_on {
+        crate::updates::check_soon(app);
+    }
+    Ok(saved)
 }
 
 fn save(state: &AppState, settings: Settings) -> Result<Settings, String> {
     let mut config = state.config();
     config.language = settings.language;
     config.theme = settings.theme;
+    config.check_updates = settings.check_updates;
     config.page_size = settings
         .page_size
         .clamp(config::PAGE_SIZES.0, config::PAGE_SIZES.1);
@@ -248,6 +259,7 @@ mod tests {
                 language: Some(Language::Pl),
                 theme: Theme::Light,
                 page_size: 5,
+                check_updates: false,
                 page_sizes: (0, 0),
             },
         )
@@ -257,6 +269,7 @@ mod tests {
         let stored = AppConfig::load(&paths.config_file()).unwrap();
         assert_eq!(stored.language, Some(Language::Pl));
         assert_eq!(stored.theme, Theme::Light);
+        assert!(!stored.check_updates);
         assert_eq!(stored.sessions.len(), 1);
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -268,10 +281,14 @@ mod tests {
         assert_eq!(json["language"], serde_json::Value::Null);
         assert_eq!(json["theme"], "system");
         assert_eq!(json["pageSize"], 1000);
-        let back: Settings =
-            serde_json::from_str(r#"{"language":"pl","theme":"dark","pageSize":50}"#).unwrap();
+        assert_eq!(json["checkUpdates"], true);
+        let back: Settings = serde_json::from_str(
+            r#"{"language":"pl","theme":"dark","pageSize":50,"checkUpdates":false}"#,
+        )
+        .unwrap();
         assert_eq!(back.language, Some(Language::Pl));
         assert_eq!(back.page_size, 50);
+        assert!(!back.check_updates);
     }
 
     #[test]

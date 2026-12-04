@@ -4,6 +4,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
 import type { Language, Settings, Theme } from "@/lib/api";
 import { LANGUAGE_NAMES, useI18n } from "@/lib/i18n";
 
@@ -84,6 +85,15 @@ export function SettingsDialog({ open, onOpenChange, settings, dataFolder, onCha
           />
           <span />
           <p className="-mt-1 text-xs text-muted-foreground">{t("settings.page_size_hint")}</p>
+
+          <Label htmlFor="settings-check-updates">{t("settings.check_updates")}</Label>
+          <Switch
+            id="settings-check-updates"
+            checked={settings.checkUpdates}
+            onCheckedChange={(checkUpdates) => onChange({ ...settings, checkUpdates })}
+          />
+          <span />
+          <p className="-mt-1 text-xs text-muted-foreground">{t("settings.check_updates_hint")}</p>
         </div>
       </DialogContent>
     </Dialog>

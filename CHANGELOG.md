@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Update notice**: "New version" in the status bar opens the page of the
+  newest release. SondaSQL asks the public GitHub API once on start and
+  once a day while it stays open; **Check for updates** in the settings
+  switches it off.
 - After `alias.` the query editor suggests the columns of the table the
   statement gives that alias, as in `FROM customers c` or
   `JOIN orders AS o`.

@@ -73,6 +73,11 @@ oglądasz jej dane albo piszesz SQL i go uruchamiasz.
 - **Podpowiadanie nazw** (Ctrl+Spacja albo kropka po nazwie lub aliasie tabeli):
   tabele, kolumny i słowa kluczowe bazy, w której działa edytor.
 - **Duże tabele** działają płynnie: rysowane są tylko widoczne wiersze siatki.
+- **Informacja o aktualizacji**: „Nowa wersja” na pasku stanu prowadzi do
+  najnowszego wydania. SondaSQL wysyła jedno anonimowe zapytanie do
+  publicznego API GitHuba przy starcie i raz na dobę, gdy jest otwarty
+  (można to wyłączyć polem „Sprawdzaj aktualizacje” w ustawieniach); nic
+  więcej nie opuszcza Twojego komputera.
 - Interfejs po angielsku i po polsku, motyw jasny i ciemny (zgodny z
   systemem, chyba że wybierzesz inaczej), panel boczny, który można
   poszerzać i ukrywać (Ctrl+B), jeden plik wykonywalny, bez instalatora.

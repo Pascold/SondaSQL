@@ -18,6 +18,7 @@ pub mod paths;
 pub mod secrets;
 pub mod sql;
 pub mod structure;
+pub mod update;
 pub mod worker;
 
 use std::fmt;
