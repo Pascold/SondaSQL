@@ -57,7 +57,8 @@ and run it.
 - **Data editing**: edit cells, set them to `NULL` or `DEFAULT`, add and
   delete rows. SondaSQL generates the `UPDATE`, `INSERT` and `DELETE`
   statements by primary key, shows them before saving and runs them in one
-  transaction. Tables without a primary key and views are read-only.
+  transaction. Binary values are typed as hex (`0x0AFF`). Tables without a
+  primary key and views are read-only.
   Closing a tab or SondaSQL with unsaved changes asks first.
 - **Export**: the rows of the Data tab or a query result to CSV (comma,
   semicolon or tab, optionally with a BOM for Excel) or SQL `INSERT`

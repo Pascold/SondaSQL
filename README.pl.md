@@ -58,7 +58,8 @@ oglądasz jej dane albo piszesz SQL i go uruchamiasz.
 - **Edycja danych**: edytuj komórki, ustawiaj je na `NULL` albo `DEFAULT`,
   dodawaj i usuwaj wiersze. SondaSQL generuje polecenia `UPDATE`, `INSERT`
   i `DELETE` po kluczu głównym, pokazuje je przed zapisem i wykonuje w
-  jednej transakcji. Tabele bez klucza głównego i widoki są tylko do odczytu.
+  jednej transakcji. Wartości binarne wpisuje się szesnastkowo (`0x0AFF`).
+  Tabele bez klucza głównego i widoki są tylko do odczytu.
   Zamknięcie karty albo SondaSQL z niezapisanymi zmianami najpierw pyta.
 - **Eksport**: wiersze karty Dane albo wynik zapytania do CSV (przecinek,
   średnik albo tabulator, opcjonalnie z BOM dla Excela) albo poleceń SQL

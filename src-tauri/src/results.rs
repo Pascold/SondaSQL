@@ -370,7 +370,8 @@ pub fn edit_start(
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum CellEdit {
-    /// Typed text; the server converts it to the column's type.
+    /// Typed text; the server converts it to the column's type. In a
+    /// binary column `0x…` hex is the bytes it spells.
     Text {
         text: String,
     },
@@ -390,7 +391,7 @@ pub fn edit_cell(
     store.with_kept(id, |kept| {
         if kept.edits.editable(&kept.rows, row, column) || matches!(edit, CellEdit::Default) {
             let value = match edit {
-                CellEdit::Text { text } => Some(Value::Text(text)),
+                CellEdit::Text { text } => Some(kept.edits.typed(&kept.rows, row, column, text)),
                 CellEdit::Null => Some(Value::Null),
                 CellEdit::Default => None,
             };

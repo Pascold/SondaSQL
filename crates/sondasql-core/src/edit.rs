@@ -221,16 +221,41 @@ impl Edits {
         }
     }
 
-    /// Only text can be typed into a cell: binary values can only be set
-    /// to NULL, and deleted rows not at all.
+    /// Whether text can be typed into a cell: not in deleted rows, not for
+    /// geometry, which the server keeps in its own binary format, and not
+    /// for bytes too long to type. Binary values are typed as `0x…` hex.
     pub fn editable(&self, result: &ResultSet, row: usize, column: usize) -> bool {
         !self.deleted.contains(&row)
-            && column < result.columns.len()
             && row < result.rows.len() + self.inserted.len()
+            && result
+                .columns
+                .get(column)
+                .is_some_and(|c| !c.type_name.eq_ignore_ascii_case("GEOMETRY"))
             && !matches!(
-                result.rows.get(row).map(|r| &r[column]),
-                Some(Value::Bytes(_))
+                result.rows.get(row).and_then(|r| r.get(column)),
+                Some(Value::Bytes(bytes)) if bytes.len() > MAX_TYPED_BYTES
             )
+    }
+
+    /// The value of `text` typed into cell (`row`, `column`). In a binary
+    /// column (or one that holds bytes) `0x…` hex is the bytes it spells;
+    /// any other text is kept as text, which the server converts.
+    pub fn typed(&self, result: &ResultSet, row: usize, column: usize, text: String) -> Value {
+        let binary = result
+            .columns
+            .get(column)
+            .is_some_and(|c| is_binary_type(&c.type_name))
+            || matches!(
+                result.rows.get(row).and_then(|r| r.get(column)),
+                Some(Value::Bytes(_))
+            );
+        if binary {
+            let hex = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X"));
+            if let Some(bytes) = hex.and_then(|hex| crate::from_hex(hex).ok()) {
+                return Value::Bytes(bytes);
+            }
+        }
+        Value::Text(text)
     }
 
     /// Sets a cell: `None` is DEFAULT for a new row and the loaded value
@@ -310,6 +335,16 @@ impl Edits {
     }
 }
 
+/// Longest byte string that can be edited as hex in a cell.
+const MAX_TYPED_BYTES: usize = 64 * 1024;
+
+/// Types whose values are bytes, as drivers name them.
+fn is_binary_type(type_name: &str) -> bool {
+    ["BINARY", "VARBINARY", "BLOB", "BIT"]
+        .iter()
+        .any(|t| type_name.eq_ignore_ascii_case(t))
+}
+
 /// Typed text equals a loaded value when it reads the same; NULL only
 /// equals NULL.
 pub fn same(new: &Value, original: &Value) -> bool {
@@ -345,6 +380,57 @@ mod tests {
     }
 
     #[test]
+    fn binary_values_are_typed_as_hex() {
+        let mut result = loaded();
+        let edits = Edits::default();
+        // A cell that holds bytes.
+        assert_eq!(
+            edits.typed(&result, 0, 2, "0x00ff".into()),
+            Value::Bytes(vec![0, 255])
+        );
+        assert_eq!(
+            edits.typed(&result, 0, 2, "0X".into()),
+            Value::Bytes(vec![])
+        );
+        // Not hex: the text as it is.
+        assert_eq!(
+            edits.typed(&result, 0, 2, "0xZZ".into()),
+            Value::Text("0xZZ".into())
+        );
+        assert_eq!(
+            edits.typed(&result, 0, 2, "abc".into()),
+            Value::Text("abc".into())
+        );
+        // A NULL cell counts by the type of its column.
+        assert_eq!(
+            edits.typed(&result, 1, 2, "0x01".into()),
+            Value::Text("0x01".into())
+        );
+        result.columns[2].type_name = "VARBINARY".into();
+        assert_eq!(
+            edits.typed(&result, 1, 2, "0x01".into()),
+            Value::Bytes(vec![1])
+        );
+        // Text columns keep text that looks like hex.
+        assert_eq!(
+            edits.typed(&result, 0, 1, "0x01".into()),
+            Value::Text("0x01".into())
+        );
+        // The loaded bytes typed again are no change.
+        let mut edits = Edits::default();
+        let same_bytes = edits.typed(&result, 0, 2, "0x01".into());
+        edits.set(&result, 0, 2, Some(same_bytes));
+        assert!(edits.is_empty());
+        // Neither can very long bytes or geometry.
+        result.rows[0][2] = Value::Bytes(vec![0; MAX_TYPED_BYTES + 1]);
+        assert!(!edits.editable(&result, 0, 2));
+        result.rows[0][2] = Value::Bytes(vec![1]);
+        assert!(edits.editable(&result, 0, 2));
+        result.columns[2].type_name = "GEOMETRY".into();
+        assert!(!edits.editable(&result, 0, 2));
+    }
+
+    #[test]
     fn edits_track_cells_and_rows() {
         let result = loaded();
         let mut edits = Edits::default();
@@ -358,7 +444,7 @@ mod tests {
             edits.shown(&result, 0, 1),
             Some(Shown::Value(&Value::Text("b".into())))
         );
-        assert!(!edits.editable(&result, 0, 2), "binary");
+        assert!(edits.editable(&result, 0, 2), "binary");
         edits.add_row(3);
         assert_eq!(edits.shown(&result, 2, 0), Some(Shown::Default));
         edits.set(&result, 2, 1, Some(Value::Text("new".into())));

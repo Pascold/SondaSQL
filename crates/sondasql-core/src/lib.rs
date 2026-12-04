@@ -298,7 +298,7 @@ impl<'de> Deserialize<'de> for Value {
     }
 }
 
-fn from_hex(text: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn from_hex(text: &str) -> Result<Vec<u8>, String> {
     if !text.is_ascii() || !text.len().is_multiple_of(2) {
         return Err(format!("not a hex byte string: {text}"));
     }

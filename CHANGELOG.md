@@ -12,6 +12,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - After `alias.` the query editor suggests the columns of the table the
   statement gives that alias, as in `FROM customers c` or
   `JOIN orders AS o`.
+- Binary values (`BINARY`, `VARBINARY`, `BLOB`, `BIT`) can be edited in the
+  Data tab as hex, for example `0x0AFF`. Before, they could only be set to
+  NULL.
 
 ### Fixed
 
