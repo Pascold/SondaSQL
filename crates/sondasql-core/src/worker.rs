@@ -404,6 +404,8 @@ struct Link {
     /// stop it in time. The connection is then opened anew, as nobody
     /// knows what it still waits for.
     abort: tokio::sync::watch::Sender<u64>,
+    /// Only statements that read run, see [`ConnectParams::read_only`].
+    read_only: bool,
 }
 
 /// Hands events to the sink of the user interface.
@@ -514,6 +516,8 @@ impl Drop for Worker {
 }
 
 const NOT_CONNECTED: &str = "the connection is closed";
+/// Why a read-only session refuses a statement.
+const READ_ONLY: &str = "the session is read-only: only statements that read can run";
 
 /// How long the exit waits for the connections to close.
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(2);
@@ -564,7 +568,10 @@ async fn dispatch(
                     queue,
                     driver: driver.clone(),
                     params: params.clone(),
-                    link: Arc::default(),
+                    link: Arc::new(Link {
+                        read_only: params.read_only,
+                        ..Link::default()
+                    }),
                 };
                 let drivers = drivers.clone();
                 let opening = move || -> BoxFuture<'static, Result<Box<dyn Connection>, String>> {
@@ -1063,7 +1070,11 @@ async fn perform(
             request,
             statements,
         } => {
-            let result = apply_edits(connection, statements).await;
+            let result = if link.read_only {
+                Err(EditError::Other(READ_ONLY.into()))
+            } else {
+                apply_edits(connection, statements).await
+            };
             emitter.emit(Event::EditsApplied {
                 conn,
                 request: *request,
@@ -1095,6 +1106,7 @@ async fn perform(
                 conn,
                 request: *request,
                 cancelled: &link.cancelled,
+                read_only: link.read_only,
                 emitter,
             };
             run.execute(connection, database.as_deref(), statements, *max_rows)
@@ -1165,6 +1177,7 @@ struct Run<'a> {
     conn: ConnId,
     request: RequestId,
     cancelled: &'a AtomicBool,
+    read_only: bool,
     emitter: &'a Emitter,
 }
 
@@ -1188,11 +1201,15 @@ impl Run<'_> {
                 break;
             }
             let started = Instant::now();
-            let result = connection
-                .execute(sql, max_rows)
-                .await
-                .map(|outcomes| (outcomes, started.elapsed()))
-                .map_err(|e| e.to_string());
+            let result = if self.read_only && !crate::sql::run::reads_only(sql) {
+                Err(READ_ONLY.to_owned())
+            } else {
+                connection
+                    .execute(sql, max_rows)
+                    .await
+                    .map(|outcomes| (outcomes, started.elapsed()))
+                    .map_err(|e| e.to_string())
+            };
             // The server ends a statement stopped by a cancel with an error
             // (1317 "Query execution was interrupted"). That is the cancel
             // the user asked for, not a mistake in the statement, so it is
@@ -1383,6 +1400,10 @@ async fn import_file(
         })
     };
     let result = async {
+        // An import writes; a read-only session does not try.
+        if running.params.read_only {
+            return Err(failed(READ_ONLY.into()));
+        }
         let source =
             import::Source::open(&path).map_err(|e| failed(format!("{}: {e}", path.display())))?;
         let mut connection = connect(&drivers, &running.driver, &running.params)
@@ -1513,6 +1534,7 @@ mod tests {
             password: String::new(),
             database: None,
             tls: TlsMode::Disabled,
+            read_only: false,
         };
         worker.send(Command::TestConnection {
             request: 7,
@@ -1553,6 +1575,7 @@ mod tests {
                 password: String::new(),
                 database: None,
                 tls: TlsMode::Disabled,
+                read_only: false,
             },
         });
         match worker.wait() {
@@ -1923,6 +1946,7 @@ mod tests {
                 password: String::new(),
                 database: None,
                 tls: TlsMode::Disabled,
+                read_only: false,
             },
         });
         assert!(matches!(
@@ -2025,6 +2049,69 @@ mod tests {
                 other => panic!("unexpected {other:?}"),
             }
         }
+    }
+
+    #[test]
+    fn a_read_only_session_runs_only_what_reads() {
+        let (worker, _) = stuck_worker();
+        worker.send(Command::Connect {
+            conn: 2,
+            driver: "stuck".into(),
+            params: ConnectParams {
+                host: "127.0.0.1".into(),
+                port: 1,
+                user: "u".into(),
+                password: String::new(),
+                database: None,
+                tls: TlsMode::Disabled,
+                read_only: true,
+            },
+        });
+        assert!(matches!(
+            worker.wait(),
+            Event::Connected {
+                conn: 2,
+                result: Ok(_)
+            }
+        ));
+        worker.send(Command::Execute {
+            conn: 2,
+            request: 1,
+            database: None,
+            statements: vec!["SELECT 1".into(), "DELETE FROM t".into(), "SELECT 2".into()],
+            max_rows: 10,
+        });
+        assert!(matches!(
+            worker.wait(),
+            Event::Statement {
+                index: 0,
+                result: Ok(_),
+                ..
+            }
+        ));
+        let Event::Statement {
+            index: 1,
+            result: Err(error),
+            ..
+        } = worker.wait()
+        else {
+            panic!("the DELETE runs");
+        };
+        assert!(error.contains("read-only"), "{error}");
+        assert!(matches!(worker.wait(), Event::Executed { request: 1, .. }));
+        worker.send(Command::ApplyEdits {
+            conn: 2,
+            request: 2,
+            statements: vec!["UPDATE t SET a = 1 LIMIT 1".into()],
+        });
+        assert!(matches!(
+            worker.wait(),
+            Event::EditsApplied {
+                request: 2,
+                result: Err(_),
+                ..
+            }
+        ));
     }
 
     #[test]

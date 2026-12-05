@@ -90,6 +90,13 @@ async fn connect(params: &ConnectParams) -> Result<MySqlConnection, Error> {
         .await
         .map_err(|e| map_error(e, &address))?;
     let version_string = version_string.unwrap_or_default();
+    if params.read_only {
+        // The server refuses what slips past the check of each statement,
+        // such as a WITH that deletes.
+        conn.query_drop("SET SESSION TRANSACTION READ ONLY")
+            .await
+            .map_err(|e| map_error(e, &address))?;
+    }
     let info = ServerInfo {
         product: product(&version_string),
         version: version_number(&version_string),
@@ -521,6 +528,7 @@ mod tests {
             password: "pw".into(),
             database: Some(String::new()),
             tls: TlsMode::Unverified,
+            read_only: false,
         };
         let opts = options(&params);
         assert_eq!(opts.ip_or_hostname(), "db");
@@ -548,6 +556,7 @@ mod tests {
             password: String::new(),
             database: None,
             tls: TlsMode::Disabled,
+            read_only: false,
         };
         let error = MySqlDriver.connect(&params).await.err().expect("must fail");
         assert!(

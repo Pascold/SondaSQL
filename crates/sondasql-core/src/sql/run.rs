@@ -16,6 +16,8 @@ pub enum RunMode {
     Selection,
     /// The statement at the cursor (Ctrl+Enter).
     Current,
+    /// The plan of the statement at the cursor: `EXPLAIN` before it.
+    Explain,
 }
 
 /// A statement to run.
@@ -53,6 +55,22 @@ pub fn statements(script: &str, mode: RunMode, start: usize, end: usize) -> Vec<
                 .into_iter()
                 .collect()
         }
+        RunMode::Explain => {
+            let statements = split::split(script);
+            split::statement_at(&statements, end)
+                .map(|s| {
+                    let mut run = to_run(s, 0);
+                    let first = run.text.split_whitespace().next().unwrap_or_default();
+                    if !first.eq_ignore_ascii_case("EXPLAIN")
+                        && !first.eq_ignore_ascii_case("DESCRIBE")
+                    {
+                        run.text = format!("EXPLAIN {}", run.text);
+                    }
+                    run
+                })
+                .into_iter()
+                .collect()
+        }
     }
 }
 
@@ -60,6 +78,39 @@ pub fn statements(script: &str, mode: RunMode, start: usize, end: usize) -> Vec<
 /// statement starting at `statement_line`.
 pub fn error_line(statement_line: usize, message: &str) -> usize {
     statement_line + split::error_line(message).map_or(0, |line| line - 1)
+}
+
+/// True if `sql` only reads, so it may run in a read-only session:
+/// `SELECT`, `SHOW`, `EXPLAIN`, `DESCRIBE`, `USE`, `HELP`, a `WITH` query,
+/// `TABLE`, `VALUES` and `SET` of the session's own variables. `SELECT … INTO
+/// OUTFILE` writes a file and is refused; a `WITH` that writes is refused by
+/// the server, which runs the session read-only.
+pub fn reads_only(sql: &str) -> bool {
+    use super::tokens::{tokenize, TokenKind};
+    let words: Vec<String> = tokenize(sql)
+        .into_iter()
+        .filter(|t| !matches!(t.kind, TokenKind::Whitespace | TokenKind::Comment))
+        .map(|t| sql[t.start..t.end].to_ascii_uppercase())
+        .collect();
+    let first = words.iter().find(|w| w.as_str() != "(").map(String::as_str);
+    let writes_file = words
+        .windows(2)
+        .any(|w| w[0] == "INTO" && matches!(w[1].as_str(), "OUTFILE" | "DUMPFILE"));
+    match first {
+        Some(
+            "SELECT" | "SHOW" | "EXPLAIN" | "DESCRIBE" | "DESC" | "USE" | "HELP" | "WITH" | "TABLE"
+            | "VALUES",
+        ) => !writes_file,
+        Some("SET") => {
+            !words.iter().any(|w| {
+                matches!(
+                    w.as_str(),
+                    "GLOBAL" | "PERSIST" | "PERSIST_ONLY" | "PASSWORD" | "ROLE" | "TRANSACTION"
+                )
+            }) && !words.iter().any(|w| w.starts_with("@"))
+        }
+        _ => false,
+    }
 }
 
 /// True if `sql` can change the names of tables and columns, so the names
@@ -115,6 +166,57 @@ mod tests {
             .iter()
             .map(|s| (s.text.as_str(), s.line))
             .collect()
+    }
+
+    #[test]
+    fn what_reads_only() {
+        for sql in [
+            "select * from t",
+            "-- note
+  SHOW TABLES",
+            "(SELECT 1) UNION (SELECT 2)",
+            "EXPLAIN DELETE FROM t",
+            "WITH c AS (SELECT 1) SELECT * FROM c",
+            "SET  = 1",
+            "SET NAMES utf8mb4",
+            "USE shop",
+        ] {
+            assert!(reads_only(sql), "{sql}");
+        }
+        for sql in [
+            "INSERT INTO t VALUES (1)",
+            "update t set a = 1",
+            "DROP TABLE t",
+            "CALL p()",
+            "SELECT * FROM t INTO OUTFILE '/tmp/x'",
+            "SET GLOBAL max_connections = 10",
+            "SET @@global.sql_mode = ''",
+            "SET SESSION TRANSACTION READ WRITE",
+            "",
+        ] {
+            assert!(!reads_only(sql), "{sql}");
+        }
+    }
+
+    #[test]
+    fn explain_the_statement_at_the_cursor() {
+        let script = "SELECT 1;
+SELECT *
+FROM t;
+explain SELECT 3;";
+        assert_eq!(
+            texts(&statements(script, RunMode::Explain, 12, 12)),
+            [(
+                "EXPLAIN SELECT *
+FROM t",
+                1
+            )]
+        );
+        let end = script.len();
+        assert_eq!(
+            texts(&statements(script, RunMode::Explain, end, end)),
+            [("explain SELECT 3", 3)]
+        );
     }
 
     #[test]

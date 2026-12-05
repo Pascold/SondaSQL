@@ -77,6 +77,7 @@ fn params(target: &Target, tls: TlsMode) -> ConnectParams {
         password: target.password.clone(),
         database: Some(target.database.clone()),
         tls,
+        read_only: false,
     }
 }
 
@@ -1113,6 +1114,15 @@ async fn tool_statements_run(engine: &str) {
         sondasql_core::Value::Int(id) => *id as u64 == sleeper_id,
         other => panic!("{other:?}"),
     }));
+    let (variables, status) = dialect.server_variables().expect("variables");
+    for sql in [variables, status] {
+        let outcome = connection.execute(sql, 5000).await.expect(sql);
+        let sondasql_core::QueryOutcome::Rows { rows, .. } = &outcome[0] else {
+            panic!("{sql}: {outcome:?}");
+        };
+        assert_eq!(rows.columns.len(), 2, "{sql}");
+        assert!(rows.rows.len() > 10, "{sql}");
+    }
     let started = std::time::Instant::now();
     connection
         .execute(&dialect.kill(sleeper_id, true).expect("kill"), 1)
@@ -1134,4 +1144,58 @@ async fn mariadb_tool_statements_run() {
 #[ignore = "needs the DBDock MySQL database"]
 async fn mysql_tool_statements_run() {
     tool_statements_run("mysql").await;
+}
+
+/// A read-only session reads, and the server refuses its writes.
+async fn read_only_sessions_cannot_write(engine: &str) {
+    let target = target(engine);
+    let mut writer = MySqlDriver
+        .connect(&params(&target, TlsMode::Disabled))
+        .await
+        .expect("connect");
+    writer
+        .execute("DROP TABLE IF EXISTS sondasql_read_only_test", 1)
+        .await
+        .expect("drop before");
+    writer
+        .execute(
+            "CREATE TABLE sondasql_read_only_test (id INT PRIMARY KEY)",
+            1,
+        )
+        .await
+        .expect("create");
+    let mut reader = MySqlDriver
+        .connect(&ConnectParams {
+            read_only: true,
+            ..params(&target, TlsMode::Disabled)
+        })
+        .await
+        .expect("connect read-only");
+    reader
+        .execute("SELECT * FROM sondasql_read_only_test", 10)
+        .await
+        .expect("select");
+    let error = reader
+        .execute("INSERT INTO sondasql_read_only_test VALUES (1)", 1)
+        .await
+        .expect_err("the insert is refused");
+    assert!(matches!(error, Error::Server { code: 1792, .. }), "{error}");
+    reader.close().await.expect("close reader");
+    writer
+        .execute("DROP TABLE sondasql_read_only_test", 1)
+        .await
+        .expect("drop");
+    writer.close().await.expect("close");
+}
+
+#[tokio::test]
+#[ignore = "needs the DBDock MariaDB database"]
+async fn mariadb_read_only_sessions_cannot_write() {
+    read_only_sessions_cannot_write("mariadb").await;
+}
+
+#[tokio::test]
+#[ignore = "needs the DBDock MySQL database"]
+async fn mysql_read_only_sessions_cannot_write() {
+    read_only_sessions_cannot_write("mysql").await;
 }

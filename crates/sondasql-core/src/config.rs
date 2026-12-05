@@ -15,6 +15,8 @@ pub const DEFAULT_PAGE_SIZE: u32 = 1000;
 pub const PAGE_SIZES: (u32, u32) = (10, 100_000);
 /// Most SQL files listed under File > Recent SQL files.
 pub const MAX_RECENT_FILES: usize = 10;
+/// Colors a session can have, as the web view names them.
+pub const SESSION_COLORS: [&str; 6] = ["red", "orange", "yellow", "green", "blue", "purple"];
 
 const FILE_HEADER: &str = "\
 # SondaSQL configuration.
@@ -106,6 +108,14 @@ pub struct Session {
     pub tls_verify: bool,
     /// Keep the password in the system password store.
     pub save_password: bool,
+    /// Marks the session in the tree and the status bar, for example red
+    /// for production: one of [`SESSION_COLORS`], empty for none.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub color: String,
+    /// Only statements that read run; editing, operations from the tree
+    /// and imports are refused.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
 }
 
 impl Default for Session {
@@ -121,6 +131,8 @@ impl Default for Session {
             tls: false,
             tls_verify: false,
             save_password: true,
+            color: String::new(),
+            read_only: false,
         }
     }
 }
@@ -143,6 +155,7 @@ impl Session {
             password: password.to_owned(),
             database: (!database.is_empty()).then(|| database.to_owned()),
             tls: self.tls_mode(),
+            read_only: self.read_only,
         }
     }
 
@@ -154,6 +167,9 @@ impl Session {
         session.name = session.name.trim().to_owned();
         session.host = session.host.trim().to_owned();
         session.database = session.database.trim().to_owned();
+        if !SESSION_COLORS.contains(&session.color.as_str()) {
+            session.color.clear();
+        }
         if session.name.is_empty() {
             problems.push(SessionProblem::Name);
         }
@@ -496,6 +512,32 @@ pub fn write_atomic(path: &Path, contents: &[u8]) -> Result<(), ConfigError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn color_and_read_only_of_a_session() {
+        let session = Session {
+            id: "p1".into(),
+            name: "prod".into(),
+            color: "red".into(),
+            read_only: true,
+            ..Session::default()
+        };
+        assert!(session.connect_params("").read_only);
+        let checked = session.checked("3306").unwrap();
+        assert_eq!(checked.color, "red");
+        let odd = Session {
+            color: "pink".into(),
+            ..checked.clone()
+        };
+        assert_eq!(odd.checked("3306").unwrap().color, "");
+        let mut config = AppConfig::default();
+        config.sessions.push(checked.clone());
+        let back = AppConfig::from_toml(&config.to_toml().unwrap()).unwrap();
+        assert_eq!(back.sessions, [checked]);
+        let plain = AppConfig::from_toml("[[sessions]]\nid = \"a\"\nname = \"x\"\n").unwrap();
+        assert!(!plain.sessions[0].read_only);
+        assert_eq!(plain.sessions[0].color, "");
+    }
 
     #[test]
     fn recent_files_are_newest_first_and_survive_a_broken_list() {

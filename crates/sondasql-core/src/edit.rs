@@ -47,6 +47,12 @@ pub trait Dialect: Send + Sync {
     fn kill(&self, _id: u64, _query_only: bool) -> Option<String> {
         None
     }
+
+    /// The statements that list the variables and the status counters of
+    /// the server, as name and value, if the database has them.
+    fn server_variables(&self) -> Option<(&'static str, &'static str)> {
+        None
+    }
 }
 
 /// One change to one row. Keys are the primary key columns with the
@@ -364,6 +370,91 @@ pub fn same(new: &Value, original: &Value) -> bool {
         (Value::Null, Value::Null) => true,
         (Value::Null, _) | (_, Value::Null) => false,
         (new, original) => new.to_text() == original.to_text(),
+    }
+}
+
+/// How a cell of the Data tab filters its table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FilterKind {
+    /// Rows with the same value (NULL: rows with NULL).
+    Equal,
+    /// Rows with another value (NULL: rows with a value).
+    NotEqual,
+}
+
+/// The `WHERE` condition that keeps the rows whose `column` is (or is not)
+/// `value`.
+pub fn filter_condition(
+    dialect: &dyn Dialect,
+    column: &str,
+    value: &Value,
+    kind: FilterKind,
+) -> String {
+    let column = dialect.quote_identifier(column);
+    match (value, kind) {
+        (Value::Null, FilterKind::Equal) => format!("{column} IS NULL"),
+        (Value::Null, FilterKind::NotEqual) => format!("{column} IS NOT NULL"),
+        (value, FilterKind::Equal) => format!("{column} = {}", dialect.literal(value)),
+        // `<>` alone would also drop the rows with NULL.
+        (value, FilterKind::NotEqual) => format!(
+            "({column} <> {} OR {column} IS NULL)",
+            dialect.literal(value)
+        ),
+    }
+}
+
+/// Adds `condition` to the filter of a Data tab.
+pub fn add_condition(filter: &str, condition: &str) -> String {
+    let filter = filter.trim();
+    if filter.is_empty() {
+        condition.to_owned()
+    } else {
+        format!("({filter}) AND {condition}")
+    }
+}
+
+#[cfg(test)]
+mod filter_tests {
+    use super::*;
+
+    struct Quoting;
+    impl Dialect for Quoting {
+        fn quote_identifier(&self, name: &str) -> String {
+            format!("`{name}`")
+        }
+        fn literal(&self, value: &Value) -> String {
+            match value {
+                Value::Int(v) => v.to_string(),
+                other => format!("'{}'", other.to_text()),
+            }
+        }
+    }
+
+    #[test]
+    fn conditions_from_a_cell() {
+        let d = &Quoting;
+        assert_eq!(
+            filter_condition(d, "id", &Value::Int(4), FilterKind::Equal),
+            "`id` = 4"
+        );
+        assert_eq!(
+            filter_condition(d, "name", &Value::Text("x".into()), FilterKind::NotEqual),
+            "(`name` <> 'x' OR `name` IS NULL)"
+        );
+        assert_eq!(
+            filter_condition(d, "n", &Value::Null, FilterKind::Equal),
+            "`n` IS NULL"
+        );
+        assert_eq!(
+            filter_condition(d, "n", &Value::Null, FilterKind::NotEqual),
+            "`n` IS NOT NULL"
+        );
+        assert_eq!(add_condition("  ", "`id` = 4"), "`id` = 4");
+        assert_eq!(
+            add_condition("a = 1 OR b = 2", "`id` = 4"),
+            "(a = 1 OR b = 2) AND `id` = 4"
+        );
     }
 }
 

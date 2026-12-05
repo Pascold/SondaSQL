@@ -43,6 +43,10 @@ impl Dialect for MySqlDialect {
         Some("SHOW FULL PROCESSLIST")
     }
 
+    fn server_variables(&self) -> Option<(&'static str, &'static str)> {
+        Some(("SHOW GLOBAL VARIABLES", "SHOW GLOBAL STATUS"))
+    }
+
     fn kill(&self, id: u64, query_only: bool) -> Option<String> {
         Some(if query_only {
             format!("KILL QUERY {id}")

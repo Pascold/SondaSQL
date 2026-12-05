@@ -91,6 +91,10 @@ pub struct ConnectParams {
     /// Database selected after connecting.
     pub database: Option<String>,
     pub tls: TlsMode,
+    /// Only statements that read are run, and the server refuses writes
+    /// (`SET SESSION TRANSACTION READ ONLY` in MariaDB and MySQL).
+    #[serde(default)]
+    pub read_only: bool,
 }
 
 impl ConnectParams {
@@ -114,6 +118,7 @@ impl fmt::Debug for ConnectParams {
             .field("password", &"***")
             .field("database", &self.database)
             .field("tls", &self.tls)
+            .field("read_only", &self.read_only)
             .finish()
     }
 }
@@ -567,6 +572,7 @@ mod tests {
             password: "secret-value".into(),
             database: Some("testdb".into()),
             tls: TlsMode::Unverified,
+            read_only: false,
         }
     }
 
