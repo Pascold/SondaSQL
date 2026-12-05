@@ -2,8 +2,10 @@
 //! its statements run one after another over a connection of its own, so
 //! files larger than the memory work too.
 
-use std::io::Read;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::io::{BufRead, BufReader, Read};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -91,57 +93,171 @@ impl From<std::io::Error> for ImportError {
 
 /// The start of a statement, on one line.
 fn preview(text: &str) -> String {
-    let flat: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let shown: String = text
+        .chars()
+        .map(|c| if raw_byte(c).is_some() { '\u{fffd}' } else { c })
+        .collect();
+    let flat: String = shown.split_whitespace().collect::<Vec<_>>().join(" ");
     match flat.char_indices().nth(STATEMENT_PREVIEW) {
         Some((at, _)) => format!("{}…", &flat[..at]),
         None => flat,
     }
 }
 
+/// Bytes that are not UTF-8 (binary data written as it is, as `mysqldump`
+/// does without `--hex-blob`) travel through the splitter as characters
+/// of the last private use plane, one per byte, and go to the server as
+/// the bytes they were. Delimiters, quotes and line ends are ASCII, so the
+/// splitter is not misled.
+const RAW_BASE: u32 = 0x10_FF00;
+
+fn raw_char(byte: u8) -> char {
+    char::from_u32(RAW_BASE + u32::from(byte)).expect("a valid character")
+}
+
+fn raw_byte(c: char) -> Option<u8> {
+    u32::from(c)
+        .checked_sub(RAW_BASE)
+        .and_then(|b| u8::try_from(b).ok())
+}
+
+/// The bytes of a statement, if it holds bytes that are not UTF-8.
+fn raw_bytes(text: &str) -> Option<Vec<u8>> {
+    if !text.chars().any(|c| raw_byte(c).is_some()) {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(text.len());
+    for c in text.chars() {
+        match raw_byte(c) {
+            Some(byte) => bytes.push(byte),
+            None => bytes.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes()),
+        }
+    }
+    Some(bytes)
+}
+
 /// Text of the bytes read so far; incomplete characters at the end wait
 /// for the next chunk.
+#[derive(Default)]
 struct Decoder {
     pending: Vec<u8>,
-    first: bool,
+    started: bool,
 }
 
 impl Decoder {
-    fn decode(&mut self, bytes: &[u8], line: usize) -> Result<String, ImportError> {
+    fn decode(&mut self, bytes: &[u8]) -> String {
         self.pending.extend_from_slice(bytes);
-        let valid = match std::str::from_utf8(&self.pending) {
-            Ok(_) => self.pending.len(),
-            // Up to 3 bytes of a character cut by the chunk end.
-            Err(error) if error.error_len().is_none() => error.valid_up_to(),
-            Err(error) => {
-                let before = &self.pending[..error.valid_up_to()];
-                let line = line + before.iter().filter(|b| **b == b'\n').count() + 1;
-                return Err(ImportError::Failed(ImportIssue {
-                    line: Some(line),
-                    statement: None,
-                    message: "the file is not UTF-8 text here; binary data must be written as hex"
-                        .into(),
-                }));
-            }
-        };
-        let rest = self.pending.split_off(valid);
-        let mut text =
-            String::from_utf8(std::mem::replace(&mut self.pending, rest)).expect("checked above");
-        if std::mem::take(&mut self.first) {
-            if let Some(stripped) = text.strip_prefix('\u{feff}') {
-                text = stripped.to_owned();
+        let mut text = String::with_capacity(self.pending.len());
+        let mut rest: &[u8] = &self.pending;
+        loop {
+            match std::str::from_utf8(rest) {
+                Ok(valid) => {
+                    text.push_str(valid);
+                    rest = &[];
+                    break;
+                }
+                Err(error) => {
+                    let (valid, after) = rest.split_at(error.valid_up_to());
+                    text.push_str(std::str::from_utf8(valid).expect("checked"));
+                    match error.error_len() {
+                        // A character cut by the chunk end waits.
+                        None => {
+                            rest = after;
+                            break;
+                        }
+                        Some(len) => {
+                            text.extend(after[..len].iter().map(|b| raw_char(*b)));
+                            rest = &after[len..];
+                        }
+                    }
+                }
             }
         }
-        Ok(text)
+        self.pending = rest.to_vec();
+        if !std::mem::replace(&mut self.started, true) {
+            if let Some(stripped) = text.strip_prefix('\u{feff}') {
+                return stripped.to_owned();
+            }
+        }
+        text
+    }
+
+    /// Bytes left at the end of the file are not a character.
+    fn finish(&mut self) -> String {
+        std::mem::take(&mut self.pending)
+            .into_iter()
+            .map(raw_char)
+            .collect()
     }
 }
 
-/// Runs the statements of `input` (`total` bytes) over `connection`.
-/// `progress` hears about it now and then; `cancelled` stops it before the
-/// next statement (the running one is stopped by the caller).
+/// Counts the bytes read from the file, also under a decompressor.
+struct Counted<R> {
+    inner: R,
+    read: Arc<AtomicU64>,
+}
+
+impl<R: Read> Read for Counted<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.read.fetch_add(n as u64, Ordering::Relaxed);
+        Ok(n)
+    }
+}
+
+/// The script to import: a file, compressed with gzip or not, or any
+/// reader.
+pub struct Source {
+    reader: Box<dyn Read + Send>,
+    /// Bytes of the file, for the progress.
+    total: u64,
+    read: Arc<AtomicU64>,
+}
+
+impl Source {
+    /// Reads `input`, `total` bytes long, as it is.
+    pub fn new(input: impl Read + Send + 'static, total: u64) -> Self {
+        let read = Arc::new(AtomicU64::new(0));
+        Self {
+            reader: Box::new(Counted {
+                inner: input,
+                read: read.clone(),
+            }),
+            total,
+            read,
+        }
+    }
+
+    /// Opens a file; a gzip file (`dump.sql.gz`) is decompressed while it
+    /// is read, whatever its name.
+    pub fn open(path: &Path) -> std::io::Result<Self> {
+        let file = std::fs::File::open(path)?;
+        let total = file.metadata()?.len();
+        let read = Arc::new(AtomicU64::new(0));
+        let mut buffered = BufReader::new(Counted {
+            inner: file,
+            read: read.clone(),
+        });
+        let gzip = buffered.fill_buf()?.starts_with(&[0x1F, 0x8B]);
+        let reader: Box<dyn Read + Send> = if gzip {
+            Box::new(flate2::bufread::MultiGzDecoder::new(buffered))
+        } else {
+            Box::new(buffered)
+        };
+        Ok(Self {
+            reader,
+            total,
+            read,
+        })
+    }
+}
+
+/// Runs the statements of `source` over `connection`. `progress` hears
+/// about it now and then; `cancelled` stops it before the next statement
+/// (the running one is stopped by the caller).
 pub async fn run(
     connection: &mut dyn Connection,
-    mut input: impl Read,
-    total: u64,
+    mut source: Source,
     options: &ImportOptions,
     progress: &mut (dyn FnMut(ImportProgress) + Send),
     cancelled: &AtomicBool,
@@ -153,36 +269,25 @@ pub async fn run(
             .map_err(|e| ImportError::Failed(ImportIssue::failed(e.to_string())))?;
     }
     let mut state = ImportProgress {
-        total,
+        total: source.total,
         ..ImportProgress::default()
     };
     let mut summary = ImportSummary::default();
     let mut splitter = Splitter::default();
-    let mut decoder = Decoder {
-        pending: Vec::new(),
-        first: true,
-    };
+    let mut decoder = Decoder::default();
     let mut buffer = vec![0; CHUNK];
-    let mut lines_read = 0;
     let mut last_progress = Instant::now();
     progress(state.clone());
     loop {
-        let read = input.read(&mut buffer)?;
+        let read = source.reader.read(&mut buffer)?;
         let statements = if read == 0 {
-            if !decoder.pending.is_empty() {
-                return Err(ImportError::Failed(ImportIssue {
-                    line: Some(lines_read + 1),
-                    statement: None,
-                    message: "the file ends inside a character; it is not UTF-8 text".into(),
-                }));
-            }
-            splitter.finish()
+            let mut statements = splitter.push(&decoder.finish());
+            statements.extend(splitter.finish());
+            statements
         } else {
-            state.bytes += read as u64;
-            let text = decoder.decode(&buffer[..read], lines_read)?;
-            lines_read += text.matches('\n').count();
-            splitter.push(&text)
+            splitter.push(&decoder.decode(&buffer[..read]))
         };
+        state.bytes = source.read.load(Ordering::Relaxed).min(state.total);
         for statement in statements {
             if cancelled.load(Ordering::SeqCst) {
                 return Err(ImportError::Cancelled);
@@ -220,7 +325,11 @@ async fn execute(
     cancelled: &AtomicBool,
 ) -> Result<(), ImportError> {
     state.statements += 1;
-    let Err(error) = connection.execute(&statement.text, 0).await else {
+    let result = match raw_bytes(&statement.text) {
+        Some(bytes) => connection.execute_bytes(&bytes, 0).await,
+        None => connection.execute(&statement.text, 0).await,
+    };
+    let Err(error) = result else {
         return Ok(());
     };
     // The server's error for a cancelled statement is no failure.
@@ -260,30 +369,64 @@ mod tests {
 
     #[test]
     fn characters_cut_by_a_chunk_wait_for_the_next() {
-        let mut decoder = Decoder {
-            pending: Vec::new(),
-            first: true,
-        };
+        let mut decoder = Decoder::default();
         let bytes = "\u{feff}SELECT 'ż';".as_bytes();
         // "ż" is two bytes; cut between them.
         let cut = bytes.iter().position(|b| *b == 0xC5).unwrap() + 1;
-        let first = decoder.decode(&bytes[..cut], 0).unwrap();
-        assert_eq!(first, "SELECT '");
-        assert_eq!(decoder.decode(&bytes[cut..], 0).unwrap(), "ż';");
+        assert_eq!(decoder.decode(&bytes[..cut]), "SELECT '");
+        assert_eq!(decoder.decode(&bytes[cut..]), "ż';");
+        assert_eq!(decoder.finish(), "");
     }
 
     #[test]
-    fn binary_bytes_name_their_line() {
-        let mut decoder = Decoder {
-            pending: Vec::new(),
-            first: true,
-        };
-        let error = decoder
-            .decode(b"SELECT 1;\nSELECT '\xFF\xFE';", 4)
-            .unwrap_err();
-        let ImportError::Failed(issue) = error else {
-            panic!("{error:?}");
-        };
-        assert_eq!(issue.line, Some(6));
+    fn bytes_that_are_not_utf8_go_to_the_server_unchanged() {
+        let script: &[u8] = b"INSERT INTO t VALUES ('\xFF\xFE\\'x;', 'z\xC3\xB3');\nSELECT 1;\n";
+        let mut decoder = Decoder::default();
+        // Cut inside the raw bytes and inside "ó".
+        let mut text = decoder.decode(&script[..24]);
+        text.push_str(&decoder.decode(&script[24..script.len() - 14]));
+        text.push_str(&decoder.decode(&script[script.len() - 14..]));
+        text.push_str(&decoder.finish());
+        let statements = crate::sql::split::split(&text);
+        assert_eq!(statements.len(), 2);
+        assert_eq!(
+            raw_bytes(&statements[0].text).unwrap(),
+            &script[..script.len() - 12]
+        );
+        assert_eq!(raw_bytes(&statements[1].text), None);
+        assert_eq!(
+            preview(&statements[0].text),
+            "INSERT INTO t VALUES ('\u{fffd}\u{fffd}\\'x;', 'zó')"
+        );
+        // A file that ends inside a character keeps its bytes.
+        let mut decoder = Decoder::default();
+        assert_eq!(decoder.decode(b"x\xC3"), "x");
+        assert_eq!(raw_bytes(&decoder.finish()).unwrap(), b"\xC3");
+    }
+
+    #[test]
+    fn gzip_files_are_decompressed_and_progress_counts_the_file() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("sondasql-gz-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("dump.sql.gz");
+        let script = "SELECT 1;\n".repeat(1000);
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(script.as_bytes()).unwrap();
+        std::fs::write(&path, encoder.finish().unwrap()).unwrap();
+        let mut source = Source::open(&path).unwrap();
+        let mut text = String::new();
+        source.reader.read_to_string(&mut text).unwrap();
+        assert_eq!(text, script);
+        assert_eq!(source.read.load(Ordering::Relaxed), source.total);
+        assert!(source.total < script.len() as u64);
+
+        let plain = dir.join("dump.sql");
+        std::fs::write(&plain, &script).unwrap();
+        let mut source = Source::open(&plain).unwrap();
+        let mut text = String::new();
+        source.reader.read_to_string(&mut text).unwrap();
+        assert_eq!(text, script);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

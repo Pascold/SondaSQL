@@ -312,6 +312,14 @@ impl Connection for MySqlConnection {
         sql: &'a str,
         max_rows: usize,
     ) -> BoxFuture<'a, Result<Vec<QueryOutcome>, Error>> {
+        self.execute_bytes(sql.as_bytes(), max_rows)
+    }
+
+    fn execute_bytes<'a>(
+        &'a mut self,
+        sql: &'a [u8],
+        max_rows: usize,
+    ) -> BoxFuture<'a, Result<Vec<QueryOutcome>, Error>> {
         Box::pin(async move {
             let address = &self.address;
             let mut result = self

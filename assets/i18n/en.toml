@@ -364,7 +364,7 @@ editors_failed = "The query editors could not be kept for the next connect: {err
 [import]
 menu = "Import SQL file…"
 title = "Import an SQL file into {session}"
-hint = "The statements of the file run one after another, as the mysql client runs them, over a connection of their own. What ran stays done: an import is not rolled back."
+hint = "The statements of the file (.sql, or .sql.gz compressed with gzip) run one after another, as the mysql client runs them, over a connection of their own. What ran stays done: an import is not rolled back."
 file = "File"
 choose = "Choose…"
 no_file = "No file chosen."

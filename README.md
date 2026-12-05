@@ -76,8 +76,10 @@ and run it.
   cancel.
 - **Import of SQL files**: File > Import SQL file…, or a right click on a
   server or database, runs a script or dump (from SondaSQL, `mysqldump` or
-  another client) statement by statement over a connection of its own,
-  with progress and cancel. Large files are read in chunks. It stops at
+  another client, also compressed as `.sql.gz`) statement by statement
+  over a connection of its own, with progress and cancel. Large files are
+  read in chunks, and binary data in a dump without `--hex-blob` arrives
+  unchanged. It stops at
   the first error and names its line, or goes on and lists the failed
   statements.
 - **Query history** (Ctrl+H): every statement run, with session, database

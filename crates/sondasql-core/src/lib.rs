@@ -469,6 +469,24 @@ pub trait Connection: Send {
         max_rows: usize,
     ) -> BoxFuture<'a, Result<Vec<QueryOutcome>, Error>>;
 
+    /// Runs one statement given as bytes: a script can hold text that is not
+    /// UTF-8, such as binary data in a dump. Drivers that cannot send bytes
+    /// run UTF-8 statements and refuse the rest.
+    fn execute_bytes<'a>(
+        &'a mut self,
+        sql: &'a [u8],
+        max_rows: usize,
+    ) -> BoxFuture<'a, Result<Vec<QueryOutcome>, Error>> {
+        match std::str::from_utf8(sql) {
+            Ok(text) => self.execute(text, max_rows),
+            Err(_) => Box::pin(async {
+                Err(Error::Other(
+                    "this database type cannot run statements that are not UTF-8 text".into(),
+                ))
+            }),
+        }
+    }
+
     /// Every (table, column) of `database`, for completing names in the
     /// editor: tables by name, columns in their order.
     fn database_columns<'a>(

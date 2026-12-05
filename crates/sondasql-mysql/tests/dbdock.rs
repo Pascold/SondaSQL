@@ -770,8 +770,10 @@ async fn export_round_trip(engine: &str) {
     // The dump comes back through the import of SQL files.
     let imported = import::run(
         connection.as_mut(),
-        script.as_bytes(),
-        script.len() as u64,
+        import::Source::new(
+            std::io::Cursor::new(script.clone().into_bytes()),
+            script.len() as u64,
+        ),
         &ImportOptions {
             database: Some(db.clone()),
             stop_on_error: true,
@@ -936,4 +938,73 @@ fn mariadb_query_tabs_get_answers() {
 #[ignore = "needs the DBDock MySQL database"]
 fn mysql_query_tabs_get_answers() {
     query_tabs_get_answers("mysql");
+}
+
+/// A dump written without `--hex-blob` has binary data as raw bytes in its
+/// strings; they arrive unchanged.
+async fn imports_raw_binary_data(engine: &str) {
+    use std::sync::atomic::AtomicBool;
+
+    use sondasql_core::import::{self, ImportOptions};
+
+    let target = target(engine);
+    let mut connection = MySqlDriver
+        .connect(&params(&target, TlsMode::Disabled))
+        .await
+        .expect("connect");
+    let mut script: Vec<u8> = b"DROP TABLE IF EXISTS sondasql_raw_test;\n\
+        CREATE TABLE sondasql_raw_test (id INT PRIMARY KEY, data VARBINARY(16), note VARCHAR(10));\n\
+        INSERT INTO sondasql_raw_test VALUES (1, '"
+        .to_vec();
+    // Every byte that mysqldump writes as it is, and its escapes.
+    script.extend_from_slice(b"\xFF\xFE\x80\xC3\\0\\'\\\\;\x01");
+    script.extend_from_slice("', 'zażółć');\n".as_bytes());
+    let total = script.len() as u64;
+    let summary = import::run(
+        connection.as_mut(),
+        import::Source::new(std::io::Cursor::new(script), total),
+        &ImportOptions {
+            database: Some(target.database.clone()),
+            stop_on_error: true,
+        },
+        &mut |_| {},
+        &AtomicBool::new(false),
+    )
+    .await
+    .unwrap_or_else(|e| panic!("import: {e:?}"));
+    assert_eq!(summary.statements, 3);
+    let outcome = connection
+        .execute(
+            "SELECT HEX(data), note FROM sondasql_raw_test WHERE id = 1",
+            1,
+        )
+        .await
+        .expect("select");
+    let sondasql_core::QueryOutcome::Rows { rows, .. } = &outcome[0] else {
+        panic!("{outcome:?}");
+    };
+    assert_eq!(
+        rows.rows[0],
+        vec![
+            sondasql_core::Value::Text("FFFE80C300275C3B01".into()),
+            sondasql_core::Value::Text("zażółć".into()),
+        ]
+    );
+    connection
+        .execute("DROP TABLE sondasql_raw_test", 1)
+        .await
+        .expect("drop");
+    connection.close().await.expect("close");
+}
+
+#[tokio::test]
+#[ignore = "needs the DBDock MariaDB database"]
+async fn mariadb_imports_raw_binary_data() {
+    imports_raw_binary_data("mariadb").await;
+}
+
+#[tokio::test]
+#[ignore = "needs the DBDock MySQL database"]
+async fn mysql_imports_raw_binary_data() {
+    imports_raw_binary_data("mysql").await;
 }

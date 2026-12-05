@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- The import reads dumps compressed with gzip (`dump.sql.gz`) and
+  decompresses them while it runs.
+
+### Fixed
+
+- Dumps written without `--hex-blob`, with binary data as raw bytes in
+  their strings, can be imported; the bytes reach the server unchanged.
+  Before, the import stopped with "not UTF-8 text".
+
 ## [0.2.3] - 2026-12-05
 
 SondaSQL imports SQL files and dumps, opens and saves SQL files in query

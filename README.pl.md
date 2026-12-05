@@ -77,8 +77,10 @@ oglądasz jej dane albo piszesz SQL i go uruchamiasz.
   CSV. Duże tabele są czytane porcjami, z postępem i możliwością anulowania.
 - **Import plików SQL**: Plik > Importuj plik SQL… albo prawy klik na
   serwerze lub bazie wykonuje skrypt albo zrzut (z SondaSQL, `mysqldump`
-  albo innego klienta) polecenie po poleceniu na osobnym połączeniu, z
-  postępem i możliwością anulowania. Duże pliki są czytane porcjami. Import
+  albo innego klienta, także spakowany jako `.sql.gz`) polecenie po
+  poleceniu na osobnym połączeniu, z postępem i możliwością anulowania.
+  Duże pliki są czytane porcjami, a dane binarne w zrzucie bez
+  `--hex-blob` docierają bez zmian. Import
   zatrzymuje się przy pierwszym błędzie i podaje jego linię albo idzie
   dalej i wypisuje polecenia, które się nie udały.
 - **Historia zapytań** (Ctrl+H): każde wykonane zapytanie, z sesją, bazą i

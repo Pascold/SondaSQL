@@ -1383,9 +1383,8 @@ async fn import_file(
         })
     };
     let result = async {
-        let file =
-            std::fs::File::open(&path).map_err(|e| failed(format!("{}: {e}", path.display())))?;
-        let total = file.metadata().map_or(0, |m| m.len());
+        let source =
+            import::Source::open(&path).map_err(|e| failed(format!("{}: {e}", path.display())))?;
         let mut connection = connect(&drivers, &running.driver, &running.params)
             .await
             .map_err(failed)?;
@@ -1395,8 +1394,7 @@ async fn import_file(
         let mut progress = |progress| emitter.emit(Event::ImportProgress { request, progress });
         let result = import::run(
             connection.as_mut(),
-            std::io::BufReader::new(file),
-            total,
+            source,
             &options,
             &mut progress,
             &running.cancelled,

@@ -364,7 +364,7 @@ editors_failed = "Nie udało się zachować edytorów zapytań na następne poł
 [import]
 menu = "Importuj plik SQL…"
 title = "Import pliku SQL do {session}"
-hint = "Polecenia z pliku wykonują się po kolei, tak jak w kliencie mysql, na osobnym połączeniu. Co się wykonało, zostaje: importu nie można wycofać."
+hint = "Polecenia z pliku (.sql albo spakowanego gzipem .sql.gz) wykonują się po kolei, tak jak w kliencie mysql, na osobnym połączeniu. Co się wykonało, zostaje: importu nie można wycofać."
 file = "Plik"
 choose = "Wybierz…"
 no_file = "Nie wybrano pliku."

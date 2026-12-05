@@ -3788,6 +3788,7 @@ name = "sondasql-core"
 version = "0.2.3"
 dependencies = [
  "directories",
+ "flate2",
  "keyring",
  "serde",
  "serde_json",

@@ -29,7 +29,8 @@ pub async fn pick_import_file(app: AppHandle) -> Result<Option<ImportFile>, Stri
     let Some(path) = app
         .dialog()
         .file()
-        .add_filter("SQL", &["sql"])
+        // `dump.sql.gz` is decompressed while it is read.
+        .add_filter("SQL", &["sql", "gz"])
         .add_filter("*", &["*"])
         .blocking_pick_file()
     else {
