@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-05
+
+SondaSQL imports SQL files and dumps, opens and saves SQL files in query
+tabs and keeps the query tabs of a session for its next connect.
+
 ### Added
 
 - **SQL files** in query tabs: **Ctrl+Shift+O** (File > Open SQL file…,
@@ -247,7 +252,8 @@ Everything SondaSQL could do before is still there.
 - Release builds for Windows x86_64, Linux x86_64 and macOS (x86_64,
   aarch64) with SHA-256 checksums and build provenance attestations.
 
-[Unreleased]: https://github.com/Pascold/SondaSQL/compare/v0.2.2...HEAD
+[Unreleased]: https://github.com/Pascold/SondaSQL/compare/v0.2.3...HEAD
+[0.2.3]: https://github.com/Pascold/SondaSQL/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/Pascold/SondaSQL/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/Pascold/SondaSQL/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/Pascold/SondaSQL/compare/v0.1.0...v0.2.0
