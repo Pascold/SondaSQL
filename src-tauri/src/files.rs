@@ -93,13 +93,54 @@ pub async fn open_sql_file(app: AppHandle) -> Result<Option<OpenedFile>, String>
         return Ok(None);
     };
     let path = path.into_path().map_err(|e| e.to_string())?;
-    opened(&app.state::<AppState>(), path).map(Some)
+    let state = app.state::<AppState>();
+    let file = opened(&state, path)?;
+    recent(&state, &file.path, true);
+    Ok(Some(file))
 }
 
-/// Reads a file again, for an editor opened from `editors.toml`.
+/// Reads a file: one of the recent files (`remember`, which moves it to
+/// the top, or off the list if it cannot be read), or again for an editor
+/// opened from `editors.toml`.
 #[tauri::command]
-pub fn read_sql_file(state: State<'_, AppState>, path: String) -> Result<OpenedFile, String> {
-    opened(&state, PathBuf::from(path))
+pub fn read_sql_file(
+    state: State<'_, AppState>,
+    path: String,
+    remember: bool,
+) -> Result<OpenedFile, String> {
+    let result = opened(&state, PathBuf::from(&path));
+    if remember {
+        recent(&state, &path, result.is_ok());
+    }
+    result
+}
+
+/// File > Recent SQL files, newest first.
+#[tauri::command]
+pub fn recent_files(state: State<'_, AppState>) -> Vec<String> {
+    state.config().recent_files.clone()
+}
+
+#[tauri::command]
+pub fn clear_recent_files(state: State<'_, AppState>) -> Result<(), String> {
+    let mut config = state.config();
+    config.recent_files.clear();
+    state.save_config(&config)
+}
+
+/// Puts `path` first in File > Recent SQL files, or takes it off.
+fn recent(state: &AppState, path: &str, keep: bool) {
+    let mut config = state.config();
+    let changed = if keep {
+        config.add_recent_file(path)
+    } else {
+        config.remove_recent_file(path)
+    };
+    if changed {
+        if let Err(error) = state.save_config(&config) {
+            tracing::warn!("cannot keep the recent files: {error}");
+        }
+    }
 }
 
 /// Saves an editor's text to `path`, or asks where first (for a new file
@@ -129,13 +170,15 @@ pub async fn save_sql_file(
         }
     };
     let format = format.unwrap_or_else(Format::native);
-    sql_file::write(&path, &text, format)
-        .map_err(|e| message(&app.state::<AppState>(), &path, &e, true))?;
-    Ok(Some(SavedFile {
+    let state = app.state::<AppState>();
+    sql_file::write(&path, &text, format).map_err(|e| message(&state, &path, &e, true))?;
+    let saved = SavedFile {
         name: sql_file::file_name(&path),
         path: path.display().to_string(),
         format,
-    }))
+    };
+    recent(&state, &saved.path, true);
+    Ok(Some(saved))
 }
 
 /// The editors a session had open the last time.

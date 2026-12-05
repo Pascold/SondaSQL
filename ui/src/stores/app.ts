@@ -51,6 +51,8 @@ interface AppStore {
   objectExport: ObjectExport | null;
   /** The window that imports an SQL file, when open. */
   importTarget: { conn: number; database: string | null } | null;
+  /** File > Recent SQL files, newest first. */
+  recentFiles: string[];
   /** The export window, when open. */
   exportSource: ExportSource | null;
   setExportSource: (source: ExportSource | null) => void;
@@ -73,6 +75,7 @@ export const useApp = create<AppStore>((set) => ({
   exportSource: null,
   objectExport: null,
   importTarget: null,
+  recentFiles: [],
   setExportSource: (exportSource) => set({ exportSource }),
   exportOptions: DEFAULT_EXPORT_OPTIONS,
   setExportOptions: (exportOptions) => set({ exportOptions }),

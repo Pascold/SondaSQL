@@ -54,7 +54,8 @@ oglądasz jej dane albo piszesz SQL i go uruchamiasz.
 - **Pliki SQL**: otwórz skrypt w karcie zapytania (Ctrl+Shift+O) i zapisz
   go (Ctrl+S, Ctrl+Shift+S do innego pliku); karta pokazuje nazwę pliku i
   kropkę, dopóki są niezapisane zmiany. Końce linii i znacznik BOM zostają
-  takie, jakie plik miał.
+  takie, jakie plik miał. Plik > Ostatnie pliki SQL otwiera ostatnie
+  ponownie, a pliki SQL upuszczone na okno otwierają się w kartach zapytań.
 - **Karty zapytań są zapamiętywane**: ich tekst, plik i baza otwierają się
   ponownie przy następnym połączeniu sesji, także po wyjściu z
   niezapisanymi zmianami.

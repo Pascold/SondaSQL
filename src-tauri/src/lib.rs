@@ -87,6 +87,8 @@ pub fn run() {
             queries::history_clear,
             files::open_sql_file,
             files::read_sql_file,
+            files::recent_files,
+            files::clear_recent_files,
             files::save_sql_file,
             files::query_editors,
             files::save_query_editors,

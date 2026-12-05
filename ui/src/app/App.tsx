@@ -1,3 +1,4 @@
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Database, Home, Info, PanelLeftOpen, Server, SquareTerminal, Table2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -23,13 +24,14 @@ import { Button } from "@/components/ui/button";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { useShortcuts } from "@/hooks/useShortcuts";
 import { api, type Release, type Settings, type Startup } from "@/lib/api";
+import { filesApi } from "@/lib/files";
 import { I18nContext, makeI18n, type I18n } from "@/lib/i18n";
 import { applyTheme } from "@/lib/theme";
 import { listenToWorker, onWorkerEvent } from "@/lib/worker";
 import { useApp, type AppNotice } from "@/stores/app";
 import { connectionOf, useConnections, type Node } from "@/stores/connections";
 import { useData } from "@/stores/data";
-import { openFile, restoreEditors, saveFile, watchEditors } from "@/stores/editors";
+import { loadRecentFiles, openFile, restoreEditors, saveFile, watchEditors } from "@/stores/editors";
 import { isModified, useQueries } from "@/stores/query";
 import { useStructure } from "@/stores/structure";
 import { useTabs, type Tab } from "@/stores/tabs";
@@ -99,6 +101,7 @@ function Shell({ startup }: { startup: Startup }) {
 
   // Query editors are kept for the next connect.
   useEffect(() => watchEditors(), []);
+  useEffect(() => loadRecentFiles(), []);
 
   // The window starts hidden and is shown with the right theme, so it never
   // flashes white.
@@ -188,11 +191,23 @@ function Shell({ startup }: { startup: Startup }) {
     const selectedDatabase = node && node.kind !== "server" && node.conn === currentConnection.id ? node.database : null;
     return { conn: currentConnection.id, database: selectedDatabase ?? (currentConnection.session.database || null) };
   };
-  const openSqlFile = () => {
+  const openSqlFile = (path?: string) => {
     const target = queryTarget();
-    if (target) openFile(target.conn, target.database);
+    if (target) openFile(target.conn, target.database, path);
   };
   const saveSqlFile = queryTab ? (as: boolean) => void saveFile(queryTab, as) : null;
+  // SQL files dropped on the window open in query editors.
+  const openDropped = useRef(openSqlFile);
+  openDropped.current = openSqlFile;
+  useEffect(() => {
+    const unlisten = getCurrentWebview().onDragDropEvent((event) => {
+      if (event.payload.type !== "drop") return;
+      for (const path of event.payload.paths) openDropped.current(path);
+    });
+    return () => {
+      unlisten.then((stop) => stop());
+    };
+  }, []);
 
   const quit = useCallback(() => {
     getCurrentWindow().close().catch(() => {});
@@ -237,7 +252,11 @@ function Shell({ startup }: { startup: Startup }) {
   const actions: MenuActions = {
     openSessions: () => useApp.getState().setSessionManagerOpen(true),
     openQuery,
-    openFile: openSqlFile,
+    openFile: () => openSqlFile(),
+    openRecent: (path) => openSqlFile(path),
+    clearRecent: () => {
+      filesApi.clearRecent().then(loadRecentFiles, (error) => setNotice({ text: String(error) }));
+    },
     importFile: currentConnection
       ? () => {
           const node = activeTab?.kind === "info" || activeTab?.kind === "object" ? activeTab.node : selected;
@@ -264,7 +283,7 @@ function Shell({ startup }: { startup: Startup }) {
     "mod+o": actions.openSessions,
     "mod+w": () => active && closeTab(active),
     "mod+t": openQuery,
-    "mod+shift+o": openSqlFile,
+    "mod+shift+o": () => openSqlFile(),
     "mod+s": () => saveSqlFile?.(false),
     "mod+shift+s": () => saveSqlFile?.(true),
     "mod+h": actions.openHistory,

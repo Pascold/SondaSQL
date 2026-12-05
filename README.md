@@ -53,7 +53,8 @@ and run it.
 - **SQL files**: open a script in a query tab (Ctrl+Shift+O) and save it
   (Ctrl+S, Ctrl+Shift+S for another file); the tab shows the file name and
   a dot while there are unsaved changes. Line ends and a byte order mark
-  stay as the file had them.
+  stay as the file had them. File > Recent SQL files opens the last ones
+  again, and SQL files dropped on the window open in query tabs.
 - **Query tabs are kept**: their text, file and database open again the
   next time the session connects, also after quitting with unsaved changes.
 - **Structure tab**: columns (type, null, default, extra, collation,

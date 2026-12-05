@@ -11,6 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The import reads dumps compressed with gzip (`dump.sql.gz`) and
   decompresses them while it runs.
+- **File > Recent SQL files** lists the last 10 SQL files opened or saved;
+  a click opens one again. A file that is gone is taken off the list.
+- SQL files dropped on the window open in query tabs.
 
 ### Fixed
 

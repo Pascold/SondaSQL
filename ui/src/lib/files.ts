@@ -31,7 +31,11 @@ export interface SavedEditor {
 export const filesApi = {
   /** Asks for a file and reads it; `null` when cancelled. */
   open: () => invoke<OpenedFile | null>("open_sql_file"),
-  read: (path: string) => invoke<OpenedFile>("read_sql_file", { path }),
+  /** With `remember` the file moves to the top of the recent files, or off
+   *  them when it cannot be read. */
+  read: (path: string, remember: boolean) => invoke<OpenedFile>("read_sql_file", { path, remember }),
+  recent: () => invoke<string[]>("recent_files"),
+  clearRecent: () => invoke<void>("clear_recent_files"),
   /** Saves to `path`, or asks where for `null`; `null` when cancelled. */
   save: (path: string | null, name: string, text: string, format: FileFormat | null) =>
     invoke<SavedFile | null>("save_sql_file", { path, name, text, format }),

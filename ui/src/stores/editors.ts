@@ -13,16 +13,23 @@ const fileOf = (opened: OpenedFile): EditorFile => ({ path: opened.path, name: o
 /** The name of a file without its folder. */
 const baseName = (path: string) => path.split(/[\\/]/).pop() || path;
 
-/** Opens an SQL file: in the active query editor while it is empty, else
- *  in a new editor for `conn` running in `database`. A file already open
- *  for the connection is only shown. */
-export async function openFile(conn: ConnId, database: string | null) {
+/** Reads File > Recent SQL files again. */
+export function loadRecentFiles() {
+  filesApi.recent().then((recentFiles) => useApp.setState({ recentFiles }), () => {});
+}
+
+/** Opens an SQL file, `path` or one chosen in a dialog: in the active
+ *  query editor while it is empty, else in a new editor for `conn` running
+ *  in `database`. A file already open for the connection is only shown. */
+export async function openFile(conn: ConnId, database: string | null, path?: string) {
   let opened: OpenedFile | null;
   try {
-    opened = await filesApi.open();
+    opened = path ? await filesApi.read(path, true) : await filesApi.open();
   } catch (error) {
     showError(error);
     return;
+  } finally {
+    loadRecentFiles();
   }
   if (!opened) return;
   const tabs = useTabs.getState();
@@ -52,6 +59,7 @@ export async function saveFile(id: string, as = false): Promise<boolean> {
   try {
     const saved = await filesApi.save(as ? null : (tab.file?.path ?? null), name, text, tab.file?.format ?? null);
     if (!saved) return false;
+    loadRecentFiles();
     // Text typed while saving stays, marked as changed.
     useQueries.getState().setFile(id, { path: saved.path, name: saved.name, format: saved.format }, text, true);
     return true;
@@ -159,7 +167,7 @@ export async function restoreEditors(conn: ConnId) {
     let savedText: string | null = null;
     if (editor.file) {
       try {
-        const opened = await filesApi.read(editor.file);
+        const opened = await filesApi.read(editor.file, false);
         file = fileOf(opened);
         savedText = opened.text;
         if (!editor.modified) text = opened.text;

@@ -13,6 +13,8 @@ pub const CONFIG_VERSION: u32 = 1;
 pub const DEFAULT_PAGE_SIZE: u32 = 1000;
 /// Smallest and largest page size.
 pub const PAGE_SIZES: (u32, u32) = (10, 100_000);
+/// Most SQL files listed under File > Recent SQL files.
+pub const MAX_RECENT_FILES: usize = 10;
 
 const FILE_HEADER: &str = "\
 # SondaSQL configuration.
@@ -273,6 +275,9 @@ pub struct AppConfig {
     pub page_size: u32,
     /// Ask GitHub on start whether a newer release exists.
     pub check_updates: bool,
+    /// SQL files opened or saved last, newest first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub recent_files: Vec<String>,
     /// In the order of the session list.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sessions: Vec<Session>,
@@ -286,12 +291,32 @@ impl Default for AppConfig {
             theme: Theme::default(),
             page_size: DEFAULT_PAGE_SIZE,
             check_updates: true,
+            recent_files: Vec::new(),
             sessions: Vec::new(),
         }
     }
 }
 
 impl AppConfig {
+    /// Puts `path` first in the recent files. Returns whether the list
+    /// changed.
+    pub fn add_recent_file(&mut self, path: &str) -> bool {
+        if self.recent_files.first().is_some_and(|first| first == path) {
+            return false;
+        }
+        self.recent_files.retain(|p| p != path);
+        self.recent_files.insert(0, path.to_owned());
+        self.recent_files.truncate(MAX_RECENT_FILES);
+        true
+    }
+
+    /// Takes `path` off the recent files. Returns whether it was there.
+    pub fn remove_recent_file(&mut self, path: &str) -> bool {
+        let before = self.recent_files.len();
+        self.recent_files.retain(|p| p != path);
+        self.recent_files.len() != before
+    }
+
     pub fn session(&self, id: &str) -> Option<&Session> {
         self.sessions.iter().find(|s| s.id == id)
     }
@@ -323,10 +348,17 @@ impl AppConfig {
             return Err(ConfigError::TooNew(version));
         }
         let sessions = table.remove("sessions");
+        // A broken list only loses the list.
+        let recent_files = table
+            .remove("recent_files")
+            .and_then(|value| value.try_into::<Vec<String>>().ok())
+            .unwrap_or_default();
         let mut config: AppConfig = table.try_into()?;
         config.config_version = CONFIG_VERSION;
         config.page_size = config.page_size.clamp(PAGE_SIZES.0, PAGE_SIZES.1);
         config.sessions = parse_sessions(sessions);
+        config.recent_files = recent_files;
+        config.recent_files.truncate(MAX_RECENT_FILES);
         Ok(config)
     }
 
@@ -464,6 +496,34 @@ pub fn write_atomic(path: &Path, contents: &[u8]) -> Result<(), ConfigError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recent_files_are_newest_first_and_survive_a_broken_list() {
+        let mut config = AppConfig::default();
+        assert!(config.add_recent_file("a.sql"));
+        assert!(config.add_recent_file("b.sql"));
+        assert!(!config.add_recent_file("b.sql"));
+        assert!(config.add_recent_file("a.sql"));
+        assert_eq!(config.recent_files, ["a.sql", "b.sql"]);
+        for k in 0..20 {
+            config.add_recent_file(&format!("{k}.sql"));
+        }
+        assert_eq!(config.recent_files.len(), MAX_RECENT_FILES);
+        assert_eq!(config.recent_files[0], "19.sql");
+        assert!(config.remove_recent_file("19.sql"));
+        assert!(!config.remove_recent_file("19.sql"));
+
+        let text = config.to_toml().unwrap();
+        assert_eq!(AppConfig::from_toml(&text).unwrap(), config);
+        let broken = AppConfig::from_toml(
+            "recent_files = 5
+theme = \"light\"
+",
+        )
+        .unwrap();
+        assert!(broken.recent_files.is_empty());
+        assert_eq!(broken.theme, Theme::Light);
+    }
 
     #[test]
     fn defaults_round_trip() {

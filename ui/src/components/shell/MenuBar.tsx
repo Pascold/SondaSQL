@@ -17,11 +17,14 @@ import {
 import type { Language, Theme } from "@/lib/api";
 import { LANGUAGE_NAMES, useI18n } from "@/lib/i18n";
 import { shortcutLabel } from "@/lib/platform";
+import { useApp } from "@/stores/app";
 
 export interface MenuActions {
   openSessions: () => void;
   openQuery: () => void;
   openFile: () => void;
+  openRecent: (path: string) => void;
+  clearRecent: () => void;
   /** `null` without a connection. */
   importFile: (() => void) | null;
   /** `null` when no query tab is active; `as` asks for a new file. */
@@ -53,6 +56,7 @@ const LANGUAGES: Language[] = ["en", "pl"];
  *  disabled until they work. */
 export function MenuBar({ theme, language, repositoryUrl, actions }: Props) {
   const { t } = useI18n();
+  const recentFiles = useApp((s) => s.recentFiles);
   const open = (url: string) => {
     openUrl(url).catch(() => {});
   };
@@ -81,6 +85,19 @@ export function MenuBar({ theme, language, repositoryUrl, actions }: Props) {
             {t("file.open_menu")}
             <MenubarShortcut>{shortcutLabel("Ctrl+Shift+O")}</MenubarShortcut>
           </MenubarItem>
+          <MenubarSub>
+            <MenubarSubTrigger disabled={recentFiles.length === 0}>{t("file.recent_menu")}</MenubarSubTrigger>
+            <MenubarSubContent className="max-w-md">
+              {recentFiles.map((path) => (
+                <MenubarItem key={path} title={path} onSelect={() => actions.openRecent(path)}>
+                  <span className="truncate">{fileName(path)}</span>
+                  <span className="ml-auto truncate pl-4 text-xs text-muted-foreground">{folderOf(path)}</span>
+                </MenubarItem>
+              ))}
+              <MenubarSeparator />
+              <MenubarItem onSelect={actions.clearRecent}>{t("file.recent_clear")}</MenubarItem>
+            </MenubarSubContent>
+          </MenubarSub>
           <MenubarItem disabled={!actions.saveFile} onSelect={() => actions.saveFile?.(false)}>
             {t("file.save_menu")}
             <MenubarShortcut>{shortcutLabel("Ctrl+S")}</MenubarShortcut>
@@ -162,4 +179,15 @@ export function MenuBar({ theme, language, repositoryUrl, actions }: Props) {
       </MenubarMenu>
     </Menubar>
   );
+}
+
+/** "report.sql" of "C:\sql\report.sql". */
+function fileName(path: string): string {
+  return path.split(/[\/]/).pop() || path;
+}
+
+/** "C:\sql" of "C:\sql\report.sql". */
+function folderOf(path: string): string {
+  const cut = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+  return cut > 0 ? path.slice(0, cut) : "";
 }
