@@ -1,5 +1,5 @@
 import type { CompletionResult } from "@codemirror/autocomplete";
-import { CircleAlert, CircleCheck, Download, FolderOpen, History, Loader2, Play, Save, Square, TextCursorInput, TextSelect } from "lucide-react";
+import { CircleAlert, CircleCheck, Download, FolderOpen, History, Loader2, Play, Save, Square, TextCursorInput, TextSelect, WandSparkles } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 
@@ -16,6 +16,7 @@ import { cn } from "@/lib/utils";
 import { useApp } from "@/stores/app";
 import { connectionOf, useConnections } from "@/stores/connections";
 import { openFile, saveFile } from "@/stores/editors";
+import { formatQuery } from "@/stores/tools";
 import { rowsResults, useQueries, type QueryRun } from "@/stores/query";
 
 import { SqlEditor } from "./SqlEditor";
@@ -139,6 +140,9 @@ export function QueryTab({ id }: { id: string }) {
         <ToolButton label={`${t("history.open_hint")} (${shortcutLabel("Ctrl+H")})`} onClick={() => useApp.setState({ historyOpen: true })}>
           <History className="size-3.5" />
           <span className="hidden xl:inline">{t("history.open")}</span>
+        </ToolButton>
+        <ToolButton label={`${t("format.hint")} (${shortcutLabel("Ctrl+Shift+F")})`} onClick={() => formatQuery(id)}>
+          <WandSparkles className="size-3.5" />
         </ToolButton>
         <div className="mx-1 h-4 w-px bg-border" />
         <ToolButton label={`${t("file.open_hint")} (${shortcutLabel("Ctrl+Shift+O")})`} onClick={() => openFile(tab.conn, tab.database)}>

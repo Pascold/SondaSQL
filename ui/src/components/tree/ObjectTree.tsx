@@ -1,14 +1,19 @@
 import {
+  Activity,
   ChevronRight,
   Database,
+  DatabaseZap,
   Download,
+  Eraser,
   Eye,
   FunctionSquare,
   Loader2,
   RefreshCw,
   Server,
   SquareFunction,
+  SquareTerminal,
   Table2,
+  Trash2,
   Unplug,
   Upload,
 } from "lucide-react";
@@ -20,15 +25,20 @@ import {
   ContextMenuItem,
   ContextMenuSeparator,
   ContextMenuShortcut,
+  ContextMenuSub,
+  ContextMenuSubContent,
+  ContextMenuSubTrigger,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
 import { useI18n } from "@/lib/i18n";
+import type { Operation, QueryKind } from "@/lib/tools";
 import { cn } from "@/lib/utils";
 import { serverLabel, type ObjectKind } from "@/lib/worker";
 import { nodeKey, useConnections, type Connection, type DatabaseNode, type Loadable, type Node } from "@/stores/connections";
 import { disconnect } from "@/components/shell/UnsavedDialogs";
 import { useApp } from "@/stores/app";
 import { useTabs } from "@/stores/tabs";
+import { openQueryTemplate } from "@/stores/tools";
 
 /** Server → databases → tables, views and routines. */
 export function ObjectTree() {
@@ -88,6 +98,19 @@ function ConnectionNode({ connection }: { connection: Connection }) {
             <Upload />
             {t("import.menu")}
           </ContextMenuItem>
+          <ContextMenuItem onSelect={() => useTabs.getState().openProcesses(connection.id)}>
+            <Activity />
+            {t("processes.menu")}
+          </ContextMenuItem>
+          <ContextMenuSeparator />
+          <ContextMenuItem
+            onSelect={() =>
+              useApp.setState({ operation: { conn: connection.id, operation: { kind: "createDatabase", database: "" } } })
+            }
+          >
+            <DatabaseZap />
+            {t("operation.menu_createDatabase")}
+          </ContextMenuItem>
           <ContextMenuSeparator />
           <ContextMenuItem onSelect={() => disconnect(connection.id)}>
             <Unplug />
@@ -138,6 +161,22 @@ function DatabaseRow({ conn, database }: { conn: number; database: DatabaseNode 
           <ContextMenuItem onSelect={() => useApp.setState({ importTarget: { conn, database: database.name } })}>
             <Upload />
             {t("import.menu")}
+          </ContextMenuItem>
+          <ContextMenuSeparator />
+          <ContextMenuItem
+            onSelect={() => useApp.setState({ operation: { conn, operation: { kind: "createDatabase", database: "" } } })}
+          >
+            <DatabaseZap />
+            {t("operation.menu_createDatabase")}
+          </ContextMenuItem>
+          <ContextMenuItem
+            variant="destructive"
+            onSelect={() =>
+              useApp.setState({ operation: { conn, operation: { kind: "dropDatabase", database: database.name } } })
+            }
+          >
+            <Trash2 />
+            {t("operation.menu_dropDatabase")}
           </ContextMenuItem>
         </ContextMenuContent>
       </ContextMenu>
@@ -194,16 +233,54 @@ function ObjectRow({ node }: { node: Extract<Node, { kind: "object" }> }) {
   );
   // Procedures and functions have no rows to export.
   if (kind !== "table" && kind !== "view") return row;
-  const open = () =>
-    useApp.setState({ objectExport: { conn: node.conn, database: node.database, table: node.object.name } });
+  const { conn, database } = node;
+  const name = node.object.name;
+  const open = () => useApp.setState({ objectExport: { conn, database, table: name } });
+  const operate = (operation: Operation) => useApp.setState({ operation: { conn, operation } });
+  // A view can only be read.
+  const queries: QueryKind[] = kind === "table" ? ["select", "insert", "update", "delete"] : ["select"];
   return (
     <ContextMenu>
       <ContextMenuTrigger asChild>{row}</ContextMenuTrigger>
       <ContextMenuContent>
+        <ContextMenuSub>
+          <ContextMenuSubTrigger>
+            <SquareTerminal />
+            {t("template.menu")}
+          </ContextMenuSubTrigger>
+          <ContextMenuSubContent>
+            {queries.map((query) => (
+              <ContextMenuItem key={query} onSelect={() => openQueryTemplate(conn, database, name, kind, query)}>
+                {t(`template.${query}`)}
+              </ContextMenuItem>
+            ))}
+          </ContextMenuSubContent>
+        </ContextMenuSub>
         <ContextMenuItem onSelect={open}>
           <Download />
           {t("dump.menu_table")}
         </ContextMenuItem>
+        <ContextMenuSeparator />
+        {kind === "table" ? (
+          <>
+            <ContextMenuItem
+              variant="destructive"
+              onSelect={() => operate({ kind: "emptyTable", database, table: name })}
+            >
+              <Eraser />
+              {t("operation.menu_emptyTable")}
+            </ContextMenuItem>
+            <ContextMenuItem variant="destructive" onSelect={() => operate({ kind: "dropTable", database, table: name })}>
+              <Trash2 />
+              {t("operation.menu_dropTable")}
+            </ContextMenuItem>
+          </>
+        ) : (
+          <ContextMenuItem variant="destructive" onSelect={() => operate({ kind: "dropView", database, view: name })}>
+            <Trash2 />
+            {t("operation.menu_dropView")}
+          </ContextMenuItem>
+        )}
       </ContextMenuContent>
     </ContextMenu>
   );

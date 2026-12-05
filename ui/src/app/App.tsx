@@ -1,11 +1,12 @@
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { Database, Home, Info, PanelLeftOpen, Server, SquareTerminal, Table2 } from "lucide-react";
+import { Activity, Database, Home, Info, PanelLeftOpen, Server, SquareTerminal, Table2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PanelImperativeHandle } from "react-resizable-panels";
 
 import { ExportDialog } from "@/components/export/ExportDialog";
 import { ImportDialog } from "@/components/export/ImportDialog";
+import { OperationDialog } from "@/components/tree/OperationDialog";
 import { ObjectExportDialog } from "@/components/export/ObjectExportDialog";
 import { HistoryDialog } from "@/components/query/HistoryDialog";
 import { QueryTab } from "@/components/query/QueryTab";
@@ -19,6 +20,7 @@ import { TabBar, type TabInfo } from "@/components/shell/TabBar";
 import { closeTab, disconnect as disconnectGuarded, guardWindowClose, UnsavedDialogs } from "@/components/shell/UnsavedDialogs";
 import { Welcome } from "@/components/shell/Welcome";
 import { InfoView } from "@/components/tabs/InfoView";
+import { ProcessesTab } from "@/components/tabs/ProcessesTab";
 import { ObjectTab } from "@/components/tabs/ObjectTab";
 import { Button } from "@/components/ui/button";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
@@ -32,6 +34,7 @@ import { useApp, type AppNotice } from "@/stores/app";
 import { connectionOf, useConnections, type Node } from "@/stores/connections";
 import { useData } from "@/stores/data";
 import { loadRecentFiles, openFile, restoreEditors, saveFile, watchEditors } from "@/stores/editors";
+import { formatQuery } from "@/stores/tools";
 import { isModified, useQueries } from "@/stores/query";
 import { useStructure } from "@/stores/structure";
 import { useTabs, type Tab } from "@/stores/tabs";
@@ -157,7 +160,7 @@ function Shell({ startup }: { startup: Startup }) {
    *  selected one. */
   const currentNode: Node | null = !activeTab || activeTab.kind === "welcome"
     ? selected
-    : activeTab.kind === "query"
+    : activeTab.kind === "query" || activeTab.kind === "processes"
       ? { kind: "server", conn: activeTab.conn }
       : activeTab.node;
   const currentConnection = connectionOf(connections, currentNode?.conn);
@@ -276,15 +279,33 @@ function Shell({ startup }: { startup: Startup }) {
     setLanguage: (language) => changeSettings({ ...settings, language }),
   };
 
+  /** Ctrl+Tab and Ctrl+Shift+Tab: the next or previous tab, round. */
+  const switchTab = (step: number) => {
+    if (tabs.length === 0) return;
+    const at = tabs.findIndex((tab) => tab.id === active);
+    activate(tabs[(at + step + tabs.length) % tabs.length].id);
+  };
+  const chooseTab = (index: number) => {
+    const tab = tabs[index];
+    if (tab) activate(tab.id);
+  };
+
   useShortcuts({
     "mod+,": actions.openSettings,
     "mod+q": quit,
     "mod+b": toggleSidebar,
     "mod+o": actions.openSessions,
     "mod+w": () => active && closeTab(active),
+    "mod+tab": () => switchTab(1),
+    "mod+shift+tab": () => switchTab(-1),
+    ...Object.fromEntries(
+      // Ctrl+1 to Ctrl+8 choose a tab, Ctrl+9 the last one, as in browsers.
+      [1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => [`mod+${n}`, () => chooseTab(n === 9 ? tabs.length - 1 : n - 1)]),
+    ),
     "mod+t": openQuery,
     "mod+shift+o": () => openSqlFile(),
     "mod+s": () => saveSqlFile?.(false),
+    "mod+shift+f": () => queryTab && formatQuery(queryTab),
     "mod+shift+s": () => saveSqlFile?.(true),
     "mod+h": actions.openHistory,
     f5: () => refresh?.(),
@@ -393,6 +414,7 @@ function Shell({ startup }: { startup: Startup }) {
       <ExportDialog />
       <ObjectExportDialog />
       <ImportDialog />
+      <OperationDialog />
       <UnsavedDialogs />
       <HistoryDialog />
       <SettingsDialog
@@ -417,6 +439,8 @@ function TabContent({ tab, name, version }: { tab: Tab; name: string; version: s
       return <ObjectTab id={tab.id} node={tab.node} view={tab.view} />;
     case "query":
       return null;
+    case "processes":
+      return <ProcessesTab conn={tab.conn} />;
   }
 }
 
@@ -457,8 +481,14 @@ function describeTab(
         modified: isModified(editor),
       };
     }
+    case "processes":
+      return {
+        id: tab.id,
+        title: i18n.t("processes.tab"),
+        icon: <Activity className={icon} />,
+        hint: connectionOf(connections, tab.conn)?.session.name,
+      };
   }
-
 }
 
 function translateNotice(notice: AppNotice, i18n: I18n): string {

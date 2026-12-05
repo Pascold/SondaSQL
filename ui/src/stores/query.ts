@@ -5,7 +5,7 @@ import { create } from "zustand";
 import type { FileFormat } from "@/lib/files";
 import { queriesApi, type OutcomeInfo, type RunMode, type RunStatement, type StatementError, type StatementInfo } from "@/lib/queries";
 import { resultsApi, type ResultInfo } from "@/lib/results";
-import { requestId, sendToWorker, type ConnId, type RequestId, type WorkerEvent } from "@/lib/worker";
+import { externalRequests, requestId, sendToWorker, type ConnId, type RequestId, type WorkerEvent } from "@/lib/worker";
 
 import { showError, useApp } from "./app";
 import { connectionOf, useConnections } from "./connections";
@@ -215,6 +215,8 @@ export const useQueries = create<QueryStore>((set, get) => {
         case "statement": {
           const entry = Object.entries(get().tabs).find(([, tab]) => tab.run?.request === event.request);
           if (!entry) {
+            // Statements run outside the query tabs keep their rows.
+            if (externalRequests.has(event.request)) return;
             // A run nobody shows any more: its rows are not needed.
             if ("Ok" in event.result) {
               for (const o of event.result.Ok.outcomes) if (o.kind === "rows") resultsApi.release(o.result.id);

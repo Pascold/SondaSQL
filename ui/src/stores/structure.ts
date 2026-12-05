@@ -3,7 +3,7 @@
 import { create } from "zustand";
 
 import { releaseLists, resultsApi, type StructureInfo } from "@/lib/results";
-import { requestId, type ConnId, type ObjectKind, type RequestId, type WorkerEvent } from "@/lib/worker";
+import { externalRequests, requestId, type ConnId, type ObjectKind, type RequestId, type WorkerEvent } from "@/lib/worker";
 
 import { useData } from "./data";
 
@@ -81,6 +81,8 @@ export const useStructure = create<StructureStore>((set, get) => {
       if (event.type !== "structure") return;
       const entry = Object.entries(get().views).find(([, v]) => v.loading === event.request);
       if (!entry) {
+        // Read for something else (a ready query), which lets the lists go.
+        if (externalRequests.has(event.request)) return;
         // Neither this tab nor a Data tab waits for it: its lists go.
         const dataWaits = Object.values(useData.getState().views).some(
           (v) => v.key.state === "loading" && v.key.request === event.request,

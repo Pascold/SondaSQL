@@ -3,6 +3,7 @@
 import { create } from "zustand";
 
 import { DEFAULT_EXPORT_OPTIONS, type ExportOptions, type ResultInfo } from "@/lib/results";
+import type { Operation } from "@/lib/tools";
 
 /** A status bar message: a text key with placeholders, or a text the Rust
  *  side already translated. */
@@ -51,6 +52,8 @@ interface AppStore {
   objectExport: ObjectExport | null;
   /** The window that imports an SQL file, when open. */
   importTarget: { conn: number; database: string | null } | null;
+  /** An operation from the tree waiting for its confirmation. */
+  operation: { conn: number; operation: Operation } | null;
   /** File > Recent SQL files, newest first. */
   recentFiles: string[];
   /** The export window, when open. */
@@ -76,6 +79,7 @@ export const useApp = create<AppStore>((set) => ({
   objectExport: null,
   importTarget: null,
   recentFiles: [],
+  operation: null,
   setExportSource: (exportSource) => set({ exportSource }),
   exportOptions: DEFAULT_EXPORT_OPTIONS,
   setExportOptions: (exportOptions) => set({ exportOptions }),

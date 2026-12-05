@@ -72,6 +72,16 @@ oglądasz jej dane albo piszesz SQL i go uruchamiasz.
 - **Eksport**: wiersze karty Dane albo wynik zapytania do CSV (przecinek,
   średnik albo tabulator, opcjonalnie z BOM dla Excela) albo poleceń SQL
   `INSERT`, do pliku albo do schowka.
+- **Operacje z drzewa**: nowa baza, usunięcie bazy, opróżnienie albo
+  usunięcie tabeli, usunięcie widoku. Polecenie jest najpierw pokazane, a
+  to, co usuwa dane, wymaga wpisania nazwy. **Nowe zapytanie** na tabeli
+  otwiera gotowy `SELECT`, `INSERT`, `UPDATE` albo `DELETE` po kluczu
+  głównym.
+- **Procesy**: połączenia serwera i to, co wykonują, odświeżane co 5
+  sekund; można zabić zapytanie albo całe połączenie.
+- **Formatowanie** (Ctrl+Shift+F): jedna klauzula w linii, słowa kluczowe
+  wielkimi literami; zmieniają się tylko odstępy i wielkość liter słów
+  kluczowych.
 - **Eksport bazy**: prawy klik na bazie w drzewie eksportuje jej tabele i
   widoki, z procedurami i funkcjami, jako skrypt SQL: strukturę, dane albo
   jedno i drugie. Prawy klik na tabeli eksportuje całą tabelę jako SQL albo
@@ -206,12 +216,14 @@ ustawieniami, informuje o tym na pasku stanu i zachowuje stary plik jako
 | **Ctrl+Shift+O** | Otwórz plik SQL w karcie zapytania |
 | **Ctrl+S** | Zapisz kartę zapytania do jej pliku SQL; **Ctrl+Shift+S** zapisuje do innego pliku |
 | **Ctrl+W** | Zamknij kartę (najpierw pyta, jeśli ma niezapisane zmiany) |
+| **Ctrl+Tab**, **Ctrl+Shift+Tab** | Następna albo poprzednia karta; **Ctrl+1** do **Ctrl+8** karta o danym miejscu, **Ctrl+9** ostatnia |
 | **Ctrl+B** | Pokaż albo ukryj panel boczny |
 | **Ctrl+H** | Historia zapytań |
 | **Ctrl+O** | Menedżer sesji |
 | **Ctrl+C** | Kopiuj zaznaczoną komórkę albo wiersze |
 | **Klik**, **Shift+klik**, **Ctrl+klik** na komórce albo numerze wiersza | Zaznacz wiersze |
 | **Ctrl+F** | Szukaj i zamieniaj w edytorze zapytań |
+| **Ctrl+Shift+F** | Sformatuj zaznaczenie albo cały edytor zapytań |
 | **Ctrl+,** | Ustawienia (język, motyw) |
 | **Ctrl+Q** | Zakończ |
 | **Dwuklik**, **F2** albo **Enter** na komórce | Edytuj ją (karta Dane); **Enter** zatwierdza tekst, **Esc** go odrzuca |

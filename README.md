@@ -70,6 +70,14 @@ and run it.
 - **Export**: the rows of the Data tab or a query result to CSV (comma,
   semicolon or tab, optionally with a BOM for Excel) or SQL `INSERT`
   statements, as a file or to the clipboard.
+- **Operations from the tree**: new database, drop a database, empty or
+  drop a table, drop a view. The statement is shown first, and what
+  deletes data asks for its name. **New query** on a table opens a ready
+  `SELECT`, `INSERT`, `UPDATE` or `DELETE` by its primary key.
+- **Processes**: the connections of the server and what they run, read
+  again every 5 seconds; a statement or a whole connection can be killed.
+- **Formatting** (Ctrl+Shift+F): one clause per line, keywords in
+  capitals; only whitespace and the case of keywords change.
 - **Database export**: a right click on a database in the tree exports its
   tables and views, with procedures and functions, as an SQL script:
   structure, data or both. A right click on a table exports the whole
@@ -201,12 +209,14 @@ says so in the status bar and keeps the old file as `config.toml.bak`.
 | **Ctrl+Shift+O** | Open an SQL file in a query tab |
 | **Ctrl+S** | Save the query tab to its SQL file; **Ctrl+Shift+S** saves to another file |
 | **Ctrl+W** | Close the tab (asks first if it has unsaved changes) |
+| **Ctrl+Tab**, **Ctrl+Shift+Tab** | Next or previous tab; **Ctrl+1** to **Ctrl+8** a tab by its place, **Ctrl+9** the last |
 | **Ctrl+B** | Show or hide the side panel |
 | **Ctrl+H** | Query history |
 | **Ctrl+O** | Session manager |
 | **Ctrl+C** | Copy the selected cell or rows |
 | **Click**, **Shift+click**, **Ctrl+click** on a cell or row number | Select rows |
 | **Ctrl+F** | Search and replace in the query editor |
+| **Ctrl+Shift+F** | Format the selection or the whole query editor |
 | **Ctrl+,** | Settings (language, theme) |
 | **Ctrl+Q** | Quit |
 | **Double-click**, **F2** or **Enter** on a cell | Edit it (Data tab); **Enter** keeps the text, **Esc** throws it away |

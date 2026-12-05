@@ -114,6 +114,7 @@ export type WorkerCommand =
   | { type: "loadStructure"; conn: ConnId; request: RequestId; database: string; name: string; kind: ObjectKind }
   | { type: "applyEdits"; conn: ConnId; request: RequestId; statements: string[] }
   | { type: "loadCompletions"; conn: ConnId; request: RequestId; database: string }
+  | { type: "execute"; conn: ConnId; request: RequestId; database: string | null; statements: string[]; maxRows: number }
   | { type: "cancel"; conn: ConnId };
 
 
@@ -151,6 +152,10 @@ export function listenToWorker() {
 let nextRequest = 1;
 
 /** A new id for a request, so its answer can be matched. */
+/** Requests run outside a query tab (see `execute` in tools.ts): the query
+ *  tabs leave their results alone. */
+export const externalRequests = new Set<RequestId>();
+
 export function requestId(): RequestId {
   return nextRequest++;
 }

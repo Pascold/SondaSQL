@@ -14,6 +14,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **File > Recent SQL files** lists the last 10 SQL files opened or saved;
   a click opens one again. A file that is gone is taken off the list.
 - SQL files dropped on the window open in query tabs.
+- **Operations from the tree**: a right click makes a new database, drops
+  a database, empties (`TRUNCATE`) or drops a table, or drops a view. The
+  statement is shown first, and what deletes data runs only after its name
+  is typed. The tree and the tabs follow.
+- **New query** in the right-click menu of a table: a ready `SELECT` with
+  its columns, `INSERT`, `UPDATE` or `DELETE` by the primary key opens in a
+  query tab; a view offers `SELECT`.
+- **Processes** in the right-click menu of a server: the connections of
+  the server with what they run, read again every 5 seconds, idle ones
+  hidden if wanted. **Kill query** stops the statement of the selected
+  connection, **Kill connection** closes it, both after a question.
+- **Ctrl+Shift+F** (or the wand in the query tab) formats the selection, or
+  the whole editor: keywords in capitals, one clause per line, the select
+  list one column per line, subqueries indented. Only whitespace and the
+  case of keywords change.
+- **Ctrl+Tab** and **Ctrl+Shift+Tab** go to the next and previous tab,
+  **Ctrl+1** to **Ctrl+8** to a tab by its place and **Ctrl+9** to the last.
 
 ### Fixed
 

@@ -9,7 +9,7 @@ import { queriesApi, type HistoryItem } from "@/lib/queries";
 import { showError, useApp } from "@/stores/app";
 import { useConnections } from "@/stores/connections";
 import { useQueries } from "@/stores/query";
-import { useTabs } from "@/stores/tabs";
+import { tabConn, useTabs } from "@/stores/tabs";
 
 /** Puts `sql` at the end of the active query editor, or of a new one for
  *  the current connection. */
@@ -20,7 +20,7 @@ export function insertIntoEditor(sql: string): boolean {
     useQueries.getState().append(tab.id, sql);
     return true;
   }
-  const conn = tab && tab.kind !== "welcome" ? tab.node.conn : useConnections.getState().selected?.conn;
+  const conn = (tab && tabConn(tab)) ?? useConnections.getState().selected?.conn;
   const connection = useConnections.getState().list.find((c) => c.id === conn) ?? useConnections.getState().list[0];
   if (!connection) {
     useApp.getState().setNotice({ key: "history.no_connection", args: {} });

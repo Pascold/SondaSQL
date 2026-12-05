@@ -15,7 +15,7 @@ import { useApp } from "@/stores/app";
 import { useConnections } from "@/stores/connections";
 import { useData } from "@/stores/data";
 import { closeQueryTab, flushEditors, releaseEditors, saveFile } from "@/stores/editors";
-import { useTabs } from "@/stores/tabs";
+import { tabConn, useTabs } from "@/stores/tabs";
 
 /** Tabs whose unsaved changes would be lost by closing `ids`. */
 function tablesWithEdits(ids: string[]): string[] {
@@ -36,7 +36,7 @@ export function closeTab(id: string) {
 export function disconnect(conn: number) {
   const ids = useTabs
     .getState()
-    .tabs.filter((tab) => (tab.kind === "query" ? tab.conn : tab.kind === "welcome" ? null : tab.node.conn) === conn)
+    .tabs.filter((tab) => tabConn(tab) === conn)
     .map((tab) => tab.id);
   const tables = tablesWithEdits(ids);
   if (tables.length > 0) {

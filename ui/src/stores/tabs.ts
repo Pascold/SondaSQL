@@ -19,7 +19,22 @@ export type Tab =
   /** A table, view or routine. */
   | { id: string; kind: "object"; node: Extract<Node, { kind: "object" }>; view: ObjectView; preview: boolean }
   /** A query editor; `number` names it ("Query 2"). */
-  | { id: string; kind: "query"; conn: ConnId; number: number; preview: false };
+  | { id: string; kind: "query"; conn: ConnId; number: number; preview: false }
+  /** The connections of a server and their statements. */
+  | { id: string; kind: "processes"; conn: ConnId; preview: false };
+
+/** The connection a tab belongs to. */
+export function tabConn(tab: Tab): ConnId | null {
+  switch (tab.kind) {
+    case "welcome":
+      return null;
+    case "query":
+    case "processes":
+      return tab.conn;
+    default:
+      return tab.node.conn;
+  }
+}
 
 interface TabsStore {
   tabs: Tab[];
@@ -33,6 +48,8 @@ interface TabsStore {
   setView: (id: string, view: ObjectView) => void;
   /** Opens a new query editor for `conn`, running in `database`. */
   openQuery: (conn: ConnId, database: string | null, text?: string, options?: QueryOptions) => string;
+  /** Shows the process list of `conn`, opening it once. */
+  openProcesses: (conn: ConnId) => void;
   keep: (id: string) => void;
 }
 
@@ -104,8 +121,7 @@ export const useTabs = create<TabsStore>((set, get) => ({
 
   closeConnection(conn) {
     for (const tab of get().tabs) {
-      const tabConn = tab.kind === "query" ? tab.conn : tab.kind === "welcome" ? null : tab.node.conn;
-      if (tabConn === conn) get().close(tab.id);
+      if (tabConn(tab) === conn) get().close(tab.id);
     }
   },
 
@@ -124,6 +140,14 @@ export const useTabs = create<TabsStore>((set, get) => ({
       active: options.activate === false ? s.active : id,
     }));
     return id;
+  },
+
+  openProcesses(conn) {
+    const id = `processes:${conn}`;
+    if (!get().tabs.some((t) => t.id === id)) {
+      set((s) => ({ tabs: [...s.tabs, { id, kind: "processes", conn, preview: false }] }));
+    }
+    set({ active: id });
   },
 
   keep: (id) => set((s) => ({ tabs: s.tabs.map((t) => (t.id === id ? { ...t, preview: false } : t)) as Tab[] })),

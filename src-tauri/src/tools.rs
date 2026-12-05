@@ -1,0 +1,97 @@
+//! SQL the core writes for the web view: formatting, ready queries,
+//! operations from the tree and the statements of the process list.
+
+use serde::Serialize;
+use sondasql_core::edit::Dialect;
+use sondasql_core::sql::format;
+use sondasql_core::sql::templates::{self, Operation, QueryKind};
+use sondasql_core::ColumnInfo;
+use tauri::State;
+
+use crate::commands::{text_with, AppState};
+
+fn dialect(state: &AppState, driver: &str) -> Result<&'static dyn Dialect, String> {
+    crate::drivers::registry()
+        .find(driver)
+        .map(|driver| driver.dialect())
+        .ok_or_else(|| {
+            text_with(
+                state.language(),
+                "tools.unknown_driver",
+                &[("driver", driver)],
+            )
+        })
+}
+
+/// `text` formatted for reading.
+#[tauri::command]
+pub fn format_sql(text: String) -> String {
+    format::format(&text)
+}
+
+/// A ready `SELECT`, `INSERT`, `UPDATE` or `DELETE` on a table.
+#[tauri::command]
+pub fn query_template(
+    state: State<'_, AppState>,
+    driver: String,
+    table: String,
+    columns: Vec<ColumnInfo>,
+    primary_key: Option<Vec<String>>,
+    kind: QueryKind,
+) -> Result<String, String> {
+    Ok(templates::query(
+        dialect(&state, &driver)?,
+        &table,
+        &columns,
+        primary_key.as_deref(),
+        kind,
+    ))
+}
+
+/// The statement of an operation, and the name to type before it runs.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OperationPlan {
+    statement: String,
+    confirmation: Option<String>,
+}
+
+#[tauri::command]
+pub fn operation_statement(
+    state: State<'_, AppState>,
+    driver: String,
+    operation: Operation,
+) -> Result<OperationPlan, String> {
+    Ok(OperationPlan {
+        statement: operation.statement(dialect(&state, &driver)?),
+        confirmation: operation.confirmation().map(str::to_owned),
+    })
+}
+
+/// The statements of the process list; `None` where the database has none.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProcessStatements {
+    list: String,
+}
+
+#[tauri::command]
+pub fn process_statements(
+    state: State<'_, AppState>,
+    driver: String,
+) -> Result<Option<ProcessStatements>, String> {
+    Ok(dialect(&state, &driver)?
+        .process_list()
+        .map(|list| ProcessStatements { list: list.into() }))
+}
+
+/// The statement that stops a statement (`query_only`) or a connection.
+#[tauri::command]
+pub fn kill_statement(
+    state: State<'_, AppState>,
+    driver: String,
+    id: u64,
+    query_only: bool,
+) -> Result<Option<String>, String> {
+    Ok(dialect(&state, &driver)?.kill(id, query_only))
+}

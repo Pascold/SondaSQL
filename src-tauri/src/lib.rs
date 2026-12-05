@@ -10,6 +10,7 @@ mod imports;
 mod queries;
 mod results;
 mod sessions;
+mod tools;
 mod updates;
 mod window;
 mod worker;
@@ -80,6 +81,11 @@ pub fn run() {
             imports::pick_import_file,
             imports::import_file,
             imports::cancel_import,
+            tools::format_sql,
+            tools::query_template,
+            tools::operation_statement,
+            tools::process_statements,
+            tools::kill_statement,
             queries::load_structure,
             queries::complete,
             queries::append_statement,
