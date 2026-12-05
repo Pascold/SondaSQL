@@ -794,3 +794,131 @@ async fn mariadb_export_round_trip() {
 async fn mysql_export_round_trip() {
     export_round_trip("mysql").await;
 }
+
+/// What a new query tab asks of a connection, many times on several TLS
+/// connections at once through the worker, with cancelled statements in
+/// between: every request must get its answer.
+fn query_tabs_get_answers(engine: &str) {
+    use std::sync::{mpsc, Arc};
+    use std::time::Duration;
+
+    use sondasql_core::drivers::Drivers;
+    use sondasql_core::secrets::MemoryStore;
+    use sondasql_core::worker::{Command, Event, Worker};
+
+    const CONNECTIONS: u64 = 3;
+    const ROUNDS: u64 = 25;
+
+    let target = target(engine);
+    let (tx, events) = mpsc::channel();
+    let worker = Worker::start(
+        Drivers::new(vec![Arc::new(MySqlDriver)]),
+        Arc::new(MemoryStore::default()),
+        move |event| {
+            let _ = tx.send(event);
+        },
+    )
+    .expect("worker");
+    let next = |what: &str| {
+        events
+            .recv_timeout(Duration::from_secs(15))
+            .unwrap_or_else(|_| panic!("no answer while waiting for {what}"))
+    };
+
+    for conn in 1..=CONNECTIONS {
+        worker.send(Command::Connect {
+            conn,
+            driver: MySqlDriver.id().into(),
+            params: params(&target, TlsMode::Unverified),
+        });
+    }
+    let mut connected = 0;
+    while connected < CONNECTIONS {
+        if let Event::Connected { result, .. } = next("connections") {
+            result.expect("connect");
+            connected += 1;
+        }
+    }
+
+    let database = target.database.clone();
+    let mut pending = std::collections::BTreeSet::new();
+    let mut request = 0;
+    for round in 0..ROUNDS {
+        for conn in 1..=CONNECTIONS {
+            request += 1;
+            pending.insert(request);
+            worker.send(Command::ListObjects {
+                conn,
+                request,
+                database: database.clone(),
+            });
+            request += 1;
+            pending.insert(request);
+            worker.send(Command::LoadCompletions {
+                conn,
+                request,
+                database: database.clone(),
+            });
+            request += 1;
+            pending.insert(request);
+            let slow = round % 5 == 4;
+            let statements = if slow {
+                vec!["SELECT SLEEP(3)".to_owned(), "SELECT 1".to_owned()]
+            } else {
+                vec![
+                    "SELECT 1".to_owned(),
+                    "SHOW TABLES".to_owned(),
+                    "SELECT SLEEP(0.02)".to_owned(),
+                ]
+            };
+            worker.send(Command::Execute {
+                conn,
+                request,
+                database: Some(database.clone()),
+                statements,
+                max_rows: 1000,
+            });
+            if slow {
+                std::thread::sleep(Duration::from_millis(100));
+                worker.send(Command::Cancel { conn });
+            }
+        }
+        while !pending.is_empty() {
+            let done = match next(&format!("requests {pending:?} in round {round}")) {
+                Event::Objects { request, result, .. } => {
+                    result.expect("objects");
+                    request
+                }
+                Event::Completions { request, result, .. } => {
+                    result.expect("completions");
+                    request
+                }
+                Event::Executed { request, .. } => request,
+                Event::Statement { result, .. } => {
+                    if let Err(error) = result {
+                        panic!("statement failed: {error:?}");
+                    }
+                    continue;
+                }
+                Event::CancelFailed { error, .. } => panic!("cancel failed: {error}"),
+                _ => continue,
+            };
+            pending.remove(&done);
+        }
+    }
+    for conn in 1..=CONNECTIONS {
+        worker.send(Command::Disconnect { conn });
+    }
+}
+
+#[test]
+#[ignore = "needs the DBDock MariaDB database"]
+fn mariadb_query_tabs_get_answers() {
+    query_tabs_get_answers("mariadb");
+}
+
+#[test]
+#[ignore = "needs the DBDock MySQL database"]
+fn mysql_query_tabs_get_answers() {
+    query_tabs_get_answers("mysql");
+}
