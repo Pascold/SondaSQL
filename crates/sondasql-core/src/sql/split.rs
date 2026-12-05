@@ -18,9 +18,35 @@ pub struct Statement {
 }
 
 pub fn split(script: &str) -> Vec<Statement> {
+    let mut part = split_part(script, ";");
+    if let Some(begin) = part.tail {
+        let line = part.tail_line;
+        part.statements.push(Statement {
+            text: script[begin..].trim_end().to_owned(),
+            start: begin,
+            end: script.len(),
+            line,
+        });
+    }
+    part.statements
+}
+
+/// The statements of a piece of a script, as far as they end with the
+/// delimiter.
+struct Part {
+    statements: Vec<Statement>,
+    /// Start and line of a statement without its delimiter at the end.
+    tail: Option<usize>,
+    tail_line: usize,
+    /// The delimiter after the piece.
+    delimiter: String,
+}
+
+fn split_part(script: &str, delimiter: &str) -> Part {
     let tokens = tokenize(script);
     let mut statements = Vec::new();
-    let mut delimiter = ";".to_owned();
+    let mut delimiter = delimiter.to_owned();
+    let mut lines = LineCounter::default();
     // Start of the current statement and whether it has more than
     // whitespace and comments.
     let mut start: Option<usize> = None;
@@ -64,7 +90,12 @@ pub fn split(script: &str) -> Vec<Statement> {
                     let end = at + delimiter.len();
                     if let Some(begin) = start.take() {
                         if significant {
-                            statements.push(statement(script, begin, at, end));
+                            statements.push(Statement {
+                                text: script[begin..at].trim_end().to_owned(),
+                                start: begin,
+                                end,
+                                line: lines.line_at(script, begin),
+                            });
                         }
                     }
                     significant = false;
@@ -86,12 +117,105 @@ pub fn split(script: &str) -> Vec<Statement> {
         }
         i += 1;
     }
-    if let Some(begin) = start {
-        if significant {
-            statements.push(statement(script, begin, script.len(), script.len()));
+    let tail = start.filter(|_| significant);
+    let tail_line = tail.map_or(0, |begin| lines.line_at(script, begin));
+    Part {
+        statements,
+        tail,
+        tail_line,
+        delimiter,
+    }
+}
+
+/// Lines of increasing offsets, without counting from the start each time.
+#[derive(Default)]
+struct LineCounter {
+    offset: usize,
+    line: usize,
+}
+
+impl LineCounter {
+    fn line_at(&mut self, script: &str, offset: usize) -> usize {
+        self.line += script.as_bytes()[self.offset..offset]
+            .iter()
+            .filter(|b| **b == b'\n')
+            .count();
+        self.offset = offset;
+        self.line
+    }
+}
+
+/// Splits a script that arrives in pieces, such as a large file read in
+/// chunks: [`Splitter::push`] gives the statements that are complete so
+/// far, [`Splitter::finish`] the rest. Lines count from the start of the
+/// whole script; `start` and `end` are not kept.
+#[derive(Debug)]
+pub struct Splitter {
+    buffer: String,
+    delimiter: String,
+    /// Line of the start of `buffer`.
+    line: usize,
+}
+
+impl Default for Splitter {
+    fn default() -> Self {
+        Self {
+            buffer: String::new(),
+            delimiter: ";".into(),
+            line: 0,
         }
     }
-    statements
+}
+
+impl Splitter {
+    /// Adds text and returns the statements it completes.
+    pub fn push(&mut self, text: &str) -> Vec<Statement> {
+        self.buffer.push_str(text);
+        // Only whole lines: a `DELIMITER` line must be complete.
+        match self.buffer.rfind('\n') {
+            Some(newline) => self.take(newline + 1),
+            None => Vec::new(),
+        }
+    }
+
+    /// The statements left at the end of the script.
+    pub fn finish(&mut self) -> Vec<Statement> {
+        let mut statements = self.take(self.buffer.len());
+        // What is left is one statement without its delimiter.
+        let last = split_part(&self.buffer, &self.delimiter);
+        if let Some(begin) = last.tail {
+            statements.push(Statement {
+                text: self.buffer[begin..].trim_end().to_owned(),
+                start: 0,
+                end: 0,
+                line: self.line + last.tail_line,
+            });
+        }
+        self.buffer.clear();
+        statements
+    }
+
+    /// Splits `buffer[..upto]` and keeps an unfinished statement.
+    fn take(&mut self, upto: usize) -> Vec<Statement> {
+        let part = split_part(&self.buffer[..upto], &self.delimiter);
+        let consumed = part.tail.unwrap_or(upto);
+        let line = self.line;
+        self.line += self.buffer.as_bytes()[..consumed]
+            .iter()
+            .filter(|b| **b == b'\n')
+            .count();
+        self.delimiter = part.delimiter;
+        self.buffer.drain(..consumed);
+        part.statements
+            .into_iter()
+            .map(|s| Statement {
+                start: 0,
+                end: 0,
+                line: line + s.line,
+                text: s.text,
+            })
+            .collect()
+    }
 }
 
 /// Where `delimiter` starts within the token `start..end`, if it does. The
@@ -105,15 +229,6 @@ fn delimiter_in(script: &str, start: usize, end: usize, delimiter: &str) -> Opti
         .find(delimiter)
         .map(|k| start + k)
         .filter(|at| *at < end)
-}
-
-fn statement(script: &str, start: usize, text_end: usize, end: usize) -> Statement {
-    Statement {
-        text: script[start..text_end].trim_end().to_owned(),
-        start,
-        end,
-        line: script[..start].matches('\n').count(),
-    }
 }
 
 /// The statement the cursor (a byte offset) is in: the one whose range
@@ -224,6 +339,41 @@ mod tests {
             "after the last statement"
         );
         assert!(statement_at(&[], 0).is_none());
+    }
+
+    /// Every way to cut a script into pieces gives the statements of the
+    /// whole script.
+    fn streamed(script: &str, piece: usize) -> Vec<(String, usize)> {
+        let mut splitter = Splitter::default();
+        let mut out = Vec::new();
+        let mut rest = script;
+        while !rest.is_empty() {
+            let mut cut = piece.min(rest.len());
+            while !rest.is_char_boundary(cut) {
+                cut += 1;
+            }
+            out.extend(splitter.push(&rest[..cut]));
+            rest = &rest[cut..];
+        }
+        out.extend(splitter.finish());
+        out.into_iter().map(|s| (s.text, s.line)).collect()
+    }
+
+    #[test]
+    fn scripts_split_in_pieces() {
+        let script = "-- dump\n/*!40101 SET NAMES utf8mb4 */;\n\
+            INSERT INTO t VALUES ('1;\n2'),('ż');\n\n\
+            DELIMITER $$\nCREATE PROCEDURE p()\nBEGIN\n  SELECT 1;\nEND$$\n\
+            DELIMITER ;\nSELECT 2;\nSELECT 3";
+        let whole: Vec<(String, usize)> = split(script)
+            .into_iter()
+            .map(|s| (s.text, s.line))
+            .collect();
+        assert_eq!(whole.len(), 5);
+        assert_eq!(whole[4], ("SELECT 3".to_owned(), 12));
+        for piece in 1..=script.len() {
+            assert_eq!(streamed(script, piece), whole, "pieces of {piece} bytes");
+        }
     }
 
     #[test]
