@@ -13,6 +13,8 @@ export interface TabInfo {
   preview?: boolean;
   /** Tooltip, for example the full name. */
   hint?: string;
+  /** Has changes not saved to its file. */
+  modified?: boolean;
 }
 
 interface Props {
@@ -63,6 +65,7 @@ export function TabBar({ tabs, active, onSelect, onClose, onKeep, leading }: Pro
               {selected && <span className="absolute inset-x-0 top-0 h-0.5 bg-primary" />}
               {tab.icon}
               <span className={cn("truncate", tab.preview && "italic")}>{tab.title}</span>
+              {tab.modified && <span className="size-1.5 shrink-0 rounded-full bg-primary" aria-label={t("file.modified")} />}
               <button
                 type="button"
                 title={`${t("shell.close_tab")} (${shortcutLabel("Ctrl+W")})`}

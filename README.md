@@ -50,6 +50,12 @@ and run it.
   its own tab, with row count and time; `DELIMITER` works as in the `mysql`
   client. Errors point to the line and mark it in the editor. A running
   query can be cancelled.
+- **SQL files**: open a script in a query tab (Ctrl+Shift+O) and save it
+  (Ctrl+S, Ctrl+Shift+S for another file); the tab shows the file name and
+  a dot while there are unsaved changes. Line ends and a byte order mark
+  stay as the file had them.
+- **Query tabs are kept**: their text, file and database open again the
+  next time the session connects, also after quitting with unsaved changes.
 - **Structure tab**: columns (type, null, default, extra, collation,
   comment), indexes, foreign keys and the highlighted `CREATE` statement of
   a table; columns and statement of a view; the statement of a procedure
@@ -162,8 +168,9 @@ gh attestation verify sondasql-vX.Y.Z-windows-x86_64.exe --repo Pascold/SondaSQL
 | Linux | `~/.config/sondasql` |
 
 It contains `config.toml` with the settings and the sessions,
-`history.toml` with the last 500 statements run, `window.toml` with the
-window size and position, and `sondasql.log` with the warnings of the last
+`history.toml` with the last 500 statements run, `editors.toml` with the
+query tabs of every session, `window.toml` with the window size and
+position, and `sondasql.log` with the warnings of the last
 run, which helps in a bug report. Passwords are not stored there; they are in the system password store under the service name
 `SondaSQL`. Set the environment variable `SONDASQL_HOME` to use another
 folder.
@@ -182,6 +189,8 @@ says so in the status bar and keeps the old file as `config.toml.bak`.
 | **F5** | Refresh the Data or Structure tab, the names for completion in a query tab, or the selected tree node |
 | **Ctrl+Space** | Complete a table, column or keyword name in the editor; **Enter** or **Tab** takes it |
 | **Ctrl+T** | New query tab for the current connection |
+| **Ctrl+Shift+O** | Open an SQL file in a query tab |
+| **Ctrl+S** | Save the query tab to its SQL file; **Ctrl+Shift+S** saves to another file |
 | **Ctrl+W** | Close the tab (asks first if it has unsaved changes) |
 | **Ctrl+B** | Show or hide the side panel |
 | **Ctrl+H** | Query history |

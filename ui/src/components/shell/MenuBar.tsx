@@ -21,6 +21,9 @@ import { shortcutLabel } from "@/lib/platform";
 export interface MenuActions {
   openSessions: () => void;
   openQuery: () => void;
+  openFile: () => void;
+  /** `null` when no query tab is active; `as` asks for a new file. */
+  saveFile: ((as: boolean) => void) | null;
   openHistory: () => void;
   /** `null` when no connection is selected. */
   disconnect: (() => void) | null;
@@ -71,6 +74,18 @@ export function MenuBar({ theme, language, repositoryUrl, actions }: Props) {
           <MenubarItem onSelect={actions.openQuery}>
             {t("menu.query")}
             <MenubarShortcut>{shortcutLabel("Ctrl+T")}</MenubarShortcut>
+          </MenubarItem>
+          <MenubarItem onSelect={actions.openFile}>
+            {t("file.open_menu")}
+            <MenubarShortcut>{shortcutLabel("Ctrl+Shift+O")}</MenubarShortcut>
+          </MenubarItem>
+          <MenubarItem disabled={!actions.saveFile} onSelect={() => actions.saveFile?.(false)}>
+            {t("file.save_menu")}
+            <MenubarShortcut>{shortcutLabel("Ctrl+S")}</MenubarShortcut>
+          </MenubarItem>
+          <MenubarItem disabled={!actions.saveFile} onSelect={() => actions.saveFile?.(true)}>
+            {t("file.save_as_menu")}
+            <MenubarShortcut>{shortcutLabel("Ctrl+Shift+S")}</MenubarShortcut>
           </MenubarItem>
           <MenubarItem onSelect={actions.openHistory}>
             {t("history.menu")}

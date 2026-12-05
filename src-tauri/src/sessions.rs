@@ -140,6 +140,7 @@ fn save(state: &AppState, worker: &WorkerState, form: SessionForm) -> Result<Ses
 pub fn delete_session(
     state: State<'_, AppState>,
     worker: State<'_, WorkerState>,
+    editors: State<'_, crate::files::EditorsState>,
     id: String,
 ) -> Result<(), String> {
     let mut config = state.config();
@@ -148,6 +149,7 @@ pub fn delete_session(
     }
     state.save_config(&config)?;
     drop(config);
+    editors.remove(&id);
     let command = Command::StorePassword {
         session: id,
         password: None,

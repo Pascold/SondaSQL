@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 pub const HOME_ENV: &str = "SONDASQL_HOME";
 
 /// All files live in one directory: `config.toml`, `history.toml`,
-/// `window.toml` and `sondasql.log`.
+/// `editors.toml`, `window.toml` and `sondasql.log`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppPaths {
     base: PathBuf,
@@ -34,6 +34,11 @@ impl AppPaths {
 
     pub fn config_file(&self) -> PathBuf {
         self.base.join("config.toml")
+    }
+
+    /// Query editors of every session, opened again on connecting.
+    pub fn editors_file(&self) -> PathBuf {
+        self.base.join("editors.toml")
     }
 
     /// Statements run in the Query tab.

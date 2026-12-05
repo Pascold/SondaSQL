@@ -6,7 +6,7 @@ import type { ConnId } from "@/lib/worker";
 
 import { nodeKey, type Node } from "./connections";
 import { useData } from "./data";
-import { useQueries } from "./query";
+import { useQueries, type EditorFile } from "./query";
 import { useStructure } from "./structure";
 
 /** What an object tab shows. */
@@ -32,8 +32,16 @@ interface TabsStore {
   closeConnection: (conn: ConnId) => void;
   setView: (id: string, view: ObjectView) => void;
   /** Opens a new query editor for `conn`, running in `database`. */
-  openQuery: (conn: ConnId, database: string | null, text?: string) => string;
+  openQuery: (conn: ConnId, database: string | null, text?: string, options?: QueryOptions) => string;
   keep: (id: string) => void;
+}
+
+/** A file shown by a new query editor, and whether it becomes active. */
+export interface QueryOptions {
+  file?: EditorFile | null;
+  savedText?: string | null;
+  /** Default true. */
+  activate?: boolean;
 }
 
 function tabFor(node: Node, preview: boolean): Tab {
@@ -106,12 +114,15 @@ export const useTabs = create<TabsStore>((set, get) => ({
       tabs: s.tabs.map((t) => (t.id === id && t.kind === "object" ? { ...t, view, preview: false } : t)),
     })),
 
-  openQuery(conn, database, text = "") {
+  openQuery(conn, database, text = "", options = {}) {
     nextQuery += 1;
     const id = `query:${nextQuery}`;
     const number = get().tabs.filter((t) => t.kind === "query").length + 1;
-    useQueries.getState().create(id, conn, database, text);
-    set((s) => ({ tabs: [...s.tabs, { id, kind: "query", conn, number, preview: false }], active: id }));
+    useQueries.getState().create(id, conn, database, text, options.file ?? null, options.savedText ?? null);
+    set((s) => ({
+      tabs: [...s.tabs, { id, kind: "query", conn, number, preview: false }],
+      active: options.activate === false ? s.active : id,
+    }));
     return id;
   },
 

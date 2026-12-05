@@ -14,6 +14,7 @@ import { useI18n } from "@/lib/i18n";
 import { useApp } from "@/stores/app";
 import { useConnections } from "@/stores/connections";
 import { useData } from "@/stores/data";
+import { closeQueryTab, flushEditors, releaseEditors, saveFile } from "@/stores/editors";
 import { useTabs } from "@/stores/tabs";
 
 /** Tabs whose unsaved changes would be lost by closing `ids`. */
@@ -24,6 +25,7 @@ function tablesWithEdits(ids: string[]): string[] {
 
 /** Closes a tab, or asks first when it has unsaved changes. */
 export function closeTab(id: string) {
+  if (closeQueryTab(id)) return;
   const tables = tablesWithEdits([id]);
   if (tables.length > 0) useApp.setState({ leaving: { kind: "tab", id, table: tables[0] } });
   else useTabs.getState().close(id);
@@ -44,7 +46,10 @@ export function disconnect(conn: number) {
   }
 }
 
-function doDisconnect(conn: number) {
+/** The editors are kept first, with their unsaved changes, so they open
+ *  again on the next connect. */
+async function doDisconnect(conn: number) {
+  await releaseEditors(conn);
   useTabs.getState().closeConnection(conn);
   useConnections.getState().disconnect(conn);
 }
@@ -52,14 +57,17 @@ function doDisconnect(conn: number) {
 /** Set once the user chose to quit without saving. */
 let quitConfirmed = false;
 
-/** Asks before closing the window while a Data tab has unsaved changes. */
+/** Asks before closing the window while a Data tab has unsaved changes,
+ *  and keeps the query editors. */
 export function guardWindowClose() {
-  return getCurrentWindow().onCloseRequested((event) => {
+  return getCurrentWindow().onCloseRequested(async (event) => {
     const anyEdits = Object.values(useData.getState().views).some((v) => v.edits.changes > 0);
     if (anyEdits && !quitConfirmed) {
       event.preventDefault();
       useApp.setState({ quitAsked: true });
+      return;
     }
+    await flushEditors();
   });
 }
 
@@ -68,6 +76,8 @@ export function UnsavedDialogs() {
   const { t, tf } = useI18n();
   const leaving = useApp((s) => s.leaving);
   const quitAsked = useApp((s) => s.quitAsked);
+  const closingFile = useApp((s) => s.closingFile);
+  const keepFile = () => useApp.setState({ closingFile: null });
   const stay = () => useApp.setState({ leaving: null });
   return (
     <>
@@ -88,6 +98,36 @@ export function UnsavedDialogs() {
               }}
             >
               {t("edit.discard_and_leave")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog open={closingFile !== null} onOpenChange={(open) => !open && keepFile()}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{tf("file.unsaved_title", { file: closingFile?.name ?? "" })}</AlertDialogTitle>
+            <AlertDialogDescription>{t("file.unsaved_text")}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              onClick={() => {
+                if (closingFile) useTabs.getState().close(closingFile.id);
+                keepFile();
+              }}
+            >
+              {t("file.discard")}
+            </AlertDialogAction>
+            <AlertDialogAction
+              onClick={() => {
+                const id = closingFile?.id;
+                keepFile();
+                if (id) saveFile(id).then((saved) => saved && useTabs.getState().close(id));
+              }}
+            >
+              {t("file.save")}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

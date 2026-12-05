@@ -2,7 +2,8 @@ import { useEffect, useRef } from "react";
 
 import { hasCommandKey } from "@/lib/platform";
 
-/** `"mod+w"` for Ctrl+W (Cmd+W on macOS), `"f5"` for a key alone. */
+/** `"mod+w"` for Ctrl+W (Cmd+W on macOS), `"mod+shift+s"` for
+ *  Ctrl+Shift+S, `"f5"` for a key alone. */
 export type Shortcuts = Partial<Record<string, () => void>>;
 
 /** Handles the window-wide shortcuts. Editors that handle a key themselves
@@ -16,7 +17,8 @@ export function useShortcuts(shortcuts: Shortcuts) {
       // The SQL editor handles its keys (F9, Ctrl+Enter, Esc) itself.
       if (event.defaultPrevented && (event.target as HTMLElement | null)?.closest?.(".cm-editor")) return;
       const key = event.key.toLowerCase();
-      const name = hasCommandKey(event) ? `mod+${key}` : event.ctrlKey || event.metaKey ? null : key;
+      const shift = event.shiftKey ? "shift+" : "";
+      const name = hasCommandKey(event) ? `mod+${shift}${key}` : event.ctrlKey || event.metaKey ? null : key;
       const action = name ? current.current[name] : undefined;
       if (action) {
         event.preventDefault();

@@ -51,6 +51,13 @@ oglądasz jej dane albo piszesz SQL i go uruchamiasz.
   liczbą wierszy i czasem; `DELIMITER` działa jak w kliencie `mysql`. Błędy
   wskazują linię i zaznaczają ją w edytorze. Trwające zapytanie można
   anulować.
+- **Pliki SQL**: otwórz skrypt w karcie zapytania (Ctrl+Shift+O) i zapisz
+  go (Ctrl+S, Ctrl+Shift+S do innego pliku); karta pokazuje nazwę pliku i
+  kropkę, dopóki są niezapisane zmiany. Końce linii i znacznik BOM zostają
+  takie, jakie plik miał.
+- **Karty zapytań są zapamiętywane**: ich tekst, plik i baza otwierają się
+  ponownie przy następnym połączeniu sesji, także po wyjściu z
+  niezapisanymi zmianami.
 - **Karta Struktura**: kolumny (typ, null, wartość domyślna, extra,
   porównywanie, komentarz), indeksy, klucze obce i podświetlone polecenie
   `CREATE` tabeli; kolumny i polecenie widoku; polecenie procedury albo
@@ -164,7 +171,8 @@ gh attestation verify sondasql-vX.Y.Z-windows-x86_64.exe --repo Pascold/SondaSQL
 | Linux | `~/.config/sondasql` |
 
 Zawiera `config.toml` z ustawieniami i sesjami, `history.toml` z ostatnimi
-500 wykonanymi zapytaniami, `window.toml` z rozmiarem i położeniem okna
+500 wykonanymi zapytaniami, `editors.toml` z kartami zapytań każdej sesji,
+`window.toml` z rozmiarem i położeniem okna
 oraz `sondasql.log` z ostrzeżeniami z ostatniego uruchomienia, przydatny
 przy zgłaszaniu błędów.
 Hasła nie są tam zapisywane; są w systemowym magazynie haseł pod nazwą
@@ -186,6 +194,8 @@ ustawieniami, informuje o tym na pasku stanu i zachowuje stary plik jako
 | **F5** | Odśwież kartę Dane albo Struktura, nazwy do podpowiadania w karcie zapytania albo zaznaczony węzeł drzewa |
 | **Ctrl+Spacja** | Podpowiedz nazwę tabeli, kolumny albo słowo kluczowe w edytorze; **Enter** albo **Tab** ją wstawia |
 | **Ctrl+T** | Nowa karta zapytania dla bieżącego połączenia |
+| **Ctrl+Shift+O** | Otwórz plik SQL w karcie zapytania |
+| **Ctrl+S** | Zapisz kartę zapytania do jej pliku SQL; **Ctrl+Shift+S** zapisuje do innego pliku |
 | **Ctrl+W** | Zamknij kartę (najpierw pyta, jeśli ma niezapisane zmiany) |
 | **Ctrl+B** | Pokaż albo ukryj panel boczny |
 | **Ctrl+H** | Historia zapytań |

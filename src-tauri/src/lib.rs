@@ -5,6 +5,7 @@
 mod commands;
 mod drivers;
 mod exports;
+mod files;
 mod queries;
 mod results;
 mod sessions;
@@ -26,6 +27,7 @@ pub fn run() {
         .manage(results::ResultStore::default())
         .manage(queries::QueryState::default())
         .manage(queries::HistoryState::load())
+        .manage(files::EditorsState::load())
         .manage(updates::UpdateState::default())
         .setup(|app| {
             // The web view shows the window once its theme is applied.
@@ -79,6 +81,11 @@ pub fn run() {
             queries::append_statement,
             queries::history_entries,
             queries::history_clear,
+            files::open_sql_file,
+            files::read_sql_file,
+            files::save_sql_file,
+            files::query_editors,
+            files::save_query_editors,
         ])
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { .. } = event {

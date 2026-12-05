@@ -34,6 +34,8 @@ export interface ObjectExport {
 interface AppStore {
 
   leaving: Leaving | null;
+  /** A query tab with unsaved changes of its file the user wants to close. */
+  closingFile: { id: string; name: string } | null;
   /** The query history window. */
   historyOpen: boolean;
 
@@ -57,6 +59,7 @@ interface AppStore {
 
 export const useApp = create<AppStore>((set) => ({
   leaving: null,
+  closingFile: null,
   historyOpen: false,
   quitAsked: false,
 

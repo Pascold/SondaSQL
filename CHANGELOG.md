@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **SQL files** in query tabs: **Ctrl+Shift+O** (File > Open SQL file…,
+  or the folder button of the tab) opens a script, **Ctrl+S** saves it and
+  **Ctrl+Shift+S** saves it to another file. The tab is named after the
+  file and shows a dot while there are unsaved changes; closing it then
+  asks first. Line ends and a byte order mark stay as the file had them.
+- Query tabs are kept: their text, file and database open again the next
+  time the session connects, also after quitting or disconnecting with
+  unsaved changes. They are kept in `editors.toml` in the data folder.
+
 ### Changed
 
 - The properties of the Windows executable describe SondaSQL and name its

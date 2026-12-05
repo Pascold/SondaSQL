@@ -2,6 +2,7 @@
 // completion. Rows of results stay on the Rust side.
 import { create } from "zustand";
 
+import type { FileFormat } from "@/lib/files";
 import { queriesApi, type OutcomeInfo, type RunMode, type RunStatement, type StatementError, type StatementInfo } from "@/lib/queries";
 import { resultsApi, type ResultInfo } from "@/lib/results";
 import { requestId, sendToWorker, type ConnId, type RequestId, type WorkerEvent } from "@/lib/worker";
@@ -35,17 +36,35 @@ export interface RowsResult {
   line: number;
 }
 
+/** The SQL file an editor shows. */
+export interface EditorFile {
+  path: string;
+  name: string;
+  /** How the file was written; `null` when it could not be read. */
+  format: FileFormat | null;
+}
+
 export interface QueryTabState {
   conn: ConnId;
   /** The database statements run in; `null` is the session's default. */
   database: string | null;
   text: string;
+  /** The SQL file shown, if any. */
+  file: EditorFile | null;
+  /** The text as last read from or saved to the file; `null` when
+   *  unknown, which counts as changed. */
+  savedText: string | null;
   /** The editor's selection (or cursor) in UTF-16 units. */
   selection: { from: number; to: number };
   run: QueryRun | null;
   /** The shown result: a number into the results with rows, or the
    *  messages. */
   view: number | "messages";
+}
+
+/** The editor has changes its file does not have. */
+export function isModified(tab: QueryTabState | undefined): boolean {
+  return !!tab?.file && tab.text !== tab.savedText;
 }
 
 /** Results with rows of a run, in order. */
@@ -64,7 +83,10 @@ interface QueryStore {
   tabs: Record<string, QueryTabState>;
   /** Names for completion by `conn/database`. */
   names: Record<string, { state: NamesState; request: RequestId }>;
-  create: (id: string, conn: ConnId, database: string | null, text?: string) => void;
+  create: (id: string, conn: ConnId, database: string | null, text?: string, file?: EditorFile | null, savedText?: string | null) => void;
+  /** Shows a file: `savedText` is what it holds. With `keepText` the
+   *  editor keeps its text (just saved). */
+  setFile: (id: string, file: EditorFile, savedText: string, keepText?: boolean) => void;
   setText: (id: string, text: string) => void;
   setSelection: (id: string, from: number, to: number) => void;
   setDatabase: (id: string, database: string | null) => void;
@@ -99,15 +121,17 @@ export const useQueries = create<QueryStore>((set, get) => {
     tabs: {},
     names: {},
 
-    create(id, conn, database, text = "") {
+    create(id, conn, database, text = "", file = null, savedText = null) {
       if (get().tabs[id]) return;
       set((s) => ({
-        tabs: { ...s.tabs, [id]: { conn, database, text, selection: { from: 0, to: 0 }, run: null, view: "messages" } },
+        tabs: { ...s.tabs, [id]: { conn, database, text, file, savedText, selection: { from: 0, to: 0 }, run: null, view: "messages" } },
       }));
       get().loadNames(id);
     },
 
     setText: (id, text) => patch(id, { text }),
+    setFile: (id, file, savedText, keepText = false) =>
+      patch(id, keepText ? { file, savedText } : { file, savedText, text: savedText }),
     setSelection: (id, from, to) => patch(id, { selection: { from, to } }),
     setDatabase(id, database) {
       patch(id, { database });

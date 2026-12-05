@@ -28,7 +28,8 @@ import { listenToWorker, onWorkerEvent } from "@/lib/worker";
 import { useApp, type AppNotice } from "@/stores/app";
 import { connectionOf, useConnections, type Node } from "@/stores/connections";
 import { useData } from "@/stores/data";
-import { useQueries } from "@/stores/query";
+import { openFile, restoreEditors, saveFile, watchEditors } from "@/stores/editors";
+import { isModified, useQueries } from "@/stores/query";
 import { useStructure } from "@/stores/structure";
 import { useTabs, type Tab } from "@/stores/tabs";
 
@@ -86,11 +87,17 @@ function Shell({ startup }: { startup: Startup }) {
         useStructure.getState().handle(event);
         if (event.type === "connected" && "Ok" in event.result) {
           const opened = useConnections.getState().list.some((c) => c.id === event.conn);
-          if (opened) useTabs.getState().openNode({ kind: "server", conn: event.conn });
+          if (opened) {
+            useTabs.getState().openNode({ kind: "server", conn: event.conn });
+            restoreEditors(event.conn);
+          }
         }
       }),
     [],
   );
+
+  // Query editors are kept for the next connect.
+  useEffect(() => watchEditors(), []);
 
   // The window starts hidden and is shown with the right theme, so it never
   // flashes white.
@@ -167,6 +174,25 @@ function Shell({ startup }: { startup: Startup }) {
     useTabs.getState().openQuery(currentConnection.id, database);
   };
 
+  /** The connection and database a new editor for a file runs in. */
+  const queryTarget = () => {
+    if (!currentConnection) {
+      setNotice({ key: "shell.query_needs_connection", args: {} });
+      return null;
+    }
+    if (activeTab?.kind === "query") {
+      return { conn: activeTab.conn, database: useQueries.getState().tabs[activeTab.id]?.database ?? null };
+    }
+    const node = activeTab?.kind === "info" || activeTab?.kind === "object" ? activeTab.node : selected;
+    const selectedDatabase = node && node.kind !== "server" && node.conn === currentConnection.id ? node.database : null;
+    return { conn: currentConnection.id, database: selectedDatabase ?? (currentConnection.session.database || null) };
+  };
+  const openSqlFile = () => {
+    const target = queryTarget();
+    if (target) openFile(target.conn, target.database);
+  };
+  const saveSqlFile = queryTab ? (as: boolean) => void saveFile(queryTab, as) : null;
+
   const quit = useCallback(() => {
     getCurrentWindow().close().catch(() => {});
   }, []);
@@ -210,6 +236,8 @@ function Shell({ startup }: { startup: Startup }) {
   const actions: MenuActions = {
     openSessions: () => useApp.getState().setSessionManagerOpen(true),
     openQuery,
+    openFile: openSqlFile,
+    saveFile: saveSqlFile,
     openHistory: () => useApp.setState({ historyOpen: true }),
     disconnect,
     refresh,
@@ -228,6 +256,9 @@ function Shell({ startup }: { startup: Startup }) {
     "mod+o": actions.openSessions,
     "mod+w": () => active && closeTab(active),
     "mod+t": openQuery,
+    "mod+shift+o": openSqlFile,
+    "mod+s": () => saveSqlFile?.(false),
+    "mod+shift+s": () => saveSqlFile?.(true),
     "mod+h": actions.openHistory,
     f5: () => refresh?.(),
     // The editor handles these itself; here they work when the focus is
@@ -238,9 +269,10 @@ function Shell({ startup }: { startup: Startup }) {
     escape: () => queryTab && useQueries.getState().cancel(queryTab),
   });
 
+  const queryTabs = useQueries((s) => s.tabs);
   const tabInfos: TabInfo[] = useMemo(
-    () => tabs.map((tab) => describeTab(tab, i18n, connections)),
-    [tabs, i18n, connections],
+    () => tabs.map((tab) => describeTab(tab, i18n, connections, queryTabs)),
+    [tabs, i18n, connections, queryTabs],
   );
 
   const noticeText = notice ? translateNotice(notice, i18n) : null;
@@ -360,7 +392,12 @@ function TabContent({ tab, name, version }: { tab: Tab; name: string; version: s
   }
 }
 
-function describeTab(tab: Tab, i18n: I18n, connections: ReturnType<typeof useConnections.getState>["list"]): TabInfo {
+function describeTab(
+  tab: Tab,
+  i18n: I18n,
+  connections: ReturnType<typeof useConnections.getState>["list"],
+  queryTabs: ReturnType<typeof useQueries.getState>["tabs"],
+): TabInfo {
   const icon = "size-3.5 shrink-0";
   switch (tab.kind) {
     case "welcome":
@@ -381,13 +418,17 @@ function describeTab(tab: Tab, i18n: I18n, connections: ReturnType<typeof useCon
         preview: tab.preview,
         hint: `${tab.node.database}.${tab.node.object.name}`,
       };
-    case "query":
+    case "query": {
+      const editor = queryTabs[tab.id];
+      const session = connectionOf(connections, tab.conn)?.session.name ?? "";
       return {
         id: tab.id,
-        title: i18n.tf("shell.query_tab", { number: tab.number }),
+        title: editor?.file?.name ?? i18n.tf("shell.query_tab", { number: tab.number }),
         icon: <SquareTerminal className={icon} />,
-        hint: connectionOf(connections, tab.conn)?.session.name,
+        hint: editor?.file ? `${editor.file.path}\n${session}` : session,
+        modified: isModified(editor),
       };
+    }
   }
 
 }
