@@ -692,6 +692,7 @@ async fn export_round_trip(engine: &str) {
     use std::sync::atomic::AtomicBool;
 
     use sondasql_core::dump::{self, DumpOptions, ExportJob};
+    use sondasql_core::import::{self, ImportOptions};
     use sondasql_core::sql::split::split;
 
     /// The digits 0 to 9; four of them joined count to 9999.
@@ -766,12 +767,22 @@ async fn export_round_trip(engine: &str) {
         .execute(&format!("DROP TABLE {table}"), 1)
         .await
         .expect("drop");
-    for statement in split(&script) {
-        connection
-            .execute(&statement.text, 1)
-            .await
-            .unwrap_or_else(|e| panic!("line {}: {e}", statement.line + 1));
-    }
+    // The dump comes back through the import of SQL files.
+    let imported = import::run(
+        connection.as_mut(),
+        script.as_bytes(),
+        script.len() as u64,
+        &ImportOptions {
+            database: Some(db.clone()),
+            stop_on_error: true,
+        },
+        &mut |_| {},
+        &AtomicBool::new(false),
+    )
+    .await
+    .unwrap_or_else(|e| panic!("import: {e:?}"));
+    assert_eq!(imported.errors, 0);
+    assert_eq!(imported.statements as usize, split(&script).len());
     let after = checksum(connection.as_mut(), table).await;
     assert_eq!(before, after);
     assert_eq!(after[0], sondasql_core::Value::Int(2500));

@@ -20,6 +20,7 @@ use tokio::task::JoinSet;
 
 use crate::drivers::Drivers;
 use crate::dump::{self, ExportError, ExportJob, ExportProgress, ExportSummary};
+use crate::import::{self, ImportError, ImportIssue, ImportOptions, ImportProgress, ImportSummary};
 use crate::secrets::SecretStore;
 use crate::{
     BoxFuture, ConnectParams, Connection, DbObject, ObjectKind, Page, PageQuery, QueryOutcome,
@@ -130,6 +131,19 @@ pub enum Command {
     CancelExport {
         request: RequestId,
     },
+    /// Runs the statements of the SQL file `path`, such as a dump, over a
+    /// connection of its own.
+    Import {
+        conn: ConnId,
+        request: RequestId,
+        path: PathBuf,
+        options: ImportOptions,
+    },
+    /// Stops the import `request` at the running statement; the statements
+    /// before it stay done.
+    CancelImport {
+        request: RequestId,
+    },
 }
 
 /// Results are `{"Ok": …}` or `{"Err": "message"}` in JSON.
@@ -218,6 +232,18 @@ pub enum Event {
     Exported {
         request: RequestId,
         result: Result<ExportSummary, String>,
+        cancelled: bool,
+    },
+    /// An [`Command::Import`] moved on.
+    ImportProgress {
+        request: RequestId,
+        progress: ImportProgress,
+    },
+    /// An [`Command::Import`] is over. A failure names the statement it
+    /// stopped at.
+    Imported {
+        request: RequestId,
+        result: Result<ImportSummary, ImportIssue>,
         cancelled: bool,
     },
 }
@@ -523,7 +549,7 @@ async fn dispatch(
 ) {
     let mut connections: HashMap<ConnId, ConnHandle> = HashMap::new();
     let mut tasks = JoinSet::new();
-    let exports: Exports = Arc::default();
+    let exports: Jobs = Arc::default();
     while let Some(command) = commands.recv().await {
         while tasks.try_join_next().is_some() {}
         match command {
@@ -725,7 +751,7 @@ async fn dispatch(
                 path,
             } => match connections.get(&conn) {
                 Some(handle) => {
-                    let running = Arc::new(RunningExport {
+                    let running = Arc::new(RunningJob {
                         driver: handle.driver.clone(),
                         params: handle.params.clone(),
                         cancelled: AtomicBool::new(false),
@@ -748,7 +774,7 @@ async fn dispatch(
                     cancelled: false,
                 }),
             },
-            Command::CancelExport { request } => {
+            Command::CancelExport { request } | Command::CancelImport { request } => {
                 if let Some(running) = lock(&exports).get(&request).cloned() {
                     running.cancelled.store(true, Ordering::SeqCst);
                     let server_id = running.server_id.load(Ordering::SeqCst);
@@ -758,13 +784,47 @@ async fn dispatch(
                             if let Some(driver) = drivers.find(&running.driver) {
                                 if let Err(error) = driver.cancel(&running.params, server_id).await
                                 {
-                                    tracing::warn!("cancelling export {request} failed: {error}");
+                                    tracing::warn!("cancelling job {request} failed: {error}");
                                 }
                             }
                         });
                     }
                 }
             }
+            Command::Import {
+                conn,
+                request,
+                path,
+                options,
+            } => match connections.get(&conn) {
+                Some(handle) => {
+                    let running = Arc::new(RunningJob {
+                        driver: handle.driver.clone(),
+                        params: handle.params.clone(),
+                        cancelled: AtomicBool::new(false),
+                        server_id: AtomicU64::new(0),
+                    });
+                    lock(&exports).insert(request, running.clone());
+                    tasks.spawn(import_file(
+                        drivers.clone(),
+                        request,
+                        path,
+                        options,
+                        running,
+                        exports.clone(),
+                        emitter.clone(),
+                    ));
+                }
+                None => emitter.emit(Event::Imported {
+                    request,
+                    result: Err(ImportIssue {
+                        line: None,
+                        statement: None,
+                        message: NOT_CONNECTED.into(),
+                    }),
+                    cancelled: false,
+                }),
+            },
             other => {
                 let emitter = emitter.clone();
                 let drivers = drivers.clone();
@@ -1202,7 +1262,9 @@ async fn handle(
         | Command::LoadCompletions { .. }
         | Command::Cancel { .. }
         | Command::Export { .. }
-        | Command::CancelExport { .. } => return None,
+        | Command::CancelExport { .. }
+        | Command::Import { .. }
+        | Command::CancelImport { .. } => return None,
     };
     Some(event)
 }
@@ -1232,7 +1294,7 @@ async fn test_connection(
 }
 
 /// An export in progress, for cancelling it.
-struct RunningExport {
+struct RunningJob {
     driver: String,
     params: ConnectParams,
     cancelled: AtomicBool,
@@ -1240,7 +1302,7 @@ struct RunningExport {
     server_id: AtomicU64,
 }
 
-type Exports = Arc<std::sync::Mutex<HashMap<RequestId, Arc<RunningExport>>>>;
+type Jobs = Arc<std::sync::Mutex<HashMap<RequestId, Arc<RunningJob>>>>;
 
 fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
@@ -1253,8 +1315,8 @@ async fn export(
     request: RequestId,
     job: ExportJob,
     path: PathBuf,
-    running: Arc<RunningExport>,
-    exports: Exports,
+    running: Arc<RunningJob>,
+    exports: Jobs,
     emitter: Emitter,
 ) {
     let result = async {
@@ -1299,6 +1361,70 @@ async fn export(
         request,
         cancelled: matches!(result, Err(ExportError::Cancelled)),
         result: result.map_err(|e| e.to_string()),
+    });
+}
+
+/// One import: its own connection, the file read in chunks, progress
+/// events.
+async fn import_file(
+    drivers: Drivers,
+    request: RequestId,
+    path: PathBuf,
+    options: ImportOptions,
+    running: Arc<RunningJob>,
+    exports: Jobs,
+    emitter: Emitter,
+) {
+    let failed = |message: String| {
+        ImportError::Failed(ImportIssue {
+            line: None,
+            statement: None,
+            message,
+        })
+    };
+    let result = async {
+        let file =
+            std::fs::File::open(&path).map_err(|e| failed(format!("{}: {e}", path.display())))?;
+        let total = file.metadata().map_or(0, |m| m.len());
+        let mut connection = connect(&drivers, &running.driver, &running.params)
+            .await
+            .map_err(failed)?;
+        running
+            .server_id
+            .store(connection.connection_id(), Ordering::SeqCst);
+        let mut progress = |progress| emitter.emit(Event::ImportProgress { request, progress });
+        let result = import::run(
+            connection.as_mut(),
+            std::io::BufReader::new(file),
+            total,
+            &options,
+            &mut progress,
+            &running.cancelled,
+        )
+        .await;
+        if let Err(error) = connection.close().await {
+            tracing::debug!("closing the import connection failed: {error}");
+        }
+        result
+    }
+    .await;
+    lock(&exports).remove(&request);
+    let (result, cancelled) = match result {
+        Ok(summary) => (Ok(summary), false),
+        Err(ImportError::Cancelled) => (
+            Err(ImportIssue {
+                line: None,
+                statement: None,
+                message: "cancelled".into(),
+            }),
+            true,
+        ),
+        Err(ImportError::Failed(issue)) => (Err(issue), false),
+    };
+    emitter.emit(Event::Imported {
+        request,
+        result,
+        cancelled,
     });
 }
 
@@ -1712,6 +1838,12 @@ mod tests {
             _max_rows: usize,
         ) -> BoxFuture<'a, Result<Vec<QueryOutcome>, crate::Error>> {
             Box::pin(async move {
+                if sql == "SELECT fail" {
+                    return Err(crate::Error::Server {
+                        code: 1064,
+                        message: "syntax error".into(),
+                    });
+                }
                 if sql == "SELECT hang" {
                     std::future::pending::<()>().await;
                 }
@@ -1880,6 +2012,82 @@ mod tests {
             }
         );
         assert_eq!(opened.load(Ordering::SeqCst), 2);
+    }
+
+    /// The `Imported` event of `request`, after its progress events.
+    fn imported(worker: &Worker, request: RequestId) -> (Result<ImportSummary, ImportIssue>, bool) {
+        loop {
+            match worker.wait() {
+                Event::Imported {
+                    request: r,
+                    result,
+                    cancelled,
+                } if r == request => return (result, cancelled),
+                Event::ImportProgress { .. } => {}
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn imports_run_a_file_and_list_or_stop_at_errors() {
+        let (worker, _) = stuck_worker();
+        let dir = std::env::temp_dir().join(format!("sondasql-import-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("dump.sql");
+        std::fs::write(&path, "SELECT 1;\nSELECT\n  fail;\nSELECT 2;\n").unwrap();
+        // A statement over two lines is not `SELECT fail`: only the second
+        // file fails.
+        let import = |request, stop_on_error| {
+            worker.send(Command::Import {
+                conn: 1,
+                request,
+                path: path.clone(),
+                options: ImportOptions {
+                    database: Some("shop".into()),
+                    stop_on_error,
+                },
+            });
+            imported(&worker, request)
+        };
+        let (result, _) = import(1, true);
+        assert_eq!(result.unwrap().statements, 3);
+
+        std::fs::write(&path, "SELECT 1;\n\nSELECT fail;\nSELECT 2;").unwrap();
+        let (result, cancelled) = import(2, true);
+        assert!(!cancelled);
+        let issue = result.unwrap_err();
+        assert_eq!(issue.line, Some(3));
+        assert_eq!(issue.statement.as_deref(), Some("SELECT fail"));
+        assert!(issue.message.contains("syntax error"), "{issue:?}");
+
+        let summary = import(3, false).0.unwrap();
+        assert_eq!((summary.statements, summary.errors), (3, 1));
+        assert_eq!(summary.issues[0].line, Some(3));
+
+        std::fs::write(&path, "SELECT 1;\nSELECT interruptible;\nSELECT 3;").unwrap();
+        worker.send(Command::Import {
+            conn: 1,
+            request: 4,
+            path: path.clone(),
+            options: ImportOptions::default(),
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        worker.send(Command::CancelImport { request: 4 });
+        assert!(imported(&worker, 4).1, "cancelled");
+
+        worker.send(Command::Import {
+            conn: 1,
+            request: 5,
+            path: dir.join("missing.sql"),
+            options: ImportOptions::default(),
+        });
+        assert!(imported(&worker, 5)
+            .0
+            .unwrap_err()
+            .message
+            .contains("missing.sql"));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

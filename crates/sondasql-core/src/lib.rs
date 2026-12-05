@@ -15,6 +15,7 @@ pub mod editors;
 pub mod export;
 pub mod history;
 pub mod i18n;
+pub mod import;
 pub mod paths;
 pub mod secrets;
 pub mod sql;
