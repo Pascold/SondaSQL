@@ -75,6 +75,12 @@ oglądasz jej dane albo piszesz SQL i go uruchamiasz.
   widoki, z procedurami i funkcjami, jako skrypt SQL: strukturę, dane albo
   jedno i drugie. Prawy klik na tabeli eksportuje całą tabelę jako SQL albo
   CSV. Duże tabele są czytane porcjami, z postępem i możliwością anulowania.
+- **Import plików SQL**: Plik > Importuj plik SQL… albo prawy klik na
+  serwerze lub bazie wykonuje skrypt albo zrzut (z SondaSQL, `mysqldump`
+  albo innego klienta) polecenie po poleceniu na osobnym połączeniu, z
+  postępem i możliwością anulowania. Duże pliki są czytane porcjami. Import
+  zatrzymuje się przy pierwszym błędzie i podaje jego linię albo idzie
+  dalej i wypisuje polecenia, które się nie udały.
 - **Historia zapytań** (Ctrl+H): każde wykonane zapytanie, z sesją, bazą i
   czasem, z wyszukiwaniem; kliknięcie wstawia je z powrotem do edytora.
 - **Podpowiadanie nazw** (Ctrl+Spacja albo kropka po nazwie lub aliasie tabeli):
@@ -333,12 +339,13 @@ działają. Zobacz [CONTRIBUTING.md](CONTRIBUTING.md).
 - [x] Edycja danych po kluczu głównym
 - [x] Eksport do CSV i SQL
 - [x] Eksport całych tabel i baz
+- [x] Import plików SQL i zrzutów
 - [x] Historia, autouzupełnianie, pierwsze wydanie `v0.1.0`
 - [x] Nowy interfejs na Tauri 2: karty, wiele edytorów zapytań,
       motywy zgodne z systemem
 
 Później: PostgreSQL, SQLite, MS SQL Server, Firebird / InterBase, MongoDB,
-Redis, tunel SSH, import zrzutu.
+Redis, tunel SSH.
 
 ## Współtworzenie
 

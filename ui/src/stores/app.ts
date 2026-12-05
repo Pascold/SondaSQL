@@ -49,6 +49,8 @@ interface AppStore {
   pageSize: number;
   /** The window that exports whole tables or a database, when open. */
   objectExport: ObjectExport | null;
+  /** The window that imports an SQL file, when open. */
+  importTarget: { conn: number; database: string | null } | null;
   /** The export window, when open. */
   exportSource: ExportSource | null;
   setExportSource: (source: ExportSource | null) => void;
@@ -70,6 +72,7 @@ export const useApp = create<AppStore>((set) => ({
   pageSize: 1000,
   exportSource: null,
   objectExport: null,
+  importTarget: null,
   setExportSource: (exportSource) => set({ exportSource }),
   exportOptions: DEFAULT_EXPORT_OPTIONS,
   setExportOptions: (exportOptions) => set({ exportOptions }),

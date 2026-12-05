@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PanelImperativeHandle } from "react-resizable-panels";
 
 import { ExportDialog } from "@/components/export/ExportDialog";
+import { ImportDialog } from "@/components/export/ImportDialog";
 import { ObjectExportDialog } from "@/components/export/ObjectExportDialog";
 import { HistoryDialog } from "@/components/query/HistoryDialog";
 import { QueryTab } from "@/components/query/QueryTab";
@@ -237,6 +238,13 @@ function Shell({ startup }: { startup: Startup }) {
     openSessions: () => useApp.getState().setSessionManagerOpen(true),
     openQuery,
     openFile: openSqlFile,
+    importFile: currentConnection
+      ? () => {
+          const node = activeTab?.kind === "info" || activeTab?.kind === "object" ? activeTab.node : selected;
+          const database = node && node.kind !== "server" && node.conn === currentConnection.id ? node.database : null;
+          useApp.setState({ importTarget: { conn: currentConnection.id, database } });
+        }
+      : null,
     saveFile: saveSqlFile,
     openHistory: () => useApp.setState({ historyOpen: true }),
     disconnect,
@@ -365,6 +373,7 @@ function Shell({ startup }: { startup: Startup }) {
       <SessionManager />
       <ExportDialog />
       <ObjectExportDialog />
+      <ImportDialog />
       <UnsavedDialogs />
       <HistoryDialog />
       <SettingsDialog

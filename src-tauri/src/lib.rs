@@ -6,6 +6,7 @@ mod commands;
 mod drivers;
 mod exports;
 mod files;
+mod imports;
 mod queries;
 mod results;
 mod sessions;
@@ -76,6 +77,9 @@ pub fn run() {
             queries::run_query,
             exports::export_objects,
             exports::cancel_export,
+            imports::pick_import_file,
+            imports::import_file,
+            imports::cancel_import,
             queries::load_structure,
             queries::complete,
             queries::append_statement,

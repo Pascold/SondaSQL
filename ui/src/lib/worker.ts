@@ -43,6 +43,8 @@ export type WorkerEvent =
   | { type: "completions"; conn: ConnId; request: RequestId; database: string; result: Result<number> }
   | { type: "exportProgress"; request: RequestId; progress: ExportProgress }
   | { type: "exported"; request: RequestId; result: Result<ExportSummary>; cancelled: boolean }
+  | { type: "importProgress"; request: RequestId; progress: ImportProgress }
+  | { type: "imported"; request: RequestId; result: { Ok: ImportSummary } | { Err: ImportIssue }; cancelled: boolean }
   | { type: "cancelFailed"; conn: ConnId; error: string };
 
 export interface ExportProgress {
@@ -55,6 +57,29 @@ export interface ExportProgress {
 export interface ExportSummary {
   objects: number;
   rows: number;
+}
+
+export interface ImportProgress {
+  /** Bytes of the file read, of `total`. */
+  bytes: number;
+  total: number;
+  statements: number;
+  errors: number;
+}
+
+/** A failed statement, or why the file could not be read. */
+export interface ImportIssue {
+  /** Line in the file, from 1. */
+  line: number | null;
+  statement: string | null;
+  message: string;
+}
+
+export interface ImportSummary {
+  statements: number;
+  errors: number;
+  /** The first failed statements. */
+  issues: ImportIssue[];
 }
 
 

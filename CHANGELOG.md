@@ -17,6 +17,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Query tabs are kept: their text, file and database open again the next
   time the session connects, also after quitting or disconnecting with
   unsaved changes. They are kept in `editors.toml` in the data folder.
+- **Import of SQL files** (File > Import SQL file…, or the right-click menu
+  of a server or database): a script or dump, from SondaSQL, `mysqldump`
+  or another client, runs statement by statement in the chosen database
+  over a connection of its own, with progress and cancel. The file is read
+  in chunks, so dumps larger than the memory work too. The import stops at
+  the first error and names its line and statement, or goes on and lists
+  the failed statements. Binary data in the file must be written as hex.
 
 ### Changed
 

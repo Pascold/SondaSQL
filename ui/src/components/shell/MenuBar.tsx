@@ -22,6 +22,8 @@ export interface MenuActions {
   openSessions: () => void;
   openQuery: () => void;
   openFile: () => void;
+  /** `null` without a connection. */
+  importFile: (() => void) | null;
   /** `null` when no query tab is active; `as` asks for a new file. */
   saveFile: ((as: boolean) => void) | null;
   openHistory: () => void;
@@ -86,6 +88,9 @@ export function MenuBar({ theme, language, repositoryUrl, actions }: Props) {
           <MenubarItem disabled={!actions.saveFile} onSelect={() => actions.saveFile?.(true)}>
             {t("file.save_as_menu")}
             <MenubarShortcut>{shortcutLabel("Ctrl+Shift+S")}</MenubarShortcut>
+          </MenubarItem>
+          <MenubarItem disabled={!actions.importFile} onSelect={() => actions.importFile?.()}>
+            {t("import.menu")}
           </MenubarItem>
           <MenubarItem onSelect={actions.openHistory}>
             {t("history.menu")}

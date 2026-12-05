@@ -10,6 +10,7 @@ import {
   SquareFunction,
   Table2,
   Unplug,
+  Upload,
 } from "lucide-react";
 import { useEffect, type ReactNode } from "react";
 
@@ -83,6 +84,10 @@ function ConnectionNode({ connection }: { connection: Connection }) {
             {t("menu.refresh")}
             <ContextMenuShortcut>F5</ContextMenuShortcut>
           </ContextMenuItem>
+          <ContextMenuItem onSelect={() => useApp.setState({ importTarget: { conn: connection.id, database: null } })}>
+            <Upload />
+            {t("import.menu")}
+          </ContextMenuItem>
           <ContextMenuSeparator />
           <ContextMenuItem onSelect={() => disconnect(connection.id)}>
             <Unplug />
@@ -129,6 +134,10 @@ function DatabaseRow({ conn, database }: { conn: number; database: DatabaseNode 
           <ContextMenuItem onSelect={() => useApp.setState({ objectExport: { conn, database: database.name } })}>
             <Download />
             {t("dump.menu_database")}
+          </ContextMenuItem>
+          <ContextMenuItem onSelect={() => useApp.setState({ importTarget: { conn, database: database.name } })}>
+            <Upload />
+            {t("import.menu")}
           </ContextMenuItem>
         </ContextMenuContent>
       </ContextMenu>
