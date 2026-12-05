@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The properties of the Windows executable describe SondaSQL and name its
+  original file, `sondasql.exe`.
+
 ## [0.2.2] - 2026-12-04
 
 SondaSQL tells when a newer release is out, completes columns after a table

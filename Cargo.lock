@@ -3770,6 +3770,7 @@ dependencies = [
 name = "sondasql"
 version = "0.2.2"
 dependencies = [
+ "embed-resource",
  "serde",
  "serde_json",
  "sondasql-core",
