@@ -14,6 +14,7 @@ import {
   SquareFunction,
   SquareTerminal,
   Table2,
+  TableProperties,
   Trash2,
   Unplug,
   Upload,
@@ -177,6 +178,10 @@ function DatabaseRow({ conn, database }: { conn: number; database: DatabaseNode 
             {t("import.menu")}
           </ContextMenuItem>
           <ContextMenuSeparator />
+          <ContextMenuItem disabled={readOnly} onSelect={() => useTabs.getState().openNewTable(conn, database.name)}>
+            <TableProperties />
+            {t("design.menu_new_table")}
+          </ContextMenuItem>
           <ContextMenuItem
             disabled={readOnly}
             onSelect={() => useApp.setState({ operation: { conn, operation: { kind: "createDatabase", database: "" } } })}

@@ -57,10 +57,14 @@ and run it.
   again, and SQL files dropped on the window open in query tabs.
 - **Query tabs are kept**: their text, file and database open again the
   next time the session connects, also after quitting with unsaved changes.
-- **Structure tab**: columns (type, null, default, extra, collation,
-  comment), indexes, foreign keys and the highlighted `CREATE` statement of
-  a table; columns and statement of a view; the statement of a procedure
-  or function. The lists can be selected and copied like data.
+- **Table designer** (the Structure tab of a table, or **New table…** on a
+  database): edit columns (type, length, unsigned, NULL, auto increment,
+  default, collation, comment, order), indexes, foreign keys and the
+  table's engine, collation and comment in place. Saving shows the
+  `ALTER TABLE` or `CREATE TABLE` statements first and writes only what
+  changed.
+- **Structure tab** of a view, procedure or function: its columns and the
+  highlighted `CREATE` statement.
 - **Data editing**: edit cells, set them to `NULL` or `DEFAULT`, add and
   delete rows. SondaSQL generates the `UPDATE`, `INSERT` and `DELETE`
   statements by primary key, shows them before saving and runs them in one

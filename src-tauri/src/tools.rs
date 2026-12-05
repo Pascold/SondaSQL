@@ -2,6 +2,7 @@
 //! operations from the tree and the statements of the process list.
 
 use serde::Serialize;
+use sondasql_core::design::{self, DesignProblem, TableDesign};
 use sondasql_core::edit::Dialect;
 use sondasql_core::sql::format;
 use sondasql_core::sql::templates::{self, Operation, QueryKind};
@@ -115,4 +116,64 @@ pub fn kill_statement(
     query_only: bool,
 ) -> Result<Option<String>, String> {
     Ok(dialect(&state, &driver)?.kill(id, query_only))
+}
+
+/// A table as the designer edits it, from its `CREATE` statement; `None`
+/// where the database has no designer.
+#[tauri::command]
+pub fn table_design(
+    state: State<'_, AppState>,
+    driver: String,
+    create: String,
+) -> Result<Option<TableDesign>, String> {
+    Ok(dialect(&state, &driver)?.parse_table(&create))
+}
+
+/// What saving a design runs, or why it cannot be saved yet.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesignPlan {
+    statements: Vec<String>,
+    problems: Vec<DesignProblem>,
+}
+
+#[tauri::command]
+pub fn design_statements(
+    state: State<'_, AppState>,
+    driver: String,
+    database: String,
+    original: Option<TableDesign>,
+    design: TableDesign,
+) -> Result<DesignPlan, String> {
+    let problems = design::problems(&design);
+    let statements = if problems.is_empty() {
+        dialect(&state, &driver)?.table_statements(&database, original.as_ref(), &design)
+    } else {
+        Vec::new()
+    };
+    Ok(DesignPlan {
+        statements,
+        problems,
+    })
+}
+
+/// The choices of the designer: data types, and the statements that list
+/// engines and collations.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesignChoices {
+    types: &'static [&'static str],
+    engines: Option<&'static str>,
+    collations: Option<&'static str>,
+}
+
+#[tauri::command]
+pub fn design_choices(state: State<'_, AppState>, driver: String) -> Result<DesignChoices, String> {
+    let dialect = dialect(&state, &driver)?;
+    let lists = dialect.table_option_lists();
+    Ok(DesignChoices {
+        types: dialect.data_types(),
+        engines: lists.map(|l| l.0),
+        collations: lists.map(|l| l.1),
+    })
 }

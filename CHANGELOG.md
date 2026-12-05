@@ -24,6 +24,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Variables and status** in the right-click menu of a server: the global
   variables or status counters of the server, with a filter on names and
   values.
+- **Table designer** in the Structure tab of a table, and **New table…** in
+  the right-click menu of a database: columns with name, type, length or
+  values, unsigned, NULL, auto increment, default (none, NULL, a value or
+  an expression such as `CURRENT_TIMESTAMP`), collation and comment, added,
+  removed and moved up or down; indexes (primary key, unique, index,
+  fulltext, spatial) with their columns in order and descending ones; foreign
+  keys with the referenced table and columns and what happens on delete and
+  update; engine, collation and comment of the table. Renaming a column
+  renames it in its indexes and keys. Saving shows the `ALTER TABLE` (or
+  `CREATE TABLE`) statements first; only what changed is written, and
+  generated columns, `CHECK` constraints and partitions stay as they are.
+  The SQL section shows the statements to save and the table's `CREATE`
+  statement.
 
 ## [0.2.4] - 2026-12-05
 

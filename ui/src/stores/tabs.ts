@@ -7,6 +7,7 @@ import type { ConnId } from "@/lib/worker";
 import { nodeKey, type Node } from "./connections";
 import { useData } from "./data";
 import { useQueries, type EditorFile } from "./query";
+import { useDesigner } from "./designer";
 import { useStructure } from "./structure";
 
 /** What an object tab shows. */
@@ -23,7 +24,9 @@ export type Tab =
   /** The connections of a server and their statements. */
   | { id: string; kind: "processes"; conn: ConnId; preview: false }
   /** The variables and status counters of a server. */
-  | { id: string; kind: "variables"; conn: ConnId; preview: false };
+  | { id: string; kind: "variables"; conn: ConnId; preview: false }
+  /** The table designer for a new table. */
+  | { id: string; kind: "newTable"; conn: ConnId; database: string; preview: false };
 
 /** The connection a tab belongs to. */
 export function tabConn(tab: Tab): ConnId | null {
@@ -33,6 +36,7 @@ export function tabConn(tab: Tab): ConnId | null {
     case "query":
     case "processes":
     case "variables":
+    case "newTable":
       return tab.conn;
     default:
       return tab.node.conn;
@@ -55,6 +59,8 @@ interface TabsStore {
   openProcesses: (conn: ConnId) => void;
   /** Shows the variables and status of `conn`, opening them once. */
   openVariables: (conn: ConnId) => void;
+  /** Opens the designer for a new table in `database`. */
+  openNewTable: (conn: ConnId, database: string) => void;
   keep: (id: string) => void;
 }
 
@@ -101,6 +107,7 @@ export const useTabs = create<TabsStore>((set, get) => ({
     if (preview >= 0) {
       useData.getState().close(next[preview].id);
       useStructure.getState().close(next[preview].id);
+      useDesigner.getState().close(next[preview].id);
 
       next[preview] = fresh;
     } else {
@@ -117,6 +124,7 @@ export const useTabs = create<TabsStore>((set, get) => ({
     useData.getState().close(id);
     useQueries.getState().close(id);
     useStructure.getState().close(id);
+    useDesigner.getState().close(id);
 
     set({
       tabs: rest,
@@ -153,6 +161,12 @@ export const useTabs = create<TabsStore>((set, get) => ({
       set((s) => ({ tabs: [...s.tabs, { id, kind: "processes", conn, preview: false }] }));
     }
     set({ active: id });
+  },
+
+  openNewTable(conn, database) {
+    nextQuery += 1;
+    const id = `newtable:${nextQuery}`;
+    set((s) => ({ tabs: [...s.tabs, { id, kind: "newTable", conn, database, preview: false }], active: id }));
   },
 
   openVariables(conn) {

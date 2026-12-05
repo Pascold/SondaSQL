@@ -59,10 +59,14 @@ oglądasz jej dane albo piszesz SQL i go uruchamiasz.
 - **Karty zapytań są zapamiętywane**: ich tekst, plik i baza otwierają się
   ponownie przy następnym połączeniu sesji, także po wyjściu z
   niezapisanymi zmianami.
-- **Karta Struktura**: kolumny (typ, null, wartość domyślna, extra,
-  porównywanie, komentarz), indeksy, klucze obce i podświetlone polecenie
-  `CREATE` tabeli; kolumny i polecenie widoku; polecenie procedury albo
-  funkcji. Listy można zaznaczać i kopiować jak dane.
+- **Projektant tabel** (karta Struktura tabeli albo **Nowa tabela…** na
+  bazie): edytuj na miejscu kolumny (typ, długość, bez znaku, NULL, auto
+  increment, wartość domyślna, porównywanie, komentarz, kolejność),
+  indeksy, klucze obce oraz silnik, porównywanie i komentarz tabeli. Zapis
+  najpierw pokazuje polecenia `ALTER TABLE` albo `CREATE TABLE` i zmienia
+  tylko to, co się zmieniło.
+- **Karta Struktura** widoku, procedury albo funkcji: kolumny i
+  podświetlone polecenie `CREATE`.
 - **Edycja danych**: edytuj komórki, ustawiaj je na `NULL` albo `DEFAULT`,
   dodawaj i usuwaj wiersze. SondaSQL generuje polecenia `UPDATE`, `INSERT`
   i `DELETE` po kluczu głównym, pokazuje je przed zapisem i wykonuje w

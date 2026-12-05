@@ -14,6 +14,7 @@ import { useI18n } from "@/lib/i18n";
 import { useApp } from "@/stores/app";
 import { useConnections } from "@/stores/connections";
 import { useData } from "@/stores/data";
+import { isDirty, useDesigner } from "@/stores/designer";
 import { closeQueryTab, flushEditors, releaseEditors, saveFile } from "@/stores/editors";
 import { tabConn, useTabs } from "@/stores/tabs";
 
@@ -23,9 +24,22 @@ function tablesWithEdits(ids: string[]): string[] {
   return ids.filter((id) => (views[id]?.edits.changes ?? 0) > 0).map((id) => views[id].table);
 }
 
+/** Tables whose designer has unsaved changes in the tabs `ids`. */
+function designsWithChanges(ids: string[]): string[] {
+  const { views } = useDesigner.getState();
+  return ids
+    .filter((id) => isDirty(views[id]))
+    .map((id) => views[id].draft?.name || views[id].table || "");
+}
+
 /** Closes a tab, or asks first when it has unsaved changes. */
 export function closeTab(id: string) {
   if (closeQueryTab(id)) return;
+  const designs = designsWithChanges([id]);
+  if (designs.length > 0) {
+    useApp.setState({ leaving: { kind: "tab", id, table: designs[0], design: true } });
+    return;
+  }
   const tables = tablesWithEdits([id]);
   if (tables.length > 0) useApp.setState({ leaving: { kind: "tab", id, table: tables[0] } });
   else useTabs.getState().close(id);
@@ -39,8 +53,11 @@ export function disconnect(conn: number) {
     .tabs.filter((tab) => tabConn(tab) === conn)
     .map((tab) => tab.id);
   const tables = tablesWithEdits(ids);
+  const designs = designsWithChanges(ids);
   if (tables.length > 0) {
     useApp.setState({ leaving: { kind: "disconnect", conn, table: tables[0] } });
+  } else if (designs.length > 0) {
+    useApp.setState({ leaving: { kind: "disconnect", conn, table: designs[0], design: true } });
   } else {
     doDisconnect(conn);
   }
@@ -85,7 +102,7 @@ export function UnsavedDialogs() {
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>{tf("edit.unsaved_title", { table: leaving?.table ?? "" })}</AlertDialogTitle>
-            <AlertDialogDescription>{t("edit.unsaved_text")}</AlertDialogDescription>
+            <AlertDialogDescription>{t(leaving?.design ? "design.unsaved_text" : "edit.unsaved_text")}</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>{t("edit.stay")}</AlertDialogCancel>

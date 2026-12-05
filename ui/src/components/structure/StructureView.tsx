@@ -8,15 +8,46 @@ import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import type { Node } from "@/stores/connections";
 import { partsOf, useStructure, type StructurePart } from "@/stores/structure";
+import { useDesigner } from "@/stores/designer";
+import { useTabs } from "@/stores/tabs";
+
+import { TableDesigner } from "./TableDesigner";
 
 interface Props {
   tab: string;
   node: Extract<Node, { kind: "object" }>;
 }
 
+/** The structure of an object: the table designer for a table (unless the
+ *  database type has none), else the lists of the object. */
+export function StructureView({ tab, node }: Props) {
+  const unsupported = useDesigner((s) => s.views[tab]?.unsupported ?? false);
+  if (node.object.kind === "table" && !unsupported) {
+    return (
+      <TableDesigner
+        tab={tab}
+        conn={node.conn}
+        database={node.database}
+        table={node.object.name}
+        onSaved={(name) => name !== node.object.name && showTable(tab, node.conn, node.database, name)}
+      />
+    );
+  }
+  return <ObjectStructure tab={tab} node={node} />;
+}
+
+/** A table saved under a new name: its tab shows the new one. */
+export function showTable(tab: string, conn: number, database: string, name: string) {
+  const tabs = useTabs.getState();
+  tabs.close(tab);
+  tabs.openNode({ kind: "object", conn, database, object: { kind: "table", name } }, true);
+  const opened = useTabs.getState().active;
+  if (opened) useTabs.getState().setView(opened, "structure");
+}
+
 /** Columns, indexes, foreign keys and the CREATE statement of an object,
  *  as far as its kind has them. */
-export function StructureView({ tab, node }: Props) {
+function ObjectStructure({ tab, node }: Props) {
   const { t, tf } = useI18n();
   const view = useStructure((s) => s.views[tab]);
   useEffect(() => {

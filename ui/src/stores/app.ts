@@ -22,7 +22,9 @@ export interface ExportSource {
 
 /** A tab or connection the user wants to close although it has unsaved
  *  changes; the answer decides. */
-export type Leaving = { kind: "tab"; id: string; table: string } | { kind: "disconnect"; conn: number; table: string };
+export type Leaving =
+  | { kind: "tab"; id: string; table: string; /** Changes in the table designer, not the Data tab. */ design?: boolean }
+  | { kind: "disconnect"; conn: number; table: string; design?: boolean };
 
 /** What the window for whole objects exports: a database, or one table
  *  or view of it. */

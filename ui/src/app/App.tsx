@@ -1,6 +1,6 @@
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { Activity, Database, Gauge, Home, Info, PanelLeftOpen, Server, SquareTerminal, Table2 } from "lucide-react";
+import { Activity, Database, Gauge, Home, Info, PanelLeftOpen, Server, SquareTerminal, Table2, TableProperties } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PanelImperativeHandle } from "react-resizable-panels";
 
@@ -22,6 +22,8 @@ import { Welcome } from "@/components/shell/Welcome";
 import { InfoView } from "@/components/tabs/InfoView";
 import { ProcessesTab } from "@/components/tabs/ProcessesTab";
 import { VariablesTab } from "@/components/tabs/VariablesTab";
+import { showTable } from "@/components/structure/StructureView";
+import { TableDesigner } from "@/components/structure/TableDesigner";
 import { ObjectTab } from "@/components/tabs/ObjectTab";
 import { Button } from "@/components/ui/button";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
@@ -161,7 +163,7 @@ function Shell({ startup }: { startup: Startup }) {
    *  selected one. */
   const currentNode: Node | null = !activeTab || activeTab.kind === "welcome"
     ? selected
-    : activeTab.kind === "query" || activeTab.kind === "processes" || activeTab.kind === "variables"
+    : activeTab.kind === "query" || activeTab.kind === "processes" || activeTab.kind === "variables" || activeTab.kind === "newTable"
       ? { kind: "server", conn: activeTab.conn }
       : activeTab.node;
   const currentConnection = connectionOf(connections, currentNode?.conn);
@@ -445,6 +447,16 @@ function TabContent({ tab, name, version }: { tab: Tab; name: string; version: s
       return <ProcessesTab conn={tab.conn} />;
     case "variables":
       return <VariablesTab conn={tab.conn} />;
+    case "newTable":
+      return (
+        <TableDesigner
+          tab={tab.id}
+          conn={tab.conn}
+          database={tab.database}
+          table={null}
+          onSaved={(saved) => showTable(tab.id, tab.conn, tab.database, saved)}
+        />
+      );
   }
 }
 
@@ -498,6 +510,13 @@ function describeTab(
         title: i18n.t("variables.tab"),
         icon: <Gauge className={icon} />,
         hint: connectionOf(connections, tab.conn)?.session.name,
+      };
+    case "newTable":
+      return {
+        id: tab.id,
+        title: i18n.t("design.new_table_tab"),
+        icon: <TableProperties className={icon} />,
+        hint: `${tab.database} · ${connectionOf(connections, tab.conn)?.session.name ?? ""}`,
       };
   }
 }
