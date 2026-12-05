@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.4] - 2026-12-05
+
+SondaSQL drops, empties and makes databases and tables from the tree, writes
+ready queries, lists and kills the processes of the server and formats SQL;
+the import reads gzip dumps and raw binary data, and recent SQL files open
+again from the File menu.
+
 ### Added
 
 - The import reads dumps compressed with gzip (`dump.sql.gz`) and
@@ -283,7 +290,8 @@ Everything SondaSQL could do before is still there.
 - Release builds for Windows x86_64, Linux x86_64 and macOS (x86_64,
   aarch64) with SHA-256 checksums and build provenance attestations.
 
-[Unreleased]: https://github.com/Pascold/SondaSQL/compare/v0.2.3...HEAD
+[Unreleased]: https://github.com/Pascold/SondaSQL/compare/v0.2.4...HEAD
+[0.2.4]: https://github.com/Pascold/SondaSQL/compare/v0.2.3...v0.2.4
 [0.2.3]: https://github.com/Pascold/SondaSQL/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/Pascold/SondaSQL/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/Pascold/SondaSQL/compare/v0.2.0...v0.2.1
