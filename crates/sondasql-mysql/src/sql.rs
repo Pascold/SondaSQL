@@ -38,6 +38,18 @@ impl Dialect for MySqlDialect {
     fn routine_in_script(&self, create: &str) -> String {
         format!("DELIMITER ;;\n{create} ;;\nDELIMITER ;\n")
     }
+
+    fn process_list(&self) -> Option<&'static str> {
+        Some("SHOW FULL PROCESSLIST")
+    }
+
+    fn kill(&self, id: u64, query_only: bool) -> Option<String> {
+        Some(if query_only {
+            format!("KILL QUERY {id}")
+        } else {
+            format!("KILL {id}")
+        })
+    }
 }
 
 /// `value` as a literal. Texts with a backslash or a control character are

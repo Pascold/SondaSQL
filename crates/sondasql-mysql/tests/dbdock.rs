@@ -1008,3 +1008,130 @@ async fn mariadb_imports_raw_binary_data() {
 async fn mysql_imports_raw_binary_data() {
     imports_raw_binary_data("mysql").await;
 }
+
+/// The statements written for the tree and the process list run on the
+/// server: a database made and dropped, a table emptied and dropped, the
+/// ready queries of a table, and a statement stopped from the list.
+async fn tool_statements_run(engine: &str) {
+    use sondasql_core::sql::templates::{query, Operation, QueryKind};
+
+    let target = target(engine);
+    let driver = MySqlDriver;
+    let dialect = driver.dialect();
+    let mut connection = driver
+        .connect(&params(&target, TlsMode::Disabled))
+        .await
+        .expect("connect");
+    let db = target.database.clone();
+    connection
+        .execute("DROP TABLE IF EXISTS sondasql_tools_test", 1)
+        .await
+        .expect("drop before");
+    connection
+        .execute(
+            "CREATE TABLE sondasql_tools_test (id INT AUTO_INCREMENT PRIMARY KEY, \
+             name VARCHAR(20) NOT NULL, note TEXT NULL, price DECIMAL(6,2) NOT NULL DEFAULT 1)",
+            1,
+        )
+        .await
+        .expect("create");
+    let columns = connection
+        .table_columns(&db, "sondasql_tools_test")
+        .await
+        .expect("columns");
+    let key = vec!["id".to_owned()];
+    for kind in [
+        QueryKind::Insert,
+        QueryKind::Update,
+        QueryKind::Select,
+        QueryKind::Delete,
+    ] {
+        let sql = query(dialect, "sondasql_tools_test", &columns, Some(&key), kind);
+        connection
+            .execute(&sql, 10)
+            .await
+            .unwrap_or_else(|e| panic!("{sql}\n{e}"));
+    }
+    let empty = Operation::EmptyTable {
+        database: db.clone(),
+        table: "sondasql_tools_test".into(),
+    };
+    let drop = Operation::DropTable {
+        database: db.clone(),
+        table: "sondasql_tools_test".into(),
+    };
+    for operation in [empty, drop] {
+        connection
+            .execute(&operation.statement(dialect), 1)
+            .await
+            .unwrap_or_else(|e| panic!("{operation:?}: {e}"));
+    }
+
+    // The test user may not create databases; that is the server's answer.
+    let create = Operation::CreateDatabase {
+        database: "sondasql_tools_db".into(),
+    };
+    if connection
+        .execute(&create.statement(dialect), 1)
+        .await
+        .is_ok()
+    {
+        let drop = Operation::DropDatabase {
+            database: "sondasql_tools_db".into(),
+        };
+        connection
+            .execute(&drop.statement(dialect), 1)
+            .await
+            .expect("drop database");
+    }
+
+    // A sleeping statement on another connection is stopped from the list.
+    let mut sleeper = driver
+        .connect(&params(&target, TlsMode::Disabled))
+        .await
+        .expect("connect sleeper");
+    let sleeper_id = sleeper.connection_id();
+    let sleeping = tokio::spawn(async move {
+        let result = sleeper.execute("SELECT SLEEP(20)", 1).await;
+        (sleeper, result)
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let list = connection
+        .execute(dialect.process_list().expect("a process list"), 1000)
+        .await
+        .expect("process list");
+    let sondasql_core::QueryOutcome::Rows { rows, .. } = &list[0] else {
+        panic!("{list:?}");
+    };
+    let id_column = rows
+        .columns
+        .iter()
+        .position(|c| c.name.eq_ignore_ascii_case("id"))
+        .expect("an Id column");
+    assert!(rows.rows.iter().any(|row| match &row[id_column] {
+        sondasql_core::Value::UInt(id) => *id == sleeper_id,
+        sondasql_core::Value::Int(id) => *id as u64 == sleeper_id,
+        other => panic!("{other:?}"),
+    }));
+    let started = std::time::Instant::now();
+    connection
+        .execute(&dialect.kill(sleeper_id, true).expect("kill"), 1)
+        .await
+        .expect("kill query");
+    let (sleeper, _) = sleeping.await.expect("sleeper");
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    sleeper.close().await.expect("close sleeper");
+    connection.close().await.expect("close");
+}
+
+#[tokio::test]
+#[ignore = "needs the DBDock MariaDB database"]
+async fn mariadb_tool_statements_run() {
+    tool_statements_run("mariadb").await;
+}
+
+#[tokio::test]
+#[ignore = "needs the DBDock MySQL database"]
+async fn mysql_tool_statements_run() {
+    tool_statements_run("mysql").await;
+}

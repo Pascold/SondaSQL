@@ -35,6 +35,18 @@ pub trait Dialect: Send + Sync {
     fn routine_in_script(&self, create: &str) -> String {
         format!("{create};\n")
     }
+
+    /// The statement that lists the connections of the server, if the
+    /// database has one.
+    fn process_list(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// The statement that stops the running statement of the connection
+    /// `id` (`query_only`) or the whole connection.
+    fn kill(&self, _id: u64, _query_only: bool) -> Option<String> {
+        None
+    }
 }
 
 /// One change to one row. Keys are the primary key columns with the
