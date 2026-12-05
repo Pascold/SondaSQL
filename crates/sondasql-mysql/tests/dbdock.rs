@@ -858,24 +858,28 @@ fn query_tabs_get_answers(engine: &str) {
     let mut pending = std::collections::BTreeSet::new();
     let mut request = 0;
     for round in 0..ROUNDS {
+        // A cancel stops whatever the connection runs, so a round that
+        // cancels runs only its statement.
+        let slow = round % 5 == 4;
         for conn in 1..=CONNECTIONS {
+            if !slow {
+                request += 1;
+                pending.insert(request);
+                worker.send(Command::ListObjects {
+                    conn,
+                    request,
+                    database: database.clone(),
+                });
+                request += 1;
+                pending.insert(request);
+                worker.send(Command::LoadCompletions {
+                    conn,
+                    request,
+                    database: database.clone(),
+                });
+            }
             request += 1;
             pending.insert(request);
-            worker.send(Command::ListObjects {
-                conn,
-                request,
-                database: database.clone(),
-            });
-            request += 1;
-            pending.insert(request);
-            worker.send(Command::LoadCompletions {
-                conn,
-                request,
-                database: database.clone(),
-            });
-            request += 1;
-            pending.insert(request);
-            let slow = round % 5 == 4;
             let statements = if slow {
                 vec!["SELECT SLEEP(3)".to_owned(), "SELECT 1".to_owned()]
             } else {
@@ -1198,4 +1202,175 @@ async fn mariadb_read_only_sessions_cannot_write() {
 #[ignore = "needs the DBDock MySQL database"]
 async fn mysql_read_only_sessions_cannot_write() {
     read_only_sessions_cannot_write("mysql").await;
+}
+
+async fn show_create(c: &mut dyn sondasql_core::Connection, db: &str, name: &str) -> String {
+    c.create_statement(db, name, ObjectKind::Table)
+        .await
+        .expect("show create")
+}
+
+/// The table designer on a real server: a table read from `SHOW CREATE
+/// TABLE` is made again as a copy that the server shows the same way, and
+/// a set of changes runs and reads back as designed.
+async fn table_designer_round_trip(engine: &str) {
+    use sondasql_core::design::{ColumnDesign, DefaultValue, IndexColumn, IndexDesign, IndexKind};
+
+    let target = target(engine);
+    let driver = MySqlDriver;
+    let dialect = driver.dialect();
+    let db = target.database.clone();
+    let mut c = driver
+        .connect(&params(&target, TlsMode::Disabled))
+        .await
+        .expect("connect");
+    for sql in [
+        "DROP TABLE IF EXISTS sd_kids",
+        "DROP TABLE IF EXISTS sd_copy",
+        "DROP TABLE IF EXISTS sd_child",
+        "DROP TABLE IF EXISTS sd_parent",
+        "CREATE TABLE sd_parent (id INT UNSIGNED NOT NULL AUTO_INCREMENT, code CHAR(3) NOT NULL, \
+         PRIMARY KEY (id), UNIQUE KEY uq_code (code)) ENGINE=InnoDB COMMENT='Parents'",
+        "CREATE TABLE sd_child (id BIGINT NOT NULL AUTO_INCREMENT, parent_id INT UNSIGNED NULL, \
+         name VARCHAR(50) COLLATE utf8mb4_bin NOT NULL DEFAULT 'it''s \\ x', \
+         price DECIMAL(10,2) NOT NULL DEFAULT 0.00, kind ENUM('a','b''c') DEFAULT 'a', note TEXT, \
+         created TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP, \
+         total DECIMAL(12,2) AS (price * 2) VIRTUAL, data VARBINARY(8) DEFAULT NULL COMMENT 'raw ''bytes''', \
+         PRIMARY KEY (id), KEY idx_name (name(10), price DESC), FULLTEXT KEY ft_note (note), \
+         CONSTRAINT fk_sd_parent FOREIGN KEY (parent_id) REFERENCES sd_parent (id) \
+         ON DELETE SET NULL ON UPDATE CASCADE, CONSTRAINT chk_sd_price CHECK (price >= 0)) \
+         ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Children'",
+    ] {
+        c.execute(sql, 1).await.unwrap_or_else(|e| panic!("{sql}\n{e}"));
+    }
+    let child_sql = show_create(c.as_mut(), &db, "sd_child").await;
+    let original = dialect.parse_table(&child_sql).expect("parsed");
+    assert_eq!(original.columns.len(), 9, "{child_sql}");
+    assert!(dialect
+        .table_statements(&db, Some(&original), &original)
+        .is_empty());
+
+    // A copy made from the design looks the same to the server.
+    let mut copy = original.clone();
+    copy.name = "sd_copy".into();
+    for key in &mut copy.foreign_keys {
+        key.name = "fk_sd_copy_parent".into();
+    }
+    for other in &mut copy.other_definitions {
+        *other = other.replace("chk_sd_price", "chk_sd_copy_price");
+    }
+    for sql in dialect.table_statements(&db, None, &copy) {
+        c.execute(&sql, 1)
+            .await
+            .unwrap_or_else(|e| panic!("{sql}\n{e}"));
+    }
+    let copy_sql = show_create(c.as_mut(), &db, "sd_copy").await;
+    let mut read_copy = dialect.parse_table(&copy_sql).expect("copy parsed");
+    read_copy.name = "sd_child".into();
+    for key in &mut read_copy.foreign_keys {
+        key.name = "fk_sd_parent".into();
+        key.original = Some("fk_sd_parent".into());
+    }
+    for other in &mut read_copy.other_definitions {
+        *other = other.replace("chk_sd_copy_price", "chk_sd_price");
+    }
+    assert_eq!(read_copy, original, "{copy_sql}");
+
+    // Changes: rename a column its index and key use, change a type, move
+    // a column, drop and add columns, an index and a foreign key, comment,
+    // and rename the table.
+    let mut design = original.clone();
+    let parent = design
+        .columns
+        .iter_mut()
+        .find(|c| c.name == "parent_id")
+        .unwrap();
+    parent.name = "owner_id".into();
+    for index in &mut design.indexes {
+        for column in &mut index.columns {
+            if column.name == "parent_id" {
+                column.name = "owner_id".into();
+            }
+        }
+    }
+    design.foreign_keys[0].columns = vec!["owner_id".into()];
+    design.foreign_keys[0].on_delete = "CASCADE".into();
+    design
+        .columns
+        .iter_mut()
+        .find(|c| c.name == "price")
+        .unwrap()
+        .length = "12,2".into();
+    let at = design
+        .columns
+        .iter()
+        .position(|c| c.name == "note")
+        .unwrap();
+    let note = design.columns.remove(at);
+    design.columns.insert(1, note);
+    design.columns.retain(|c| c.name != "data");
+    design.columns.push(ColumnDesign {
+        name: "slug".into(),
+        data_type: "varchar".into(),
+        length: "80".into(),
+        default: DefaultValue::Text(String::new()),
+        ..ColumnDesign::default()
+    });
+    design.indexes.retain(|i| i.name != "ft_note");
+    design.indexes.push(IndexDesign {
+        kind: IndexKind::Unique,
+        name: "uq_slug".into(),
+        columns: vec![IndexColumn {
+            name: "slug".into(),
+            ..IndexColumn::default()
+        }],
+        ..IndexDesign::default()
+    });
+    design.options.comment = "Kids".into();
+    design.name = "sd_kids".into();
+    assert!(sondasql_core::design::problems(&design).is_empty());
+    for sql in dialect.table_statements(&db, Some(&original), &design) {
+        c.execute(&sql, 1)
+            .await
+            .unwrap_or_else(|e| panic!("{sql}\n{e}"));
+    }
+    let kids_sql = show_create(c.as_mut(), &db, "sd_kids").await;
+    let kids = dialect.parse_table(&kids_sql).expect("kids parsed");
+    let names: Vec<&str> = kids.columns.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["id", "note", "owner_id", "name", "price", "kind", "created", "total", "slug"],
+        "{kids_sql}"
+    );
+    assert_eq!(kids.columns[4].length, "12,2");
+    assert!(kids
+        .indexes
+        .iter()
+        .any(|i| i.name == "uq_slug" && i.kind == IndexKind::Unique));
+    assert!(!kids.indexes.iter().any(|i| i.name == "ft_note"));
+    assert_eq!(kids.foreign_keys[0].columns, ["owner_id"]);
+    assert_eq!(kids.foreign_keys[0].on_delete, "CASCADE");
+    assert_eq!(kids.options.comment, "Kids");
+    assert_eq!(kids.other_definitions.len(), 1, "{kids_sql}");
+
+    for sql in [
+        "DROP TABLE sd_kids",
+        "DROP TABLE sd_copy",
+        "DROP TABLE sd_parent",
+    ] {
+        c.execute(sql, 1).await.expect(sql);
+    }
+    c.close().await.expect("close");
+}
+
+#[tokio::test]
+#[ignore = "needs the DBDock MariaDB database"]
+async fn mariadb_table_designer_round_trip() {
+    table_designer_round_trip("mariadb").await;
+}
+
+#[tokio::test]
+#[ignore = "needs the DBDock MySQL database"]
+async fn mysql_table_designer_round_trip() {
+    table_designer_round_trip("mysql").await;
 }

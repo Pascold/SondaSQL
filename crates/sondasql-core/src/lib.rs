@@ -8,6 +8,7 @@
 
 pub mod clipboard;
 pub mod config;
+pub mod design;
 pub mod drivers;
 pub mod dump;
 pub mod edit;

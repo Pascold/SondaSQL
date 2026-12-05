@@ -43,6 +43,27 @@ impl Dialect for MySqlDialect {
         Some("SHOW FULL PROCESSLIST")
     }
 
+    fn parse_table(&self, create: &str) -> Option<sondasql_core::design::TableDesign> {
+        crate::design::parse(create)
+    }
+
+    fn table_statements(
+        &self,
+        database: &str,
+        original: Option<&sondasql_core::design::TableDesign>,
+        design: &sondasql_core::design::TableDesign,
+    ) -> Vec<String> {
+        crate::design::statements(database, original, design)
+    }
+
+    fn data_types(&self) -> &'static [&'static str] {
+        crate::design::DATA_TYPES
+    }
+
+    fn table_option_lists(&self) -> Option<(&'static str, &'static str)> {
+        Some(("SHOW ENGINES", "SHOW COLLATION"))
+    }
+
     fn server_variables(&self) -> Option<(&'static str, &'static str)> {
         Some(("SHOW GLOBAL VARIABLES", "SHOW GLOBAL STATUS"))
     }

@@ -48,6 +48,34 @@ pub trait Dialect: Send + Sync {
         None
     }
 
+    /// A table as the designer edits it, read from its `CREATE` statement;
+    /// `None` where the designer is not available.
+    fn parse_table(&self, _create: &str) -> Option<crate::design::TableDesign> {
+        None
+    }
+
+    /// The statements that make `design` in `database`: `CREATE TABLE`
+    /// without `original`, otherwise what changes `original` into it.
+    fn table_statements(
+        &self,
+        _database: &str,
+        _original: Option<&crate::design::TableDesign>,
+        _design: &crate::design::TableDesign,
+    ) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// Data types the designer offers.
+    fn data_types(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// The statements that list the storage engines and the collations
+    /// (`Collation`, `Charset` columns) of the server.
+    fn table_option_lists(&self) -> Option<(&'static str, &'static str)> {
+        None
+    }
+
     /// The statements that list the variables and the status counters of
     /// the server, as name and value, if the database has them.
     fn server_variables(&self) -> Option<(&'static str, &'static str)> {
