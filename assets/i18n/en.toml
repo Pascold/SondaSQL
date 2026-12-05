@@ -43,6 +43,7 @@ saved_in = "Settings are saved in {path}"
 no_folder = "No settings folder was found, so changes are not saved."
 
 [status]
+read_only = "read-only"
 not_connected = "Not connected"
 connected = "{session}: {server}"
 connected_tls = "{session}: {server} (TLS)"
@@ -65,6 +66,16 @@ by = "by {author}"
 license = "Licensed under MIT OR Apache-2.0."
 
 [sessions]
+color = "Color"
+color_none = "No color"
+color_red = "Red"
+color_orange = "Orange"
+color_yellow = "Yellow"
+color_green = "Green"
+color_blue = "Blue"
+color_purple = "Purple"
+read_only = "Read-only"
+read_only_hint = "Only statements that read run (SELECT, SHOW, EXPLAIN); editing, operations from the tree and imports are off, and the server refuses writes."
 title = "Session manager"
 list = "Sessions"
 empty = "No sessions yet. Click New."
@@ -142,6 +153,8 @@ tab_structure = "Structure"
 tab_query = "Query"
 
 [data]
+filter_equal = "Filter: this value"
+filter_not_equal = "Filter: other values"
 filter_hint = "condition, for example total > 10 AND name LIKE 'A%'"
 apply = "Apply"
 clear = "Clear"
@@ -160,6 +173,8 @@ copy_selection = "Copy selected rows"
 copy_all = "Copy all rows with column names"
 
 [query]
+explain = "Explain"
+explain_hint = "Show the plan of the statement under the cursor (EXPLAIN)"
 run_all = "Run"
 run_selection = "Run selection"
 run_current = "Run current"
@@ -214,6 +229,7 @@ none = "None."
 copy = "Copy"
 
 [edit]
+read_only_session = "The session is read-only: its rows cannot be edited."
 checking_key = "Checking the primary key…"
 no_key = "Read-only: the table has no primary key, so rows cannot be told apart safely."
 view = "Read-only: this is a view."
@@ -441,3 +457,15 @@ hint = "Format the selection, or all of the editor"
 
 [tools]
 unknown_driver = "Unknown database type {driver}."
+
+[variables]
+menu = "Variables and status"
+tab = "Variables"
+variables = "Variables"
+status = "Status"
+filter = "Filter names and values"
+count = "{shown} of {total}"
+name = "Name"
+value = "Value"
+none = "The server sent no list."
+unsupported = "This database type has no variables to show."

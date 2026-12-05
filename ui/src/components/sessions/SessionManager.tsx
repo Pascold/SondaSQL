@@ -26,8 +26,9 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useI18n } from "@/lib/i18n";
-import { sessionsApi, type DriverInfo, type FormError, type Session, type SessionForm } from "@/lib/sessions";
+import { COLOR_CLASSES, SESSION_COLORS, sessionsApi, type DriverInfo, type FormError, type Session, type SessionForm } from "@/lib/sessions";
 import { cn } from "@/lib/utils";
+import { SessionMark } from "@/components/shell/SessionMark";
 import { onWorkerEvent, requestId, serverLabel, type RequestId, type Result, type ServerInfo } from "@/lib/worker";
 import { showError, useApp } from "@/stores/app";
 import { useConnections } from "@/stores/connections";
@@ -334,6 +335,7 @@ export function SessionManager() {
                     >
                       <Server className="size-3.5 shrink-0 text-muted-foreground" />
                       <span className="min-w-0 flex-1 truncate">{session.name}</span>
+                      <SessionMark session={session} />
                       {selected && dirty && <span className="size-1.5 shrink-0 rounded-full bg-warning" />}
                     </button>
                     </ContextMenuTrigger>
@@ -479,6 +481,37 @@ export function SessionManager() {
                       hint={t("sessions.tls_verify_hint")}
                     />
                   </div>
+                  <Label>{t("sessions.color")}</Label>
+                  <div className="flex items-center gap-1.5" role="radiogroup" aria-label={t("sessions.color")}>
+                    {["", ...SESSION_COLORS].map((color) => {
+                      const chosen = (draft.session.color ?? "") === color;
+                      return (
+                        <button
+                          key={color || "none"}
+                          type="button"
+                          role="radio"
+                          aria-checked={chosen}
+                          title={t(`sessions.color_${color || "none"}`)}
+                          onClick={() => edit({ color })}
+                          className={cn(
+                            "grid size-5 place-items-center rounded-full border",
+                            color ? COLOR_CLASSES[color] : "bg-background",
+                            chosen && "ring-2 ring-ring ring-offset-1 ring-offset-background",
+                          )}
+                        >
+                          {!color && <span className="h-px w-3 rotate-45 bg-muted-foreground" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <span />
+                  <CheckField
+                    id="s-read-only"
+                    checked={draft.session.read_only ?? false}
+                    onChange={(read_only) => edit({ read_only })}
+                    label={t("sessions.read_only")}
+                    hint={t("sessions.read_only_hint")}
+                  />
                   {problems.length > 0 && (
                     <>
                       <span />

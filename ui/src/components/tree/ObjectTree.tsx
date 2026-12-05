@@ -7,6 +7,7 @@ import {
   Eraser,
   Eye,
   FunctionSquare,
+  Gauge,
   Loader2,
   RefreshCw,
   Server,
@@ -34,7 +35,8 @@ import { useI18n } from "@/lib/i18n";
 import type { Operation, QueryKind } from "@/lib/tools";
 import { cn } from "@/lib/utils";
 import { serverLabel, type ObjectKind } from "@/lib/worker";
-import { nodeKey, useConnections, type Connection, type DatabaseNode, type Loadable, type Node } from "@/stores/connections";
+import { connectionOf, nodeKey, useConnections, type Connection, type DatabaseNode, type Loadable, type Node } from "@/stores/connections";
+import { SessionMark } from "@/components/shell/SessionMark";
 import { disconnect } from "@/components/shell/UnsavedDialogs";
 import { useApp } from "@/stores/app";
 import { useTabs } from "@/stores/tabs";
@@ -72,6 +74,7 @@ function useNode(node: Node) {
 
 function ConnectionNode({ connection }: { connection: Connection }) {
   const { t } = useI18n();
+  const readOnly = connection.session.read_only ?? false;
   const node: Node = { kind: "server", conn: connection.id };
   const state = useNode(node);
   const refresh = useConnections((s) => s.refresh);
@@ -83,7 +86,12 @@ function ConnectionNode({ connection }: { connection: Connection }) {
             depth={0}
             {...state}
             icon={<Server className="size-3.5 text-primary" />}
-            label={<span className="font-medium">{connection.session.name}</span>}
+            label={
+              <span className="flex min-w-0 items-center gap-1.5">
+                <span className="truncate font-medium">{connection.session.name}</span>
+                <SessionMark session={connection.session} />
+              </span>
+            }
             detail={serverLabel(connection.info)}
             title={`${serverLabel(connection.info)} – ${connection.address}`}
           />
@@ -94,7 +102,7 @@ function ConnectionNode({ connection }: { connection: Connection }) {
             {t("menu.refresh")}
             <ContextMenuShortcut>F5</ContextMenuShortcut>
           </ContextMenuItem>
-          <ContextMenuItem onSelect={() => useApp.setState({ importTarget: { conn: connection.id, database: null } })}>
+          <ContextMenuItem disabled={readOnly} onSelect={() => useApp.setState({ importTarget: { conn: connection.id, database: null } })}>
             <Upload />
             {t("import.menu")}
           </ContextMenuItem>
@@ -102,8 +110,13 @@ function ConnectionNode({ connection }: { connection: Connection }) {
             <Activity />
             {t("processes.menu")}
           </ContextMenuItem>
+          <ContextMenuItem onSelect={() => useTabs.getState().openVariables(connection.id)}>
+            <Gauge />
+            {t("variables.menu")}
+          </ContextMenuItem>
           <ContextMenuSeparator />
           <ContextMenuItem
+            disabled={readOnly}
             onSelect={() =>
               useApp.setState({ operation: { conn: connection.id, operation: { kind: "createDatabase", database: "" } } })
             }
@@ -133,6 +146,7 @@ function ConnectionNode({ connection }: { connection: Connection }) {
 
 function DatabaseRow({ conn, database }: { conn: number; database: DatabaseNode }) {
   const { t } = useI18n();
+  const readOnly = useConnections((s) => connectionOf(s.list, conn)?.session.read_only ?? false);
   const node: Node = { kind: "database", conn, database: database.name };
   const state = useNode(node);
   const refresh = useConnections((s) => s.refresh);
@@ -158,12 +172,13 @@ function DatabaseRow({ conn, database }: { conn: number; database: DatabaseNode 
             <Download />
             {t("dump.menu_database")}
           </ContextMenuItem>
-          <ContextMenuItem onSelect={() => useApp.setState({ importTarget: { conn, database: database.name } })}>
+          <ContextMenuItem disabled={readOnly} onSelect={() => useApp.setState({ importTarget: { conn, database: database.name } })}>
             <Upload />
             {t("import.menu")}
           </ContextMenuItem>
           <ContextMenuSeparator />
           <ContextMenuItem
+            disabled={readOnly}
             onSelect={() => useApp.setState({ operation: { conn, operation: { kind: "createDatabase", database: "" } } })}
           >
             <DatabaseZap />
@@ -171,6 +186,7 @@ function DatabaseRow({ conn, database }: { conn: number; database: DatabaseNode 
           </ContextMenuItem>
           <ContextMenuItem
             variant="destructive"
+            disabled={readOnly}
             onSelect={() =>
               useApp.setState({ operation: { conn, operation: { kind: "dropDatabase", database: database.name } } })
             }
@@ -219,6 +235,7 @@ export const KIND_KEYS: Record<ObjectKind, string> = {
 
 function ObjectRow({ node }: { node: Extract<Node, { kind: "object" }> }) {
   const { t } = useI18n();
+  const readOnly = useConnections((s) => connectionOf(s.list, node.conn)?.session.read_only ?? false);
   const state = useNode(node);
   const kind = node.object.kind;
   const row = (
@@ -265,18 +282,19 @@ function ObjectRow({ node }: { node: Extract<Node, { kind: "object" }> }) {
           <>
             <ContextMenuItem
               variant="destructive"
+              disabled={readOnly}
               onSelect={() => operate({ kind: "emptyTable", database, table: name })}
             >
               <Eraser />
               {t("operation.menu_emptyTable")}
             </ContextMenuItem>
-            <ContextMenuItem variant="destructive" onSelect={() => operate({ kind: "dropTable", database, table: name })}>
+            <ContextMenuItem variant="destructive" disabled={readOnly} onSelect={() => operate({ kind: "dropTable", database, table: name })}>
               <Trash2 />
               {t("operation.menu_dropTable")}
             </ContextMenuItem>
           </>
         ) : (
-          <ContextMenuItem variant="destructive" onSelect={() => operate({ kind: "dropView", database, view: name })}>
+          <ContextMenuItem variant="destructive" disabled={readOnly} onSelect={() => operate({ kind: "dropView", database, view: name })}>
             <Trash2 />
             {t("operation.menu_dropView")}
           </ContextMenuItem>

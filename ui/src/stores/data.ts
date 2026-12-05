@@ -32,6 +32,8 @@ export type KeyState =
   | { state: "none" }
   /** Views are read-only. */
   | { state: "view" }
+  /** The session is read-only. */
+  | { state: "readOnly" }
   | { state: "failed"; error: string };
 
 /** Why saving failed, for the message. */
@@ -74,10 +76,12 @@ interface DataStore {
   views: Record<string, DataState>;
   /** Creates the view of tab `tab`, loads its first page and, for a
    *  table, its primary key. */
-  open: (tab: string, conn: ConnId, database: string, table: string, isView: boolean, driver: string) => void;
+  open: (tab: string, conn: ConnId, database: string, table: string, isView: boolean, driver: string, readOnly?: boolean) => void;
   setFilterInput: (tab: string, text: string) => void;
   applyFilter: (tab: string) => void;
   clearFilter: (tab: string) => void;
+  /** Shows the rows that match `filter`, also in the filter field. */
+  setFilter: (tab: string, filter: string) => void;
   first: (tab: string) => void;
   previous: (tab: string) => void;
   next: (tab: string) => void;
@@ -145,9 +149,9 @@ export const useData = create<DataStore>((set, get) => {
   return {
     views: {},
 
-    open(tab, conn, database, table, isView, driver) {
+    open(tab, conn, database, table, isView, driver, readOnly = false) {
       if (view(tab)) return;
-      const keyRequest = isView ? null : requestId();
+      const keyRequest = isView || readOnly ? null : requestId();
       set((s) => ({
         views: {
           ...s.views,
@@ -163,7 +167,11 @@ export const useData = create<DataStore>((set, get) => {
             loading: null,
             page: null,
             error: null,
-            key: keyRequest === null ? { state: "view" } : { state: "loading", request: keyRequest },
+            key: readOnly
+              ? { state: "readOnly" }
+              : keyRequest === null
+                ? { state: "view" }
+                : { state: "loading", request: keyRequest },
             edits: NO_EDITS(null),
             version: 0,
             preview: null,
@@ -184,6 +192,7 @@ export const useData = create<DataStore>((set, get) => {
     setFilterInput: (tab, filterInput) => patch(tab, { filterInput }),
     applyFilter: (tab) => load(tab, { filter: view(tab)?.filterInput.trim() ?? "", offset: 0 }),
     clearFilter: (tab) => load(tab, { filter: "", filterInput: "", offset: 0 }),
+    setFilter: (tab, filter) => load(tab, { filter, filterInput: filter, offset: 0 }),
     first: (tab) => load(tab, { offset: 0 }),
     previous: (tab) => load(tab, { offset: Math.max(0, (view(tab)?.offset ?? 0) - useApp.getState().pageSize) }),
     next: (tab) => {

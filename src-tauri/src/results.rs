@@ -486,6 +486,34 @@ pub enum CopyWhat {
     All,
 }
 
+/// The filter of a Data tab with a condition on the value of a cell added:
+/// rows with the same value, or with another one.
+#[tauri::command]
+pub fn filter_by_cell(
+    store: State<'_, ResultStore>,
+    id: ResultId,
+    row: usize,
+    column: usize,
+    kind: sondasql_core::edit::FilterKind,
+    driver: String,
+    filter: String,
+) -> Result<String, String> {
+    let dialect = crate::drivers::registry()
+        .find(&driver)
+        .ok_or_else(|| format!("unknown database type {driver}"))?
+        .dialect();
+    store.with(id, |rows| {
+        let name = &rows.columns.get(column).ok_or("no such column")?.name;
+        let value = rows
+            .rows
+            .get(row)
+            .and_then(|r| r.get(column))
+            .ok_or("no such row")?;
+        let condition = sondasql_core::edit::filter_condition(dialect, name, value, kind);
+        Ok(sondasql_core::edit::add_condition(&filter, &condition))
+    })?
+}
+
 /// The full text to put on the clipboard: tab-separated rows that paste
 /// into spreadsheets, or a single value.
 #[tauri::command]

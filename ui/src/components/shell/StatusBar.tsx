@@ -6,6 +6,8 @@ import { useI18n } from "@/lib/i18n";
 import { serverLabel } from "@/lib/worker";
 import type { Connection } from "@/stores/connections";
 
+import { SessionMark } from "./SessionMark";
+
 interface Props {
   /** The connection of the selected node or tab. */
   connection: Connection | undefined;
@@ -36,6 +38,8 @@ export function StatusBar({ connection, detail, notice, onDismiss, release, vers
             })}
           </span>
           {connection.info.tls && <Lock className="size-3 shrink-0" />}
+          <SessionMark session={connection.session} />
+          {connection.session.read_only && <span className="shrink-0 text-muted-foreground">{t("status.read_only")}</span>}
         </span>
       ) : (
         <span className="flex items-center gap-1.5">

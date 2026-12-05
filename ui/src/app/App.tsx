@@ -1,6 +1,6 @@
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { Activity, Database, Home, Info, PanelLeftOpen, Server, SquareTerminal, Table2 } from "lucide-react";
+import { Activity, Database, Gauge, Home, Info, PanelLeftOpen, Server, SquareTerminal, Table2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PanelImperativeHandle } from "react-resizable-panels";
 
@@ -21,6 +21,7 @@ import { closeTab, disconnect as disconnectGuarded, guardWindowClose, UnsavedDia
 import { Welcome } from "@/components/shell/Welcome";
 import { InfoView } from "@/components/tabs/InfoView";
 import { ProcessesTab } from "@/components/tabs/ProcessesTab";
+import { VariablesTab } from "@/components/tabs/VariablesTab";
 import { ObjectTab } from "@/components/tabs/ObjectTab";
 import { Button } from "@/components/ui/button";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
@@ -160,7 +161,7 @@ function Shell({ startup }: { startup: Startup }) {
    *  selected one. */
   const currentNode: Node | null = !activeTab || activeTab.kind === "welcome"
     ? selected
-    : activeTab.kind === "query" || activeTab.kind === "processes"
+    : activeTab.kind === "query" || activeTab.kind === "processes" || activeTab.kind === "variables"
       ? { kind: "server", conn: activeTab.conn }
       : activeTab.node;
   const currentConnection = connectionOf(connections, currentNode?.conn);
@@ -260,7 +261,7 @@ function Shell({ startup }: { startup: Startup }) {
     clearRecent: () => {
       filesApi.clearRecent().then(loadRecentFiles, (error) => setNotice({ text: String(error) }));
     },
-    importFile: currentConnection
+    importFile: currentConnection && !currentConnection.session.read_only
       ? () => {
           const node = activeTab?.kind === "info" || activeTab?.kind === "object" ? activeTab.node : selected;
           const database = node && node.kind !== "server" && node.conn === currentConnection.id ? node.database : null;
@@ -314,6 +315,7 @@ function Shell({ startup }: { startup: Startup }) {
     f9: () => queryTab && useQueries.getState().run(queryTab, "all"),
     "mod+f9": () => queryTab && useQueries.getState().run(queryTab, "selection"),
     "mod+enter": () => queryTab && useQueries.getState().run(queryTab, "current"),
+    "mod+e": () => queryTab && useQueries.getState().run(queryTab, "explain"),
     escape: () => queryTab && useQueries.getState().cancel(queryTab),
   });
 
@@ -441,6 +443,8 @@ function TabContent({ tab, name, version }: { tab: Tab; name: string; version: s
       return null;
     case "processes":
       return <ProcessesTab conn={tab.conn} />;
+    case "variables":
+      return <VariablesTab conn={tab.conn} />;
   }
 }
 
@@ -486,6 +490,13 @@ function describeTab(
         id: tab.id,
         title: i18n.t("processes.tab"),
         icon: <Activity className={icon} />,
+        hint: connectionOf(connections, tab.conn)?.session.name,
+      };
+    case "variables":
+      return {
+        id: tab.id,
+        title: i18n.t("variables.tab"),
+        icon: <Gauge className={icon} />,
         hint: connectionOf(connections, tab.conn)?.session.name,
       };
   }

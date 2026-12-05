@@ -4,7 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { ResultInfo } from "./results";
 import type { ConnId, RequestId } from "./worker";
 
-export type RunMode = "all" | "selection" | "current";
+export type RunMode = "all" | "selection" | "current" | "explain";
 
 export interface RunStatement {
   text: string;

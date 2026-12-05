@@ -77,6 +77,13 @@ oglądasz jej dane albo piszesz SQL i go uruchamiasz.
   to, co usuwa dane, wymaga wpisania nazwy. **Nowe zapytanie** na tabeli
   otwiera gotowy `SELECT`, `INSERT`, `UPDATE` albo `DELETE` po kluczu
   głównym.
+- **Filtr z komórki**: prawy klik na wartości w karcie Dane pokazuje
+  wiersze z tą wartością albo z każdą inną.
+- **Plan zapytania** (Ctrl+E): EXPLAIN dla zapytania pod kursorem.
+- **Kolor sesji i sesje tylko do odczytu**: kolor oznacza sesję (np.
+  czerwony dla produkcji) w drzewie i na pasku stanu; sesja tylko do
+  odczytu wykonuje tylko polecenia, które czytają, a serwer odrzuca zapis.
+- **Zmienne i status** serwera, z filtrem.
 - **Procesy**: połączenia serwera i to, co wykonują, odświeżane co 5
   sekund; można zabić zapytanie albo całe połączenie.
 - **Formatowanie** (Ctrl+Shift+F): jedna klauzula w linii, słowa kluczowe
@@ -209,6 +216,7 @@ ustawieniami, informuje o tym na pasku stanu i zachowuje stary plik jako
 | **F9** | Uruchom wszystkie zapytania karty Zapytanie |
 | **Ctrl+F9** | Uruchom zaznaczenie |
 | **Ctrl+Enter** | Uruchom zapytanie pod kursorem |
+| **Ctrl+E** | Pokaż plan (EXPLAIN) zapytania pod kursorem |
 | **Esc** (w trakcie wykonywania) | Anuluj trwające zapytanie |
 | **F5** | Odśwież kartę Dane albo Struktura, nazwy do podpowiadania w karcie zapytania albo zaznaczony węzeł drzewa |
 | **Ctrl+Spacja** | Podpowiedz nazwę tabeli, kolumny albo słowo kluczowe w edytorze; **Enter** albo **Tab** ją wstawia |

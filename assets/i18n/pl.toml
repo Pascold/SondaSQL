@@ -43,6 +43,7 @@ saved_in = "Ustawienia są zapisywane w {path}"
 no_folder = "Nie znaleziono folderu ustawień, więc zmiany nie są zapisywane."
 
 [status]
+read_only = "tylko do odczytu"
 not_connected = "Brak połączenia"
 connected = "{session}: {server}"
 connected_tls = "{session}: {server} (TLS)"
@@ -65,6 +66,16 @@ by = "autor: {author}"
 license = "Licencja MIT OR Apache-2.0."
 
 [sessions]
+color = "Kolor"
+color_none = "Bez koloru"
+color_red = "Czerwony"
+color_orange = "Pomarańczowy"
+color_yellow = "Żółty"
+color_green = "Zielony"
+color_blue = "Niebieski"
+color_purple = "Fioletowy"
+read_only = "Tylko do odczytu"
+read_only_hint = "Wykonują się tylko polecenia, które czytają (SELECT, SHOW, EXPLAIN); edycja, operacje z drzewa i import są wyłączone, a serwer odrzuca zapis."
 title = "Menedżer sesji"
 list = "Sesje"
 empty = "Brak sesji. Kliknij Nowa."
@@ -142,6 +153,8 @@ tab_structure = "Struktura"
 tab_query = "Zapytanie"
 
 [data]
+filter_equal = "Filtruj: ta wartość"
+filter_not_equal = "Filtruj: inne wartości"
 filter_hint = "warunek, np. total > 10 AND name LIKE 'A%'"
 apply = "Zastosuj"
 clear = "Wyczyść"
@@ -160,6 +173,8 @@ copy_selection = "Kopiuj zaznaczone wiersze"
 copy_all = "Kopiuj wszystkie wiersze z nazwami kolumn"
 
 [query]
+explain = "Plan"
+explain_hint = "Pokaż plan zapytania pod kursorem (EXPLAIN)"
 run_all = "Uruchom"
 run_selection = "Uruchom zaznaczenie"
 run_current = "Uruchom bieżące"
@@ -214,6 +229,7 @@ none = "Brak."
 copy = "Kopiuj"
 
 [edit]
+read_only_session = "Sesja jest tylko do odczytu: jej wierszy nie można edytować."
 checking_key = "Sprawdzanie klucza głównego…"
 no_key = "Tylko do odczytu: tabela nie ma klucza głównego, więc wierszy nie da się bezpiecznie odróżnić."
 view = "Tylko do odczytu: to jest widok."
@@ -441,3 +457,15 @@ hint = "Sformatuj zaznaczenie albo cały edytor"
 
 [tools]
 unknown_driver = "Nieznany typ bazy {driver}."
+
+[variables]
+menu = "Zmienne i status"
+tab = "Zmienne"
+variables = "Zmienne"
+status = "Status"
+filter = "Filtruj nazwy i wartości"
+count = "{shown} z {total}"
+name = "Nazwa"
+value = "Wartość"
+none = "Serwer nie przysłał listy."
+unsupported = "Ten typ bazy nie ma zmiennych do pokazania."

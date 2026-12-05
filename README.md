@@ -74,6 +74,13 @@ and run it.
   drop a table, drop a view. The statement is shown first, and what
   deletes data asks for its name. **New query** on a table opens a ready
   `SELECT`, `INSERT`, `UPDATE` or `DELETE` by its primary key.
+- **Filter from a cell**: a right click on a value in the Data tab shows
+  the rows with that value, or with any other one.
+- **Explain** (Ctrl+E): the plan of the statement under the cursor.
+- **Session color and read-only sessions**: a color marks a session (for
+  example red for production) in the tree and the status bar; a read-only
+  session runs only statements that read, and the server refuses writes.
+- **Variables and status** of the server, with a filter.
 - **Processes**: the connections of the server and what they run, read
   again every 5 seconds; a statement or a whole connection can be killed.
 - **Formatting** (Ctrl+Shift+F): one clause per line, keywords in
@@ -202,6 +209,7 @@ says so in the status bar and keeps the old file as `config.toml.bak`.
 | **F9** | Run all statements of the Query tab |
 | **Ctrl+F9** | Run the selection |
 | **Ctrl+Enter** | Run the statement under the cursor |
+| **Ctrl+E** | Show the plan (EXPLAIN) of the statement under the cursor |
 | **Esc** (while running) | Cancel the running query |
 | **F5** | Refresh the Data or Structure tab, the names for completion in a query tab, or the selected tree node |
 | **Ctrl+Space** | Complete a table, column or keyword name in the editor; **Enter** or **Tab** takes it |

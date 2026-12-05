@@ -27,6 +27,8 @@ export const toolsApi = {
     invoke<string>("query_template", { driver, table, columns, primaryKey, kind }),
   operation: (driver: string, operation: Operation) => invoke<OperationPlan>("operation_statement", { driver, operation }),
   processStatements: (driver: string) => invoke<{ list: string } | null>("process_statements", { driver }),
+  variableStatements: (driver: string) =>
+    invoke<{ variables: string; status: string } | null>("variable_statements", { driver }),
   killStatement: (driver: string, id: number, queryOnly: boolean) =>
     invoke<string | null>("kill_statement", { driver, id, queryOnly }),
 };

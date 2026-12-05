@@ -48,6 +48,8 @@ interface Props {
   editing?: GridEditing;
   /** The selected rows (or the row of the selected cell) changed. */
   onSelectRows?: (rows: number[]) => void;
+  /** Filters the table by the value of a loaded cell (Data tab). */
+  onFilter?: (row: number, column: number, kind: "equal" | "notEqual") => void;
 }
 
 interface Editor {
@@ -58,7 +60,7 @@ interface Editor {
 
 /** Rows of a result, drawn only where they are visible: tens of thousands
  *  of rows scroll smoothly. The parent gives it a new `key` per result. */
-export function ResultGrid({ result, sort, firstRowNumber = 1, editing, onSelectRows }: Props) {
+export function ResultGrid({ result, sort, firstRowNumber = 1, editing, onSelectRows, onFilter }: Props) {
   const { t } = useI18n();
   const scrollRef = useRef<HTMLDivElement>(null);
   const rowCount = editing?.rowCount ?? result.rowCount;
@@ -404,6 +406,23 @@ export function ResultGrid({ result, sort, firstRowNumber = 1, editing, onSelect
               }}
             >
               {menuValues?.state === "deleted" ? t("edit.restore_row") : t("edit.delete_row")}
+            </ContextMenuItem>
+            <ContextMenuSeparator />
+          </>
+        )}
+        {onFilter && (
+          <>
+            <ContextMenuItem
+              disabled={!cell || !loaded(cell[0]) || menuValues?.state !== "loaded"}
+              onSelect={() => cell && onFilter(cell[0], cell[1], "equal")}
+            >
+              {t("data.filter_equal")}
+            </ContextMenuItem>
+            <ContextMenuItem
+              disabled={!cell || !loaded(cell[0]) || menuValues?.state !== "loaded"}
+              onSelect={() => cell && onFilter(cell[0], cell[1], "notEqual")}
+            >
+              {t("data.filter_not_equal")}
             </ContextMenuItem>
             <ContextMenuSeparator />
           </>

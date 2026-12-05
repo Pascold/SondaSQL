@@ -21,7 +21,9 @@ export type Tab =
   /** A query editor; `number` names it ("Query 2"). */
   | { id: string; kind: "query"; conn: ConnId; number: number; preview: false }
   /** The connections of a server and their statements. */
-  | { id: string; kind: "processes"; conn: ConnId; preview: false };
+  | { id: string; kind: "processes"; conn: ConnId; preview: false }
+  /** The variables and status counters of a server. */
+  | { id: string; kind: "variables"; conn: ConnId; preview: false };
 
 /** The connection a tab belongs to. */
 export function tabConn(tab: Tab): ConnId | null {
@@ -30,6 +32,7 @@ export function tabConn(tab: Tab): ConnId | null {
       return null;
     case "query":
     case "processes":
+    case "variables":
       return tab.conn;
     default:
       return tab.node.conn;
@@ -50,6 +53,8 @@ interface TabsStore {
   openQuery: (conn: ConnId, database: string | null, text?: string, options?: QueryOptions) => string;
   /** Shows the process list of `conn`, opening it once. */
   openProcesses: (conn: ConnId) => void;
+  /** Shows the variables and status of `conn`, opening them once. */
+  openVariables: (conn: ConnId) => void;
   keep: (id: string) => void;
 }
 
@@ -146,6 +151,14 @@ export const useTabs = create<TabsStore>((set, get) => ({
     const id = `processes:${conn}`;
     if (!get().tabs.some((t) => t.id === id)) {
       set((s) => ({ tabs: [...s.tabs, { id, kind: "processes", conn, preview: false }] }));
+    }
+    set({ active: id });
+  },
+
+  openVariables(conn) {
+    const id = `variables:${conn}`;
+    if (!get().tabs.some((t) => t.id === id)) {
+      set((s) => ({ tabs: [...s.tabs, { id, kind: "variables", conn, preview: false }] }));
     }
     set({ active: id });
   },

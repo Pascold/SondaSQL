@@ -1,5 +1,5 @@
 import type { CompletionResult } from "@codemirror/autocomplete";
-import { CircleAlert, CircleCheck, Download, FolderOpen, History, Loader2, Play, Save, Square, TextCursorInput, TextSelect, WandSparkles } from "lucide-react";
+import { CircleAlert, CircleCheck, Download, FolderOpen, History, ListTree, Loader2, Play, Save, Square, TextCursorInput, TextSelect, WandSparkles } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 
@@ -114,6 +114,10 @@ export function QueryTab({ id }: { id: string }) {
         <ToolButton label={`${t("query.run_selection")} (${shortcutLabel("Ctrl+F9")})`} disabled={running} onClick={() => run("selection")}>
           <TextSelect className="size-3.5" />
           <span className="hidden lg:inline">{t("query.run_selection")}</span>
+        </ToolButton>
+        <ToolButton label={`${t("query.explain_hint")} (${shortcutLabel("Ctrl+E")})`} disabled={running} onClick={() => run("explain")}>
+          <ListTree className="size-3.5" />
+          <span className="hidden xl:inline">{t("query.explain")}</span>
         </ToolButton>
         <ToolButton label={`${t("query.cancel")} (Esc)`} disabled={!running} onClick={() => queries.cancel(id)}>
           <Square className="size-3.5" />

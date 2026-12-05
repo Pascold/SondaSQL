@@ -75,6 +75,27 @@ pub struct ProcessStatements {
     list: String,
 }
 
+/// The statements of the variables and status of the server.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VariableStatements {
+    variables: String,
+    status: String,
+}
+
+#[tauri::command]
+pub fn variable_statements(
+    state: State<'_, AppState>,
+    driver: String,
+) -> Result<Option<VariableStatements>, String> {
+    Ok(dialect(&state, &driver)?
+        .server_variables()
+        .map(|(variables, status)| VariableStatements {
+            variables: variables.into(),
+            status: status.into(),
+        }))
+}
+
 #[tauri::command]
 pub fn process_statements(
     state: State<'_, AppState>,

@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Filter from a cell** in the Data tab: the right-click menu shows the
+  rows with the same value, or with any other value (NULL included), and
+  adds the condition to the `WHERE` filter.
+- **Explain** (or **Ctrl+E**) in the query tab runs `EXPLAIN` for the
+  statement under the cursor and shows the plan as a result.
+- A session can have a **color**, shown next to its name in the session
+  manager, the tree and the status bar, for example red for production.
+- A session can be **read-only**: only statements that read run (`SELECT`,
+  `SHOW`, `EXPLAIN`, `DESCRIBE`, `USE`, `SET` of session variables);
+  editing in the Data tab, the operations of the tree and imports are off,
+  and the server runs the session with `SET SESSION TRANSACTION READ ONLY`,
+  so it refuses writes that slip past.
+- **Variables and status** in the right-click menu of a server: the global
+  variables or status counters of the server, with a filter on names and
+  values.
+
 ## [0.2.4] - 2026-12-05
 
 SondaSQL drops, empties and makes databases and tables from the tree, writes

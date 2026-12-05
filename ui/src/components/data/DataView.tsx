@@ -8,7 +8,7 @@ import { Input } from "@/components/ui/input";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useI18n, type I18n } from "@/lib/i18n";
 import { resultsApi } from "@/lib/results";
-import { useApp } from "@/stores/app";
+import { showError, useApp } from "@/stores/app";
 import { connectionOf, useConnections, type Node } from "@/stores/connections";
 import { useData, type DataState, type SaveError } from "@/stores/data";
 import { useTabs } from "@/stores/tabs";
@@ -23,10 +23,13 @@ interface Props {
 export function DataView({ tab, node }: Props) {
   const view = useData((s) => s.views[tab]);
   const driver = useConnections((s) => connectionOf(s.list, node.conn)?.session.driver);
+  const readOnly = useConnections((s) => connectionOf(s.list, node.conn)?.session.read_only ?? false);
   useEffect(() => {
     if (!driver) return;
-    useData.getState().open(tab, node.conn, node.database, node.object.name, node.object.kind === "view", driver);
-  }, [tab, node.conn, node.database, node.object.name, node.object.kind, driver]);
+    useData
+      .getState()
+      .open(tab, node.conn, node.database, node.object.name, node.object.kind === "view", driver, readOnly);
+  }, [tab, node.conn, node.database, node.object.name, node.object.kind, driver, readOnly]);
 
   const selectedRows = useRef<number[]>([]);
   const onSelectRows = useCallback((rows: number[]) => {
@@ -78,6 +81,11 @@ export function DataView({ tab, node }: Props) {
             sort={{ order: view.order, onSort: (column) => useData.getState().sort(tab, column), disabled: locked }}
             editing={editing}
             onSelectRows={onSelectRows}
+            onFilter={locked || !driver ? undefined : (row, column, kind) => {
+              resultsApi
+                .filterByCell(page.result.id, row, column, kind, driver, view.filter)
+                .then((filter) => useData.getState().setFilter(tab, filter), showError);
+            }}
           />
         )}
         {view.loading !== null && !page && (
@@ -212,6 +220,8 @@ function EditBar({ tab, view, selectedRows }: { tab: string; view: DataState; se
       return notice(t("edit.no_key"));
     case "view":
       return notice(t("edit.view"));
+    case "readOnly":
+      return notice(t("edit.read_only_session"));
     case "failed":
       return notice(tf("edit.key_failed", { error: key.error }), true);
   }

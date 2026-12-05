@@ -133,6 +133,9 @@ export interface ExportRequest {
 export const resultsApi = {
   rows: (id: ResultId, from: number, count: number) => invoke<Row[]>("result_rows", { id, from, count }),
   copy: (id: ResultId, what: CopyWhat) => invoke<string>("result_copy", { id, what }),
+  /** The filter with a condition on the value of a cell added. */
+  filterByCell: (id: ResultId, row: number, column: number, kind: "equal" | "notEqual", driver: string, filter: string) =>
+    invoke<string>("filter_by_cell", { id, row, column, kind, driver, filter }),
   release: (id: ResultId) => invoke<void>("release_result", { id }).catch(() => {}),
   /** The text to type in, or `null` if the cell cannot be edited. */
   editStart: (id: ResultId, row: number, column: number) => invoke<string | null>("edit_start", { id, row, column }),

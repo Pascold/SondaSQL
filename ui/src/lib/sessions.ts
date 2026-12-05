@@ -16,6 +16,10 @@ export interface Session {
   tls: boolean;
   tls_verify: boolean;
   save_password: boolean;
+  /** One of SESSION_COLORS; missing or empty for none. */
+  color?: string;
+  /** Only statements that read run. */
+  read_only?: boolean;
 }
 
 export interface DriverInfo {
@@ -54,4 +58,17 @@ export const sessionsApi = {
   test: (request: RequestId, form: SessionForm) => invoke<void>("test_session", { request, form }),
   connect: (conn: ConnId, id: string, password: string) =>
     invoke<ConnectionDescription>("connect_session", { conn, id, password }),
+};
+
+/** Colors of sessions, as `config.rs` knows them. */
+export const SESSION_COLORS = ["red", "orange", "yellow", "green", "blue", "purple"] as const;
+
+/** The background class of a session color. */
+export const COLOR_CLASSES: Record<string, string> = {
+  red: "bg-red-500",
+  orange: "bg-orange-500",
+  yellow: "bg-yellow-400",
+  green: "bg-green-500",
+  blue: "bg-blue-500",
+  purple: "bg-purple-500",
 };
