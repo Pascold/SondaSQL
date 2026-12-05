@@ -885,11 +885,15 @@ fn query_tabs_get_answers(engine: &str) {
         }
         while !pending.is_empty() {
             let done = match next(&format!("requests {pending:?} in round {round}")) {
-                Event::Objects { request, result, .. } => {
+                Event::Objects {
+                    request, result, ..
+                } => {
                     result.expect("objects");
                     request
                 }
-                Event::Completions { request, result, .. } => {
+                Event::Completions {
+                    request, result, ..
+                } => {
                     result.expect("completions");
                     request
                 }
