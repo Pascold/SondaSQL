@@ -13,10 +13,15 @@ export type Operation =
   | { kind: "dropDatabase"; database: string }
   | { kind: "emptyTable"; database: string; table: string }
   | { kind: "dropTable"; database: string; table: string }
-  | { kind: "dropView"; database: string; view: string };
+  | { kind: "dropView"; database: string; view: string }
+  | { kind: "renameTable"; database: string; table: string; name: string }
+  /** A copy of `table`; `columns` are the ones whose values are copied. */
+  | { kind: "copyTable"; database: string; table: string; name: string; data: boolean; columns: string[] }
+  | { kind: "dropRoutine"; database: string; name: string; function: boolean }
+  | { kind: "dropTrigger"; database: string; name: string };
 
 export interface OperationPlan {
-  statement: string;
+  statements: string[];
   /** The name to type before it runs; `null` when it loses no data. */
   confirmation: string | null;
 }

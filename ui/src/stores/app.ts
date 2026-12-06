@@ -56,6 +56,13 @@ interface AppStore {
   importTarget: { conn: number; database: string | null } | null;
   /** An operation from the tree waiting for its confirmation. */
   operation: { conn: number; operation: Operation } | null;
+  /** The maintenance window for tables of a database; `tables` are
+   *  chosen first (all if empty). */
+  maintenance: { conn: number; database: string; tables: string[] } | null;
+  /** The favorite queries window. */
+  favoritesOpen: boolean;
+  /** SQL to save as a favorite, while its name is asked. */
+  newFavorite: { sql: string } | null;
   /** File > Recent SQL files, newest first. */
   recentFiles: string[];
   /** The export window, when open. */
@@ -82,6 +89,9 @@ export const useApp = create<AppStore>((set) => ({
   importTarget: null,
   recentFiles: [],
   operation: null,
+  maintenance: null,
+  favoritesOpen: false,
+  newFavorite: null,
   setExportSource: (exportSource) => set({ exportSource }),
   exportOptions: DEFAULT_EXPORT_OPTIONS,
   setExportOptions: (exportOptions) => set({ exportOptions }),

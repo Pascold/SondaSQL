@@ -15,6 +15,7 @@ import { useApp } from "@/stores/app";
 import { useConnections } from "@/stores/connections";
 import { useData } from "@/stores/data";
 import { isDirty, useDesigner } from "@/stores/designer";
+import { isObjectDirty, useObjectEditor } from "@/stores/objectEditor";
 import { closeQueryTab, flushEditors, releaseEditors, saveFile } from "@/stores/editors";
 import { tabConn, useTabs } from "@/stores/tabs";
 
@@ -24,12 +25,16 @@ function tablesWithEdits(ids: string[]): string[] {
   return ids.filter((id) => (views[id]?.edits.changes ?? 0) > 0).map((id) => views[id].table);
 }
 
-/** Tables whose designer has unsaved changes in the tabs `ids`. */
+/** Tables, views, routines and triggers with unsaved changes in their
+ *  designer or editor in the tabs `ids`. */
 function designsWithChanges(ids: string[]): string[] {
   const { views } = useDesigner.getState();
-  return ids
-    .filter((id) => isDirty(views[id]))
-    .map((id) => views[id].draft?.name || views[id].table || "");
+  const objects = useObjectEditor.getState().views;
+  return ids.flatMap((id) => {
+    if (isDirty(views[id])) return [views[id].draft?.name || views[id].table || ""];
+    if (isObjectDirty(objects[id])) return [objects[id].draft?.name || objects[id].name || ""];
+    return [];
+  });
 }
 
 /** Closes a tab, or asks first when it has unsaved changes. */

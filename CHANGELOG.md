@@ -37,6 +37,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   generated columns, `CHECK` constraints and partitions stay as they are.
   The SQL section shows the statements to save and the table's `CREATE`
   statement.
+- **Editors for views, procedures, functions and triggers** in their
+  Structure tab, and **New > View, Procedure, Function, Trigger** in the
+  right-click menu of a database (a trigger also from a table): the
+  definer, SQL security, algorithm and check option of a view, the
+  parameters, return type, data access and comment of a routine, the time,
+  event and table of a trigger in fields, and the body in an SQL editor.
+  Saving shows the statements first: a view is replaced in place; a
+  routine or trigger is dropped and made again, and if that fails the old
+  version is made again.
+- **Triggers** in the tree, under the routines of a database, with
+  **Drop** in their right-click menu, as for procedures and functions.
+  Database exports with routines write the triggers too.
+- **Rename…** and **Duplicate…** in the right-click menu of a table: the
+  copy gets the columns, indexes and options of the table, with or without
+  its rows.
+- **Maintenance…** for tables: analyze, check, optimize or repair the chosen
+  tables of a database with an option such as `QUICK` or `EXTENDED`, and
+  see the server's answer for each table.
+- **Find text…** in the right-click menu of a database: the text is looked
+  for in the text columns (or all columns) of every table, as contained,
+  equal, at the start or as a regular expression. Each table is counted
+  with one query, with progress and stop; a click on a table opens its
+  matching rows in the Data tab.
+- **Users and privileges** in the right-click menu of a server: the
+  accounts of the server; add, rename and drop them, change their
+  password, and grant or revoke privileges on the server, a database or a
+  table with check boxes, with the grant option. Saving shows the
+  statements first, with the password as stars; grants the manager does
+  not edit (column privileges, roles, routines) stay as they are.
+- **Favorite queries**: the star in a query tab saves the selection, or the
+  whole editor, under a name; **File > Favorite queries…** lists them to
+  search, rename, delete and add to the editor.
 
 ## [0.2.4] - 2026-12-05
 

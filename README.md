@@ -63,8 +63,13 @@ and run it.
   table's engine, collation and comment in place. Saving shows the
   `ALTER TABLE` or `CREATE TABLE` statements first and writes only what
   changed.
-- **Structure tab** of a view, procedure or function: its columns and the
-  highlighted `CREATE` statement.
+- **Editors for views, procedures, functions and triggers** (their
+  Structure tab, or **New** on a database): the parts of the `CREATE`
+  statement in fields (definer, SQL security, algorithm and check option,
+  parameters, return type, time, event and table of a trigger) and the
+  body in an SQL editor. Saving shows the statements first; if the server
+  has to drop and make the object again and that fails, the old version
+  comes back.
 - **Data editing**: edit cells, set them to `NULL` or `DEFAULT`, add and
   delete rows. SondaSQL generates the `UPDATE`, `INSERT` and `DELETE`
   statements by primary key, shows them before saving and runs them in one
@@ -74,9 +79,10 @@ and run it.
 - **Export**: the rows of the Data tab or a query result to CSV (comma,
   semicolon or tab, optionally with a BOM for Excel) or SQL `INSERT`
   statements, as a file or to the clipboard.
-- **Operations from the tree**: new database, drop a database, empty or
-  drop a table, drop a view. The statement is shown first, and what
-  deletes data asks for its name. **New query** on a table opens a ready
+- **Operations from the tree**: new database, drop a database; rename,
+  duplicate (with or without its rows), empty or drop a table; drop a view,
+  routine or trigger. The statement is shown first, and what deletes data
+  asks for its name. **New query** on a table opens a ready
   `SELECT`, `INSERT`, `UPDATE` or `DELETE` by its primary key.
 - **Filter from a cell**: a right click on a value in the Data tab shows
   the rows with that value, or with any other one.
@@ -85,12 +91,22 @@ and run it.
   example red for production) in the tree and the status bar; a read-only
   session runs only statements that read, and the server refuses writes.
 - **Variables and status** of the server, with a filter.
+- **Users and privileges**: add, rename and drop accounts, change their
+  password, and grant or revoke privileges on the server, a database or a
+  table with check boxes. Saving shows the `GRANT` and `REVOKE`
+  statements first, with the password hidden.
+- **Table maintenance**: analyze, check, optimize or repair tables, with
+  the server's answer for each.
+- **Find text in a database**: every table is counted with one query; a
+  click opens the matching rows in the Data tab.
+- **Favorite queries**: save SQL with a name and add it to an editor
+  again from the list.
 - **Processes**: the connections of the server and what they run, read
   again every 5 seconds; a statement or a whole connection can be killed.
 - **Formatting** (Ctrl+Shift+F): one clause per line, keywords in
   capitals; only whitespace and the case of keywords change.
 - **Database export**: a right click on a database in the tree exports its
-  tables and views, with procedures and functions, as an SQL script:
+  tables and views, with procedures, functions and triggers, as an SQL script:
   structure, data or both. A right click on a table exports the whole
   table as SQL or CSV. Large tables are read in chunks, with progress and
   cancel.
@@ -360,6 +376,8 @@ too. See [CONTRIBUTING.md](CONTRIBUTING.md).
 - [x] History, autocompletion, first release `v0.1.0`
 - [x] New user interface with Tauri 2: tabs, several query editors,
       themes that follow the system
+- [x] Table designer, editors for views, routines and triggers
+- [x] Users and privileges, table maintenance, finding text
 
 
 Later: PostgreSQL, SQLite, MS SQL Server, Firebird / InterBase, MongoDB,

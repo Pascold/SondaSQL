@@ -12,6 +12,7 @@ import { execute } from "@/lib/tools";
 import { cn } from "@/lib/utils";
 import { connectionOf, useConnections } from "@/stores/connections";
 import { isDirty, useDesigner, type DesignerSection } from "@/stores/designer";
+import { useTabs } from "@/stores/tabs";
 
 import { ColumnsSection } from "./DesignerColumns";
 import { ForeignKeysSection, IndexesSection } from "./DesignerKeys";
@@ -87,6 +88,12 @@ export function TableDesigner({ tab, conn, database, table, onSaved }: Props) {
     if (!driver) return;
     loadChoices(conn, driver).then(setChoices, () => {});
   }, [conn, driver]);
+
+  // A preview tab with changes stays open.
+  const changed = isDirty(view);
+  useEffect(() => {
+    if (changed) useTabs.getState().keep(tab);
+  }, [changed, tab]);
 
   if (!view) return null;
   const store = useDesigner.getState();

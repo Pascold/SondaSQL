@@ -1,6 +1,7 @@
 import {
   Activity,
   ChevronRight,
+  Copy,
   Database,
   DatabaseZap,
   Download,
@@ -9,7 +10,10 @@ import {
   FunctionSquare,
   Gauge,
   Loader2,
+  PenLine,
+  Plus,
   RefreshCw,
+  Search,
   Server,
   SquareFunction,
   SquareTerminal,
@@ -18,6 +22,9 @@ import {
   Trash2,
   Unplug,
   Upload,
+  UsersRound,
+  Wrench,
+  Zap,
 } from "lucide-react";
 import { useEffect, type ReactNode } from "react";
 
@@ -115,6 +122,10 @@ function ConnectionNode({ connection }: { connection: Connection }) {
             <Gauge />
             {t("variables.menu")}
           </ContextMenuItem>
+          <ContextMenuItem onSelect={() => useTabs.getState().openUsers(connection.id)}>
+            <UsersRound />
+            {t("users.menu")}
+          </ContextMenuItem>
           <ContextMenuSeparator />
           <ContextMenuItem
             disabled={readOnly}
@@ -177,11 +188,36 @@ function DatabaseRow({ conn, database }: { conn: number; database: DatabaseNode 
             <Upload />
             {t("import.menu")}
           </ContextMenuItem>
-          <ContextMenuSeparator />
-          <ContextMenuItem disabled={readOnly} onSelect={() => useTabs.getState().openNewTable(conn, database.name)}>
-            <TableProperties />
-            {t("design.menu_new_table")}
+          <ContextMenuItem onSelect={() => useTabs.getState().openSearch(conn, database.name)}>
+            <Search />
+            {t("search.menu")}
           </ContextMenuItem>
+          <ContextMenuItem
+            disabled={readOnly}
+            onSelect={() => useApp.setState({ maintenance: { conn, database: database.name, tables: [] } })}
+          >
+            <Wrench />
+            {t("maintenance.menu")}
+          </ContextMenuItem>
+          <ContextMenuSeparator />
+          <ContextMenuSub>
+            <ContextMenuSubTrigger disabled={readOnly}>
+              <Plus />
+              {t("objects.menu_new")}
+            </ContextMenuSubTrigger>
+            <ContextMenuSubContent>
+              <ContextMenuItem onSelect={() => useTabs.getState().openNewTable(conn, database.name)}>
+                <TableProperties />
+                {t("design.menu_new_table")}
+              </ContextMenuItem>
+              {(["view", "procedure", "function", "trigger"] as const).map((kind) => (
+                <ContextMenuItem key={kind} onSelect={() => useTabs.getState().openNewObject(conn, database.name, kind)}>
+                  {OBJECT_ICONS[kind]}
+                  {t(`objects.menu_new_${kind}`)}
+                </ContextMenuItem>
+              ))}
+            </ContextMenuSubContent>
+          </ContextMenuSub>
           <ContextMenuItem
             disabled={readOnly}
             onSelect={() => useApp.setState({ operation: { conn, operation: { kind: "createDatabase", database: "" } } })}
@@ -228,6 +264,7 @@ const OBJECT_ICONS: Record<ObjectKind, ReactNode> = {
   view: <Eye className="size-3.5 text-muted-foreground" />,
   procedure: <SquareFunction className="size-3.5 text-muted-foreground" />,
   function: <FunctionSquare className="size-3.5 text-muted-foreground" />,
+  trigger: <Zap className="size-3.5 text-muted-foreground" />,
 };
 
 /** Text key of the kind shown next to views and routines. */
@@ -236,6 +273,7 @@ export const KIND_KEYS: Record<ObjectKind, string> = {
   view: "tree.view",
   procedure: "tree.procedure",
   function: "tree.function",
+  trigger: "tree.trigger",
 };
 
 function ObjectRow({ node }: { node: Extract<Node, { kind: "object" }> }) {
@@ -253,12 +291,40 @@ function ObjectRow({ node }: { node: Extract<Node, { kind: "object" }> }) {
       detail={kind === "table" ? undefined : t(KIND_KEYS[kind])}
     />
   );
-  // Procedures and functions have no rows to export.
-  if (kind !== "table" && kind !== "view") return row;
   const { conn, database } = node;
   const name = node.object.name;
-  const open = () => useApp.setState({ objectExport: { conn, database, table: name } });
   const operate = (operation: Operation) => useApp.setState({ operation: { conn, operation } });
+  const edit = () => {
+    state.open(true);
+    const opened = useTabs.getState().active;
+    if (opened) useTabs.getState().setView(opened, "structure");
+  };
+
+  // Routines and triggers have no rows: they are edited or dropped.
+  if (kind !== "table" && kind !== "view") {
+    const drop: Operation =
+      kind === "trigger"
+        ? { kind: "dropTrigger", database, name }
+        : { kind: "dropRoutine", database, name, function: kind === "function" };
+    return (
+      <ContextMenu>
+        <ContextMenuTrigger asChild>{row}</ContextMenuTrigger>
+        <ContextMenuContent>
+          <ContextMenuItem onSelect={edit}>
+            <PenLine />
+            {t(`objects.menu_edit_${kind}`)}
+          </ContextMenuItem>
+          <ContextMenuSeparator />
+          <ContextMenuItem variant="destructive" disabled={readOnly} onSelect={() => operate(drop)}>
+            <Trash2 />
+            {t(`objects.menu_drop_${kind}`)}
+          </ContextMenuItem>
+        </ContextMenuContent>
+      </ContextMenu>
+    );
+  }
+
+  const open = () => useApp.setState({ objectExport: { conn, database, table: name } });
   // A view can only be read.
   const queries: QueryKind[] = kind === "table" ? ["select", "insert", "update", "delete"] : ["select"];
   return (
@@ -285,6 +351,29 @@ function ObjectRow({ node }: { node: Extract<Node, { kind: "object" }> }) {
         <ContextMenuSeparator />
         {kind === "table" ? (
           <>
+            <ContextMenuItem disabled={readOnly} onSelect={() => operate({ kind: "renameTable", database, table: name, name })}>
+              <PenLine />
+              {t("operation.menu_renameTable")}
+            </ContextMenuItem>
+            <ContextMenuItem
+              disabled={readOnly}
+              onSelect={() => operate({ kind: "copyTable", database, table: name, name: "", data: true, columns: [] })}
+            >
+              <Copy />
+              {t("operation.menu_copyTable")}
+            </ContextMenuItem>
+            <ContextMenuItem
+              disabled={readOnly}
+              onSelect={() => useApp.setState({ maintenance: { conn, database, tables: [name] } })}
+            >
+              <Wrench />
+              {t("maintenance.menu")}
+            </ContextMenuItem>
+            <ContextMenuItem disabled={readOnly} onSelect={() => useTabs.getState().openNewObject(conn, database, "trigger", name)}>
+              <Zap />
+              {t("objects.menu_new_trigger")}
+            </ContextMenuItem>
+            <ContextMenuSeparator />
             <ContextMenuItem
               variant="destructive"
               disabled={readOnly}
@@ -299,10 +388,17 @@ function ObjectRow({ node }: { node: Extract<Node, { kind: "object" }> }) {
             </ContextMenuItem>
           </>
         ) : (
-          <ContextMenuItem variant="destructive" disabled={readOnly} onSelect={() => operate({ kind: "dropView", database, view: name })}>
-            <Trash2 />
-            {t("operation.menu_dropView")}
-          </ContextMenuItem>
+          <>
+            <ContextMenuItem onSelect={edit}>
+              <PenLine />
+              {t("objects.menu_edit_view")}
+            </ContextMenuItem>
+            <ContextMenuSeparator />
+            <ContextMenuItem variant="destructive" disabled={readOnly} onSelect={() => operate({ kind: "dropView", database, view: name })}>
+              <Trash2 />
+              {t("operation.menu_dropView")}
+            </ContextMenuItem>
+          </>
         )}
       </ContextMenuContent>
     </ContextMenu>

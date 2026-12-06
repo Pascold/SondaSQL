@@ -65,8 +65,12 @@ oglądasz jej dane albo piszesz SQL i go uruchamiasz.
   indeksy, klucze obce oraz silnik, porównywanie i komentarz tabeli. Zapis
   najpierw pokazuje polecenia `ALTER TABLE` albo `CREATE TABLE` i zmienia
   tylko to, co się zmieniło.
-- **Karta Struktura** widoku, procedury albo funkcji: kolumny i
-  podświetlone polecenie `CREATE`.
+- **Edytory widoków, procedur, funkcji i wyzwalaczy** (ich karta Struktura
+  albo **Nowy** na bazie): części polecenia `CREATE` w polach (właściciel,
+  uprawnienia SQL, algorytm i opcja sprawdzania, parametry, typ wyniku,
+  moment, zdarzenie i tabela wyzwalacza) i treść w edytorze SQL. Zapis
+  najpierw pokazuje polecenia; jeśli serwer musi usunąć obiekt i utworzyć
+  go od nowa, a to się nie uda, wraca stara wersja.
 - **Edycja danych**: edytuj komórki, ustawiaj je na `NULL` albo `DEFAULT`,
   dodawaj i usuwaj wiersze. SondaSQL generuje polecenia `UPDATE`, `INSERT`
   i `DELETE` po kluczu głównym, pokazuje je przed zapisem i wykonuje w
@@ -76,9 +80,10 @@ oglądasz jej dane albo piszesz SQL i go uruchamiasz.
 - **Eksport**: wiersze karty Dane albo wynik zapytania do CSV (przecinek,
   średnik albo tabulator, opcjonalnie z BOM dla Excela) albo poleceń SQL
   `INSERT`, do pliku albo do schowka.
-- **Operacje z drzewa**: nowa baza, usunięcie bazy, opróżnienie albo
-  usunięcie tabeli, usunięcie widoku. Polecenie jest najpierw pokazane, a
-  to, co usuwa dane, wymaga wpisania nazwy. **Nowe zapytanie** na tabeli
+- **Operacje z drzewa**: nowa baza, usunięcie bazy; zmiana nazwy,
+  duplikowanie (z wierszami albo bez), opróżnienie albo usunięcie tabeli;
+  usunięcie widoku, procedury albo wyzwalacza. Polecenie jest najpierw
+  pokazane, a to, co usuwa dane, wymaga wpisania nazwy. **Nowe zapytanie** na tabeli
   otwiera gotowy `SELECT`, `INSERT`, `UPDATE` albo `DELETE` po kluczu
   głównym.
 - **Filtr z komórki**: prawy klik na wartości w karcie Dane pokazuje
@@ -88,13 +93,23 @@ oglądasz jej dane albo piszesz SQL i go uruchamiasz.
   czerwony dla produkcji) w drzewie i na pasku stanu; sesja tylko do
   odczytu wykonuje tylko polecenia, które czytają, a serwer odrzuca zapis.
 - **Zmienne i status** serwera, z filtrem.
+- **Użytkownicy i uprawnienia**: dodawaj, zmieniaj nazwy i usuwaj konta,
+  zmieniaj hasła, nadawaj i odbieraj uprawnienia na serwer, bazę albo
+  tabelę polami wyboru. Zapis najpierw pokazuje polecenia `GRANT` i
+  `REVOKE`, z ukrytym hasłem.
+- **Konserwacja tabel**: analiza, sprawdzenie, optymalizacja albo naprawa
+  tabel, z odpowiedzią serwera dla każdej.
+- **Szukanie tekstu w bazie**: każda tabela jest liczona jednym
+  zapytaniem; kliknięcie otwiera pasujące wiersze w karcie Dane.
+- **Ulubione zapytania**: zapisz SQL pod nazwą i dodawaj go z listy do
+  edytora.
 - **Procesy**: połączenia serwera i to, co wykonują, odświeżane co 5
   sekund; można zabić zapytanie albo całe połączenie.
 - **Formatowanie** (Ctrl+Shift+F): jedna klauzula w linii, słowa kluczowe
   wielkimi literami; zmieniają się tylko odstępy i wielkość liter słów
   kluczowych.
 - **Eksport bazy**: prawy klik na bazie w drzewie eksportuje jej tabele i
-  widoki, z procedurami i funkcjami, jako skrypt SQL: strukturę, dane albo
+  widoki, z procedurami, funkcjami i wyzwalaczami, jako skrypt SQL: strukturę, dane albo
   jedno i drugie. Prawy klik na tabeli eksportuje całą tabelę jako SQL albo
   CSV. Duże tabele są czytane porcjami, z postępem i możliwością anulowania.
 - **Import plików SQL**: Plik > Importuj plik SQL… albo prawy klik na
@@ -370,6 +385,8 @@ działają. Zobacz [CONTRIBUTING.md](CONTRIBUTING.md).
 - [x] Historia, autouzupełnianie, pierwsze wydanie `v0.1.0`
 - [x] Nowy interfejs na Tauri 2: karty, wiele edytorów zapytań,
       motywy zgodne z systemem
+- [x] Projektant tabel, edytory widoków, procedur i wyzwalaczy
+- [x] Użytkownicy i uprawnienia, konserwacja tabel, szukanie tekstu
 
 Później: PostgreSQL, SQLite, MS SQL Server, Firebird / InterBase, MongoDB,
 Redis, tunel SSH.

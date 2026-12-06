@@ -30,6 +30,7 @@ export interface MenuActions {
   /** `null` when no query tab is active; `as` asks for a new file. */
   saveFile: ((as: boolean) => void) | null;
   openHistory: () => void;
+  openFavorites: () => void;
   /** `null` when no connection is selected. */
   disconnect: (() => void) | null;
   /** `null` when nothing can be refreshed. */
@@ -114,6 +115,7 @@ export function MenuBar({ theme, language, repositoryUrl, actions }: Props) {
 
             <MenubarShortcut>{shortcutLabel("Ctrl+H")}</MenubarShortcut>
           </MenubarItem>
+          <MenubarItem onSelect={actions.openFavorites}>{t("favorites.menu")}</MenubarItem>
           <MenubarSeparator />
           <MenubarItem onSelect={actions.openSettings}>
             {t("menu.settings")}

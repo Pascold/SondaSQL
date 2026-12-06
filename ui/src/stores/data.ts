@@ -105,6 +105,15 @@ interface DataStore {
   handle: (event: WorkerEvent) => void;
 }
 
+/** Filters for Data tabs that are about to open (from a search). */
+const pendingFilters = new Map<string, string>();
+
+/** Shows `filter` in the Data tab `tab` when it opens, or now if it is open. */
+export function filterDataTab(tab: string, filter: string) {
+  if (useData.getState().views[tab]) useData.getState().setFilter(tab, filter);
+  else pendingFilters.set(tab, filter);
+}
+
 const NO_EDITS = (page: PageInfo | null): EditsSummary => ({ rowCount: page?.result.rowCount ?? 0, changes: 0 });
 
 export const useData = create<DataStore>((set, get) => {
@@ -151,6 +160,8 @@ export const useData = create<DataStore>((set, get) => {
 
     open(tab, conn, database, table, isView, driver, readOnly = false) {
       if (view(tab)) return;
+      const filter = pendingFilters.get(tab) ?? "";
+      pendingFilters.delete(tab);
       const keyRequest = isView || readOnly ? null : requestId();
       set((s) => ({
         views: {
@@ -162,8 +173,8 @@ export const useData = create<DataStore>((set, get) => {
             driver,
             offset: 0,
             order: null,
-            filterInput: "",
-            filter: "",
+            filterInput: filter,
+            filter,
             loading: null,
             page: null,
             error: null,

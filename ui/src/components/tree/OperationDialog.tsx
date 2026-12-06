@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 
 import { SqlViewer } from "@/components/query/SqlViewer";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -11,6 +12,7 @@ import { execute, toolsApi, type Operation, type OperationPlan } from "@/lib/too
 import { useApp } from "@/stores/app";
 import { connectionOf, useConnections } from "@/stores/connections";
 import { useTabs } from "@/stores/tabs";
+import { loadStructure } from "@/stores/tools";
 
 /** The object an operation is about, for the title. */
 function subject(operation: Operation): string {
@@ -20,15 +22,37 @@ function subject(operation: Operation): string {
       return operation.database;
     case "emptyTable":
     case "dropTable":
+    case "renameTable":
+    case "copyTable":
       return `${operation.database}.${operation.table}`;
     case "dropView":
       return `${operation.database}.${operation.view}`;
+    case "dropRoutine":
+    case "dropTrigger":
+      return `${operation.database}.${operation.name}`;
   }
 }
 
-/** Closes the tabs of what an operation removed. */
+/** The object an operation takes away or renames, if any. */
+function goneObject(operation: Operation): string | null {
+  switch (operation.kind) {
+    case "dropTable":
+    case "renameTable":
+      return operation.table;
+    case "dropView":
+      return operation.view;
+    case "dropRoutine":
+    case "dropTrigger":
+      return operation.name;
+    default:
+      return null;
+  }
+}
+
+/** Closes the tabs of what an operation removed or renamed. */
 function closeTabsOf(conn: number, operation: Operation) {
   const tabs = useTabs.getState();
+  const object = goneObject(operation);
   for (const tab of tabs.tabs) {
     if (tab.kind !== "object" && tab.kind !== "info") continue;
     const node = tab.node;
@@ -36,66 +60,92 @@ function closeTabsOf(conn: number, operation: Operation) {
     const gone =
       operation.kind === "dropDatabase"
         ? node.database === operation.database
-        : (operation.kind === "dropTable" || operation.kind === "dropView") &&
+        : object !== null &&
           node.kind === "object" &&
           node.database === operation.database &&
-          node.object.name === (operation.kind === "dropTable" ? operation.table : operation.view);
+          node.object.name === object;
     if (gone) tabs.close(tab.id);
   }
 }
 
-/** Shows the statement of an operation from the tree, asks for the name
- *  of what it loses, and runs it. */
+/** Operations that take a name typed in the window. */
+const NAMED = new Set<Operation["kind"]>(["createDatabase", "renameTable", "copyTable"]);
+
+/** Shows the statements of an operation from the tree, asks for a name
+ *  where it needs one (and for the name of what it loses), and runs it. */
 export function OperationDialog() {
   const { t, tf } = useI18n();
   const pending = useApp((s) => s.operation);
   const connection = useConnections((s) => (pending ? connectionOf(s.list, pending.conn) : undefined));
   const [name, setName] = useState("");
+  const [withData, setWithData] = useState(true);
+  const [copyColumns, setCopyColumns] = useState<string[]>([]);
   const [typed, setTyped] = useState("");
   const [plan, setPlan] = useState<OperationPlan | null>(null);
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const creating = pending?.operation.kind === "createDatabase";
-  // A new database takes its name from the field.
-  const operation: Operation | null = pending
-    ? creating
-      ? { kind: "createDatabase", database: name.trim() }
-      : pending.operation
-    : null;
+  const kind = pending?.operation.kind;
+  const named = kind !== undefined && NAMED.has(kind);
+  // The name comes from the field.
+  let operation: Operation | null = pending?.operation ?? null;
+  if (operation?.kind === "createDatabase") operation = { ...operation, database: name.trim() };
+  if (operation?.kind === "renameTable") operation = { ...operation, name: name.trim() };
+  if (operation?.kind === "copyTable") operation = { ...operation, name: name.trim(), data: withData, columns: copyColumns };
 
   useEffect(() => {
-    setName("");
+    const start = pending?.operation;
+    setName(start?.kind === "renameTable" ? start.table : start?.kind === "copyTable" ? `${start.table}_copy` : "");
+    setWithData(true);
+    setCopyColumns([]);
     setTyped("");
     setPlan(null);
     setError(null);
     setRunning(false);
+    // The values of generated columns cannot be copied.
+    if (pending && start?.kind === "copyTable") {
+      loadStructure(pending.conn, start.database, start.table, "table").then(
+        (info) =>
+          setCopyColumns(
+            info.structure.columns.filter((c) => !/generated/i.test(c.extra)).map((c) => c.name),
+          ),
+        () => {},
+      );
+    }
   }, [pending]);
 
   const driver = connection?.session.driver;
   const key = operation ? JSON.stringify(operation) : "";
+  const unnamed =
+    (operation?.kind === "createDatabase" && !operation.database) ||
+    ((operation?.kind === "renameTable" || operation?.kind === "copyTable") && !operation.name);
   useEffect(() => {
-    if (!operation || !driver || (operation.kind === "createDatabase" && !operation.database)) {
+    if (!operation || !driver || unnamed) {
       setPlan(null);
       return;
     }
     toolsApi.operation(driver, operation).then(setPlan, (e) => setError(String(e)));
     // `key` stands for `operation`.
-  }, [key, driver]);
+  }, [key, driver, unnamed]);
 
   if (!pending || !operation) return null;
   const close = () => useApp.setState({ operation: null });
-  const confirmed = plan !== null && (plan.confirmation === null || typed === plan.confirmation);
-  const destructive = operation.kind !== "createDatabase";
+  const unchanged = operation.kind === "renameTable" && operation.name === operation.table;
+  const confirmed = plan !== null && !unchanged && (plan.confirmation === null || typed === plan.confirmation);
+  const destructive = operation.kind.startsWith("drop") || operation.kind === "emptyTable";
 
   const run = async () => {
     if (!plan || !confirmed) return;
     setRunning(true);
     setError(null);
     try {
-      const done = await execute(pending.conn, null, [plan.statement]);
+      const done = await execute(pending.conn, null, plan.statements);
       if (done.error) {
         setError(done.error);
+        // A copy whose rows failed is there without them.
+        if (done.done.length > 0 && operation.kind === "copyTable") {
+          useConnections.getState().refresh({ kind: "database", conn: pending.conn, database: operation.database });
+        }
         return;
       }
       closeTabsOf(pending.conn, operation);
@@ -114,32 +164,46 @@ export function OperationDialog() {
     }
   };
 
+  const title =
+    operation.kind === "createDatabase"
+      ? t("operation.title_createDatabase")
+      : tf(`operation.title_${operation.kind}`, { name: subject(operation) });
+  const sql = plan ? plan.statements.map((s) => (plan.statements.length > 1 ? `${s};` : s)).join("\n") : "";
+
   return (
     <Dialog open onOpenChange={(open) => !open && !running && close()}>
       <DialogContent className="sm:max-w-lg" showCloseButton={!running}>
         <DialogHeader>
-          <DialogTitle>
-            {creating ? t("operation.title_createDatabase") : tf(`operation.title_${operation.kind}`, { name: subject(operation) })}
-          </DialogTitle>
+          <DialogTitle className="break-all">{title}</DialogTitle>
           <DialogDescription>{t(`operation.hint_${operation.kind}`)}</DialogDescription>
         </DialogHeader>
 
-        {creating && (
+        {named && (
           <div className="grid gap-1.5">
-            <Label htmlFor="operation-name">{t("operation.database_name")}</Label>
+            <Label htmlFor="operation-name">
+              {operation.kind === "createDatabase" ? t("operation.database_name") : t("operation.new_name")}
+            </Label>
             <Input
               id="operation-name"
               autoFocus
+              spellCheck={false}
               value={name}
+              onFocus={(e) => e.target.select()}
               onChange={(e) => setName(e.target.value)}
               onKeyDown={(e) => e.key === "Enter" && run()}
             />
           </div>
         )}
+        {operation.kind === "copyTable" && (
+          <label className="flex items-center gap-2 text-sm">
+            <Checkbox checked={withData} onCheckedChange={(value) => setWithData(value === true)} />
+            {t("operation.copy_data")}
+          </label>
+        )}
 
         {plan && (
-          <div className="h-16 overflow-hidden rounded-md border">
-            <SqlViewer text={plan.statement} />
+          <div className="overflow-hidden rounded-md border" style={{ height: Math.min(9, 1 + sql.split("\n").length) * 18 + 12 }}>
+            <SqlViewer text={sql} />
           </div>
         )}
 

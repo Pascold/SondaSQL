@@ -62,6 +62,7 @@ function DatabaseInfo({ connection, name }: { connection: Connection; name: stri
         <Detail label={t("tree.views")}>{count("view")}</Detail>
         <Detail label={t("tree.procedures")}>{count("procedure")}</Detail>
         <Detail label={t("tree.functions")}>{count("function")}</Detail>
+        <Detail label={t("tree.triggers")}>{count("trigger")}</Detail>
       </>
     );
   } else if (objects?.state === "failed") {

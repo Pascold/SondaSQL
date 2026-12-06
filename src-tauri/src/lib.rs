@@ -30,6 +30,7 @@ pub fn run() {
         .manage(queries::QueryState::default())
         .manage(queries::HistoryState::load())
         .manage(files::EditorsState::load())
+        .manage(tools::FavoritesState::load())
         .manage(updates::UpdateState::default())
         .setup(|app| {
             // The web view shows the window once its theme is applied.
@@ -91,6 +92,20 @@ pub fn run() {
             tools::design_statements,
             tools::design_choices,
             tools::kill_statement,
+            tools::maintenance_statement,
+            tools::maintenance_options,
+            tools::search_columns_statement,
+            tools::search_plan,
+            tools::object_design,
+            tools::new_object,
+            tools::object_statements,
+            tools::user_tools,
+            tools::user_grants_statement,
+            tools::user_design,
+            tools::user_statements,
+            tools::drop_user_statement,
+            tools::favorites,
+            tools::save_favorites,
             queries::load_structure,
             queries::complete,
             queries::append_statement,

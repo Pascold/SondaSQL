@@ -2,12 +2,13 @@
 // next click replaces; a double click (or working in it) keeps it.
 import { create } from "zustand";
 
-import type { ConnId } from "@/lib/worker";
+import type { ConnId, ObjectKind } from "@/lib/worker";
 
 import { nodeKey, type Node } from "./connections";
 import { useData } from "./data";
 import { useQueries, type EditorFile } from "./query";
 import { useDesigner } from "./designer";
+import { useObjectEditor } from "./objectEditor";
 import { useStructure } from "./structure";
 
 /** What an object tab shows. */
@@ -26,7 +27,13 @@ export type Tab =
   /** The variables and status counters of a server. */
   | { id: string; kind: "variables"; conn: ConnId; preview: false }
   /** The table designer for a new table. */
-  | { id: string; kind: "newTable"; conn: ConnId; database: string; preview: false };
+  | { id: string; kind: "newTable"; conn: ConnId; database: string; preview: false }
+  /** The editor for a new view, routine or trigger (on `table`). */
+  | { id: string; kind: "newObject"; conn: ConnId; database: string; objectKind: ObjectKind; table: string; preview: false }
+  /** Finding text in the tables of a database. */
+  | { id: string; kind: "search"; conn: ConnId; database: string; preview: false }
+  /** Accounts of a server and their privileges. */
+  | { id: string; kind: "users"; conn: ConnId; preview: false };
 
 /** The connection a tab belongs to. */
 export function tabConn(tab: Tab): ConnId | null {
@@ -37,6 +44,9 @@ export function tabConn(tab: Tab): ConnId | null {
     case "processes":
     case "variables":
     case "newTable":
+    case "newObject":
+    case "search":
+    case "users":
       return tab.conn;
     default:
       return tab.node.conn;
@@ -61,6 +71,12 @@ interface TabsStore {
   openVariables: (conn: ConnId) => void;
   /** Opens the designer for a new table in `database`. */
   openNewTable: (conn: ConnId, database: string) => void;
+  /** Opens the editor for a new view, routine or trigger. */
+  openNewObject: (conn: ConnId, database: string, kind: ObjectKind, table?: string) => void;
+  /** Shows the search of `database`, opening it once. */
+  openSearch: (conn: ConnId, database: string) => void;
+  /** Shows the accounts of `conn`, opening them once. */
+  openUsers: (conn: ConnId) => void;
   keep: (id: string) => void;
 }
 
@@ -108,6 +124,7 @@ export const useTabs = create<TabsStore>((set, get) => ({
       useData.getState().close(next[preview].id);
       useStructure.getState().close(next[preview].id);
       useDesigner.getState().close(next[preview].id);
+      useObjectEditor.getState().close(next[preview].id);
 
       next[preview] = fresh;
     } else {
@@ -125,6 +142,7 @@ export const useTabs = create<TabsStore>((set, get) => ({
     useQueries.getState().close(id);
     useStructure.getState().close(id);
     useDesigner.getState().close(id);
+    useObjectEditor.getState().close(id);
 
     set({
       tabs: rest,
@@ -167,6 +185,31 @@ export const useTabs = create<TabsStore>((set, get) => ({
     nextQuery += 1;
     const id = `newtable:${nextQuery}`;
     set((s) => ({ tabs: [...s.tabs, { id, kind: "newTable", conn, database, preview: false }], active: id }));
+  },
+
+  openNewObject(conn, database, objectKind, table = "") {
+    nextQuery += 1;
+    const id = `newobject:${nextQuery}`;
+    set((s) => ({
+      tabs: [...s.tabs, { id, kind: "newObject", conn, database, objectKind, table, preview: false }],
+      active: id,
+    }));
+  },
+
+  openSearch(conn, database) {
+    const id = `search:${conn}:${database}`;
+    if (!get().tabs.some((t) => t.id === id)) {
+      set((s) => ({ tabs: [...s.tabs, { id, kind: "search", conn, database, preview: false }] }));
+    }
+    set({ active: id });
+  },
+
+  openUsers(conn) {
+    const id = `users:${conn}`;
+    if (!get().tabs.some((t) => t.id === id)) {
+      set((s) => ({ tabs: [...s.tabs, { id, kind: "users", conn, preview: false }] }));
+    }
+    set({ active: id });
   },
 
   openVariables(conn) {

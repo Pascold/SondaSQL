@@ -1,13 +1,32 @@
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { Activity, Database, Gauge, Home, Info, PanelLeftOpen, Server, SquareTerminal, Table2, TableProperties } from "lucide-react";
+import {
+  Activity,
+  Database,
+  Eye,
+  FunctionSquare,
+  Gauge,
+  Home,
+  Info,
+  PanelLeftOpen,
+  Search,
+  Server,
+  SquareFunction,
+  SquareTerminal,
+  Table2,
+  TableProperties,
+  UsersRound,
+  Zap,
+} from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PanelImperativeHandle } from "react-resizable-panels";
 
 import { ExportDialog } from "@/components/export/ExportDialog";
 import { ImportDialog } from "@/components/export/ImportDialog";
+import { MaintenanceDialog } from "@/components/tree/MaintenanceDialog";
 import { OperationDialog } from "@/components/tree/OperationDialog";
 import { ObjectExportDialog } from "@/components/export/ObjectExportDialog";
+import { FavoritesDialog, NewFavoriteDialog } from "@/components/query/FavoritesDialog";
 import { HistoryDialog } from "@/components/query/HistoryDialog";
 import { QueryTab } from "@/components/query/QueryTab";
 import { SessionManager } from "@/components/sessions/SessionManager";
@@ -21,8 +40,11 @@ import { closeTab, disconnect as disconnectGuarded, guardWindowClose, UnsavedDia
 import { Welcome } from "@/components/shell/Welcome";
 import { InfoView } from "@/components/tabs/InfoView";
 import { ProcessesTab } from "@/components/tabs/ProcessesTab";
+import { SearchTab } from "@/components/tabs/SearchTab";
+import { UsersTab } from "@/components/tabs/UsersTab";
 import { VariablesTab } from "@/components/tabs/VariablesTab";
-import { showTable } from "@/components/structure/StructureView";
+import { ObjectEditor } from "@/components/structure/ObjectEditor";
+import { showObject, showTable } from "@/components/structure/StructureView";
 import { TableDesigner } from "@/components/structure/TableDesigner";
 import { ObjectTab } from "@/components/tabs/ObjectTab";
 import { Button } from "@/components/ui/button";
@@ -32,7 +54,7 @@ import { api, type Release, type Settings, type Startup } from "@/lib/api";
 import { filesApi } from "@/lib/files";
 import { I18nContext, makeI18n, type I18n } from "@/lib/i18n";
 import { applyTheme } from "@/lib/theme";
-import { listenToWorker, onWorkerEvent } from "@/lib/worker";
+import { listenToWorker, onWorkerEvent, type ObjectKind } from "@/lib/worker";
 import { useApp, type AppNotice } from "@/stores/app";
 import { connectionOf, useConnections, type Node } from "@/stores/connections";
 import { useData } from "@/stores/data";
@@ -163,9 +185,9 @@ function Shell({ startup }: { startup: Startup }) {
    *  selected one. */
   const currentNode: Node | null = !activeTab || activeTab.kind === "welcome"
     ? selected
-    : activeTab.kind === "query" || activeTab.kind === "processes" || activeTab.kind === "variables" || activeTab.kind === "newTable"
-      ? { kind: "server", conn: activeTab.conn }
-      : activeTab.node;
+    : activeTab.kind === "info" || activeTab.kind === "object"
+      ? activeTab.node
+      : { kind: "server", conn: activeTab.conn };
   const currentConnection = connectionOf(connections, currentNode?.conn);
   const queryTab = activeTab?.kind === "query" ? activeTab.id : null;
   const queryRun = useQueries((s) => (queryTab ? s.tabs[queryTab]?.run : null));
@@ -272,6 +294,7 @@ function Shell({ startup }: { startup: Startup }) {
       : null,
     saveFile: saveSqlFile,
     openHistory: () => useApp.setState({ historyOpen: true }),
+    openFavorites: () => useApp.setState({ favoritesOpen: true }),
     disconnect,
     refresh,
     openSettings: () => setSettingsOpen(true),
@@ -419,6 +442,9 @@ function Shell({ startup }: { startup: Startup }) {
       <ObjectExportDialog />
       <ImportDialog />
       <OperationDialog />
+      <MaintenanceDialog />
+      <FavoritesDialog />
+      <NewFavoriteDialog />
       <UnsavedDialogs />
       <HistoryDialog />
       <SettingsDialog
@@ -457,6 +483,38 @@ function TabContent({ tab, name, version }: { tab: Tab; name: string; version: s
           onSaved={(saved) => showTable(tab.id, tab.conn, tab.database, saved)}
         />
       );
+    case "newObject":
+      return (
+        <ObjectEditor
+          tab={tab.id}
+          conn={tab.conn}
+          database={tab.database}
+          kind={tab.objectKind}
+          name={null}
+          table={tab.table}
+          onSaved={(saved) => showObject(tab.id, tab.conn, tab.database, tab.objectKind, saved)}
+        />
+      );
+    case "search":
+      return <SearchTab conn={tab.conn} database={tab.database} />;
+    case "users":
+      return <UsersTab conn={tab.conn} />;
+  }
+}
+
+/** The icon of an object of `kind` in a tab. */
+function objectIcon(kind: ObjectKind, className: string) {
+  switch (kind) {
+    case "table":
+      return <Table2 className={className} />;
+    case "view":
+      return <Eye className={className} />;
+    case "procedure":
+      return <SquareFunction className={className} />;
+    case "function":
+      return <FunctionSquare className={className} />;
+    case "trigger":
+      return <Zap className={className} />;
   }
 }
 
@@ -482,7 +540,7 @@ function describeTab(
       return {
         id: tab.id,
         title: tab.node.object.name,
-        icon: tab.view === "info" ? <Info className={icon} /> : <Table2 className={icon} />,
+        icon: tab.view === "info" ? <Info className={icon} /> : objectIcon(tab.node.object.kind, icon),
         preview: tab.preview,
         hint: `${tab.node.database}.${tab.node.object.name}`,
       };
@@ -517,6 +575,27 @@ function describeTab(
         title: i18n.t("design.new_table_tab"),
         icon: <TableProperties className={icon} />,
         hint: `${tab.database} · ${connectionOf(connections, tab.conn)?.session.name ?? ""}`,
+      };
+    case "newObject":
+      return {
+        id: tab.id,
+        title: i18n.t(`objects.new_tab_${tab.objectKind}`),
+        icon: objectIcon(tab.objectKind, icon),
+        hint: `${tab.database} · ${connectionOf(connections, tab.conn)?.session.name ?? ""}`,
+      };
+    case "search":
+      return {
+        id: tab.id,
+        title: i18n.tf("search.tab", { database: tab.database }),
+        icon: <Search className={icon} />,
+        hint: connectionOf(connections, tab.conn)?.session.name,
+      };
+    case "users":
+      return {
+        id: tab.id,
+        title: i18n.t("users.tab"),
+        icon: <UsersRound className={icon} />,
+        hint: connectionOf(connections, tab.conn)?.session.name,
       };
   }
 }

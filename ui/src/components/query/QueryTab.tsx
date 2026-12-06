@@ -1,5 +1,5 @@
 import type { CompletionResult } from "@codemirror/autocomplete";
-import { CircleAlert, CircleCheck, Download, FolderOpen, History, ListTree, Loader2, Play, Save, Square, TextCursorInput, TextSelect, WandSparkles } from "lucide-react";
+import { CircleAlert, CircleCheck, Download, FolderOpen, History, ListTree, Loader2, Play, Save, Square, Star, StarPlus, TextCursorInput, TextSelect, WandSparkles } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 
@@ -19,6 +19,7 @@ import { openFile, saveFile } from "@/stores/editors";
 import { formatQuery } from "@/stores/tools";
 import { rowsResults, useQueries, type QueryRun } from "@/stores/query";
 
+import { favoriteSql } from "./FavoritesDialog";
 import { SqlEditor } from "./SqlEditor";
 
 /** The value of the database list for the session's default database. */
@@ -144,6 +145,17 @@ export function QueryTab({ id }: { id: string }) {
         <ToolButton label={`${t("history.open_hint")} (${shortcutLabel("Ctrl+H")})`} onClick={() => useApp.setState({ historyOpen: true })}>
           <History className="size-3.5" />
           <span className="hidden xl:inline">{t("history.open")}</span>
+        </ToolButton>
+        <ToolButton label={t("favorites.open_hint")} onClick={() => useApp.setState({ favoritesOpen: true })}>
+          <Star className="size-3.5" />
+          <span className="hidden xl:inline">{t("favorites.open")}</span>
+        </ToolButton>
+        <ToolButton
+          label={t("favorites.add_hint")}
+          disabled={!tab.text.trim()}
+          onClick={() => useApp.setState({ newFavorite: { sql: favoriteSql(id) } })}
+        >
+          <StarPlus className="size-3.5" />
         </ToolButton>
         <ToolButton label={`${t("format.hint")} (${shortcutLabel("Ctrl+Shift+F")})`} onClick={() => formatQuery(id)}>
           <WandSparkles className="size-3.5" />

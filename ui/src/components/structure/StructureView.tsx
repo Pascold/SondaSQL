@@ -9,8 +9,11 @@ import { cn } from "@/lib/utils";
 import type { Node } from "@/stores/connections";
 import { partsOf, useStructure, type StructurePart } from "@/stores/structure";
 import { useDesigner } from "@/stores/designer";
+import { useObjectEditor } from "@/stores/objectEditor";
 import { useTabs } from "@/stores/tabs";
+import type { ObjectKind } from "@/lib/worker";
 
+import { ObjectEditor } from "./ObjectEditor";
 import { TableDesigner } from "./TableDesigner";
 
 interface Props {
@@ -18,11 +21,27 @@ interface Props {
   node: Extract<Node, { kind: "object" }>;
 }
 
-/** The structure of an object: the table designer for a table (unless the
- *  database type has none), else the lists of the object. */
+/** The structure of an object: the table designer for a table, the editor
+ *  of a view, routine or trigger (unless the database type has none), else
+ *  the lists of the object. */
 export function StructureView({ tab, node }: Props) {
   const unsupported = useDesigner((s) => s.views[tab]?.unsupported ?? false);
-  if (node.object.kind === "table" && !unsupported) {
+  const noEditor = useObjectEditor((s) => s.views[tab]?.unsupported ?? false);
+  const kind = node.object.kind;
+  if (kind !== "table" && !noEditor) {
+    return (
+      <ObjectEditor
+        tab={tab}
+        conn={node.conn}
+        database={node.database}
+        kind={kind}
+        name={node.object.name}
+        onSaved={(name) => name !== node.object.name && showObject(tab, node.conn, node.database, kind, name)}
+        columns={kind === "view" ? <ObjectStructure tab={tab} node={node} /> : undefined}
+      />
+    );
+  }
+  if (kind === "table" && !unsupported) {
     return (
       <TableDesigner
         tab={tab}
@@ -38,9 +57,14 @@ export function StructureView({ tab, node }: Props) {
 
 /** A table saved under a new name: its tab shows the new one. */
 export function showTable(tab: string, conn: number, database: string, name: string) {
+  showObject(tab, conn, database, "table", name);
+}
+
+/** An object saved under a new name (or made): its tab shows it. */
+export function showObject(tab: string, conn: number, database: string, kind: ObjectKind, name: string) {
   const tabs = useTabs.getState();
   tabs.close(tab);
-  tabs.openNode({ kind: "object", conn, database, object: { kind: "table", name } }, true);
+  tabs.openNode({ kind: "object", conn, database, object: { kind, name } }, true);
   const opened = useTabs.getState().active;
   if (opened) useTabs.getState().setView(opened, "structure");
 }
