@@ -177,23 +177,73 @@ pub enum Operation {
         database: String,
         view: String,
     },
+    RenameTable {
+        database: String,
+        table: String,
+        name: String,
+    },
+    /// A new table `name` like `table`, with its rows if `data`.
+    CopyTable {
+        database: String,
+        table: String,
+        name: String,
+        data: bool,
+        /// The columns whose values are copied (not generated ones); all
+        /// if empty.
+        #[serde(default)]
+        columns: Vec<String>,
+    },
+    DropRoutine {
+        database: String,
+        name: String,
+        function: bool,
+    },
+    DropTrigger {
+        database: String,
+        name: String,
+    },
 }
 
 impl Operation {
-    /// The statement that does it.
-    pub fn statement(&self, dialect: &dyn Dialect) -> String {
+    /// The statements that do it.
+    pub fn statements(&self, dialect: &dyn Dialect) -> Vec<String> {
         let q = |name: &str| dialect.quote_identifier(name);
         let qualified = |database: &str, name: &str| format!("{}.{}", q(database), q(name));
         match self {
-            Self::CreateDatabase { database } => format!("CREATE DATABASE {}", q(database)),
-            Self::DropDatabase { database } => format!("DROP DATABASE {}", q(database)),
+            Self::CreateDatabase { database } => vec![format!("CREATE DATABASE {}", q(database))],
+            Self::DropDatabase { database } => vec![format!("DROP DATABASE {}", q(database))],
             Self::EmptyTable { database, table } => {
-                format!("TRUNCATE TABLE {}", qualified(database, table))
+                vec![format!("TRUNCATE TABLE {}", qualified(database, table))]
             }
             Self::DropTable { database, table } => {
-                format!("DROP TABLE {}", qualified(database, table))
+                vec![format!("DROP TABLE {}", qualified(database, table))]
             }
-            Self::DropView { database, view } => format!("DROP VIEW {}", qualified(database, view)),
+            Self::DropView { database, view } => {
+                vec![format!("DROP VIEW {}", qualified(database, view))]
+            }
+            Self::RenameTable {
+                database,
+                table,
+                name,
+            } => vec![dialect.rename_table(database, table, name)],
+            Self::CopyTable {
+                database,
+                table,
+                name,
+                data,
+                columns,
+            } => dialect.copy_table(database, table, name, *data, columns),
+            Self::DropRoutine {
+                database,
+                name,
+                function,
+            } => {
+                let word = if *function { "FUNCTION" } else { "PROCEDURE" };
+                vec![format!("DROP {word} {}", qualified(database, name))]
+            }
+            Self::DropTrigger { database, name } => {
+                vec![format!("DROP TRIGGER {}", qualified(database, name))]
+            }
         }
     }
 
@@ -201,11 +251,16 @@ impl Operation {
     /// `None` when it loses nothing.
     pub fn confirmation(&self) -> Option<&str> {
         match self {
-            Self::CreateDatabase { .. } => None,
             Self::DropDatabase { database } => Some(database),
             Self::EmptyTable { table, .. } | Self::DropTable { table, .. } => Some(table),
-            // A view holds no data.
-            Self::DropView { .. } => None,
+            // Views, routines and triggers hold no data, and the rest keep
+            // everything.
+            Self::CreateDatabase { .. }
+            | Self::DropView { .. }
+            | Self::RenameTable { .. }
+            | Self::CopyTable { .. }
+            | Self::DropRoutine { .. }
+            | Self::DropTrigger { .. } => None,
         }
     }
 }
@@ -291,16 +346,42 @@ mod tests {
             database: "shop".into(),
             table: "items".into(),
         };
-        assert_eq!(drop.statement(&Plain), "DROP TABLE `shop`.`items`");
+        assert_eq!(drop.statements(&Plain), ["DROP TABLE `shop`.`items`"]);
         assert_eq!(drop.confirmation(), Some("items"));
         let create = Operation::CreateDatabase {
             database: "new".into(),
         };
-        assert_eq!(create.statement(&Plain), "CREATE DATABASE `new`");
+        assert_eq!(create.statements(&Plain), ["CREATE DATABASE `new`"]);
         assert_eq!(create.confirmation(), None);
         let empty: Operation =
             serde_json::from_str(r#"{"kind":"emptyTable","database":"shop","table":"items"}"#)
                 .unwrap();
-        assert_eq!(empty.statement(&Plain), "TRUNCATE TABLE `shop`.`items`");
+        assert_eq!(empty.statements(&Plain), ["TRUNCATE TABLE `shop`.`items`"]);
+        let rename = Operation::RenameTable {
+            database: "shop".into(),
+            table: "items".into(),
+            name: "goods".into(),
+        };
+        assert_eq!(
+            rename.statements(&Plain),
+            ["ALTER TABLE `shop`.`items` RENAME TO `shop`.`goods`"]
+        );
+        assert_eq!(rename.confirmation(), None);
+        let copy = Operation::CopyTable {
+            database: "shop".into(),
+            table: "items".into(),
+            name: "items_copy".into(),
+            data: false,
+            columns: Vec::new(),
+        };
+        assert_eq!(
+            copy.statements(&Plain),
+            ["CREATE TABLE `shop`.`items_copy` AS SELECT * FROM `shop`.`items` WHERE 1 = 0"]
+        );
+        let routine: Operation = serde_json::from_str(
+            r#"{"kind":"dropRoutine","database":"shop","name":"total","function":true}"#,
+        )
+        .unwrap();
+        assert_eq!(routine.statements(&Plain), ["DROP FUNCTION `shop`.`total`"]);
     }
 }

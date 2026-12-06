@@ -41,6 +41,11 @@ impl AppPaths {
         self.base.join("editors.toml")
     }
 
+    /// Saved queries with a name.
+    pub fn favorites_file(&self) -> PathBuf {
+        self.base.join("favorites.toml")
+    }
+
     /// Statements run in the Query tab.
     pub fn history_file(&self) -> PathBuf {
         self.base.join("history.toml")

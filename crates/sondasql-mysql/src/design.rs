@@ -54,13 +54,13 @@ pub(crate) const DATA_TYPES: &[&str] = &[
 // ---- Reading ----
 
 /// The tokens of a statement without whitespace.
-struct Tokens<'a> {
+pub(crate) struct Tokens<'a> {
     text: &'a str,
     list: Vec<Token>,
 }
 
 impl<'a> Tokens<'a> {
-    fn new(text: &'a str) -> Self {
+    pub(crate) fn new(text: &'a str) -> Self {
         let list = tokenize(text)
             .into_iter()
             .filter(|t| t.kind != TokenKind::Whitespace)
@@ -68,20 +68,30 @@ impl<'a> Tokens<'a> {
         Self { text, list }
     }
 
-    fn text(&self, i: usize) -> &'a str {
+    pub(crate) fn len(&self) -> usize {
+        self.list.len()
+    }
+
+    /// Where token `i` starts in the text; the end of the text after the
+    /// last token.
+    pub(crate) fn start(&self, i: usize) -> usize {
+        self.list.get(i).map_or(self.text.len(), |t| t.start)
+    }
+
+    pub(crate) fn text(&self, i: usize) -> &'a str {
         self.list.get(i).map_or("", |t| &self.text[t.start..t.end])
     }
 
-    fn upper(&self, i: usize) -> String {
+    pub(crate) fn upper(&self, i: usize) -> String {
         self.text(i).to_ascii_uppercase()
     }
 
-    fn kind(&self, i: usize) -> Option<TokenKind> {
+    pub(crate) fn kind(&self, i: usize) -> Option<TokenKind> {
         self.list.get(i).map(|t| t.kind)
     }
 
     /// The text from token `from` to the end of token `to - 1`.
-    fn raw(&self, from: usize, to: usize) -> &'a str {
+    pub(crate) fn raw(&self, from: usize, to: usize) -> &'a str {
         if from >= to || to > self.list.len() {
             return "";
         }
@@ -89,7 +99,7 @@ impl<'a> Tokens<'a> {
     }
 
     /// The index after the `)` that closes the `(` at `open`.
-    fn group_end(&self, open: usize) -> usize {
+    pub(crate) fn group_end(&self, open: usize) -> usize {
         let mut depth = 0usize;
         for i in open..self.list.len() {
             match self.text(i) {
@@ -108,7 +118,7 @@ impl<'a> Tokens<'a> {
 
     /// Ranges of the parts between `from` and `to` split at commas outside
     /// parentheses.
-    fn split_commas(&self, from: usize, to: usize) -> Vec<(usize, usize)> {
+    pub(crate) fn split_commas(&self, from: usize, to: usize) -> Vec<(usize, usize)> {
         let mut parts = Vec::new();
         let mut start = from;
         let mut i = from;
@@ -143,7 +153,7 @@ impl<'a> Tokens<'a> {
 }
 
 /// A name without backticks.
-fn unquote_ident(text: &str) -> String {
+pub(crate) fn unquote_ident(text: &str) -> String {
     match text.strip_prefix('`').and_then(|t| t.strip_suffix('`')) {
         Some(inner) => inner.replace("``", "`"),
         None => text.to_owned(),
@@ -151,7 +161,7 @@ fn unquote_ident(text: &str) -> String {
 }
 
 /// A string literal's value.
-fn unquote_string(text: &str) -> String {
+pub(crate) fn unquote_string(text: &str) -> String {
     let Some(quote) = text.chars().next().filter(|c| *c == '\'' || *c == '"') else {
         return text.to_owned();
     };
@@ -497,7 +507,7 @@ pub(crate) fn parse(create: &str) -> Option<TableDesign> {
 
 /// A string literal that means the same in every SQL mode but
 /// `NO_BACKSLASH_ESCAPES` (as `SHOW CREATE TABLE` writes them).
-fn quote_text(text: &str) -> String {
+pub(crate) fn quote_text(text: &str) -> String {
     format!("'{}'", text.replace('\\', "\\\\").replace('\'', "''"))
 }
 

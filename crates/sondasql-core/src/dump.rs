@@ -215,7 +215,12 @@ impl Export<'_> {
         let routines: Vec<DbObject> = if options.routines && options.content.structure() {
             objects
                 .iter()
-                .filter(|o| matches!(o.kind, ObjectKind::Procedure | ObjectKind::Function))
+                .filter(|o| {
+                    matches!(
+                        o.kind,
+                        ObjectKind::Procedure | ObjectKind::Function | ObjectKind::Trigger
+                    )
+                })
                 .cloned()
                 .collect()
         } else {
@@ -291,10 +296,10 @@ impl Export<'_> {
                 .connection
                 .create_statement(database, &routine.name, routine.kind)
                 .await?;
-            let word = if routine.kind == ObjectKind::Procedure {
-                "PROCEDURE"
-            } else {
-                "FUNCTION"
+            let word = match routine.kind {
+                ObjectKind::Procedure => "PROCEDURE",
+                ObjectKind::Trigger => "TRIGGER",
+                _ => "FUNCTION",
             };
             write!(
                 self.out,

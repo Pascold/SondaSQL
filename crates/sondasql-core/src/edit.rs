@@ -36,6 +36,112 @@ pub trait Dialect: Send + Sync {
         format!("{create};\n")
     }
 
+    /// The statement that renames a table in its database.
+    fn rename_table(&self, database: &str, table: &str, name: &str) -> String {
+        let q = |name: &str| self.quote_identifier(name);
+        format!(
+            "ALTER TABLE {}.{} RENAME TO {}.{}",
+            q(database),
+            q(table),
+            q(database),
+            q(name)
+        )
+    }
+
+    /// The statements that make the table `name` like `table`, with its
+    /// rows if `data`: of `columns` (the ones that are not generated), or
+    /// all if empty.
+    fn copy_table(
+        &self,
+        database: &str,
+        table: &str,
+        name: &str,
+        data: bool,
+        _columns: &[String],
+    ) -> Vec<String> {
+        let q = |name: &str| self.quote_identifier(name);
+        let condition = if data { "" } else { " WHERE 1 = 0" };
+        vec![format!(
+            "CREATE TABLE {}.{} AS SELECT * FROM {}.{}{condition}",
+            q(database),
+            q(name),
+            q(database),
+            q(table)
+        )]
+    }
+
+    /// The statement that runs a maintenance task on `tables` of
+    /// `database`; `None` where the database has none of that kind.
+    fn maintenance(
+        &self,
+        _database: &str,
+        _tables: &[String],
+        _task: &crate::maintenance::Maintenance,
+    ) -> Option<String> {
+        None
+    }
+
+    /// The options a maintenance task takes, such as `QUICK` or
+    /// `EXTENDED`; empty where it takes none.
+    fn maintenance_options(
+        &self,
+        _kind: crate::maintenance::MaintenanceKind,
+    ) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// The statement that lists the columns of the tables of `database` as
+    /// table, column and data type, in order, for searching text.
+    fn search_columns(&self, _database: &str) -> Option<String> {
+        None
+    }
+
+    /// The condition that `column` (quoted) matches `text`.
+    fn search_match(
+        &self,
+        column: &str,
+        text: &str,
+        matching: crate::search::SearchMatch,
+    ) -> String {
+        use crate::search::{like_pattern, SearchMatch};
+        let literal = |text: String| self.literal(&Value::Text(text));
+        match matching {
+            SearchMatch::Exact => format!("{column} = {}", literal(text.to_owned())),
+            SearchMatch::Regex => format!("{column} REGEXP {}", literal(text.to_owned())),
+            SearchMatch::Contains | SearchMatch::StartsWith => format!(
+                "{column} LIKE {} ESCAPE '!'",
+                literal(like_pattern(text, matching))
+            ),
+        }
+    }
+
+    /// A view, routine or trigger as its editor shows it, read from its
+    /// `CREATE` statement; `None` where the editor is not available.
+    fn parse_object(
+        &self,
+        _kind: crate::ObjectKind,
+        _create: &str,
+    ) -> Option<crate::objects::ObjectDesign> {
+        None
+    }
+
+    /// The statements that make `design` in `database`, or change
+    /// `original` into it.
+    fn object_statements(
+        &self,
+        _database: &str,
+        _original: Option<&crate::objects::ObjectDesign>,
+        _design: &crate::objects::ObjectDesign,
+    ) -> crate::objects::ObjectStatements {
+        crate::objects::ObjectStatements::default()
+    }
+
+    /// Accounts, grants and the statements that change them, where the
+    /// database has a user manager.
+    fn users(&self) -> Option<&'static dyn crate::users::UserDialect> {
+        None
+    }
+
     /// The statement that lists the connections of the server, if the
     /// database has one.
     fn process_list(&self) -> Option<&'static str> {

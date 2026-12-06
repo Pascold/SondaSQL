@@ -14,15 +14,20 @@ pub mod dump;
 pub mod edit;
 pub mod editors;
 pub mod export;
+pub mod favorites;
 pub mod history;
 pub mod i18n;
 pub mod import;
+pub mod maintenance;
+pub mod objects;
 pub mod paths;
+pub mod search;
 pub mod secrets;
 pub mod sql;
 pub mod sql_file;
 pub mod structure;
 pub mod update;
+pub mod users;
 pub mod worker;
 
 use std::fmt;
@@ -161,13 +166,17 @@ impl fmt::Display for ServerInfo {
 }
 
 /// Kind of a database object.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
 #[serde(rename_all = "camelCase")]
 pub enum ObjectKind {
     Table,
+    #[default]
     View,
     Procedure,
     Function,
+    Trigger,
 }
 
 /// A table, view or routine inside a database.

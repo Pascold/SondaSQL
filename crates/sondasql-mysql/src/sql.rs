@@ -1,7 +1,11 @@
 //! SQL text for MariaDB and MySQL.
 
 use sondasql_core::edit::Dialect;
-use sondasql_core::{PageQuery, Value};
+use sondasql_core::maintenance::{Maintenance, MaintenanceKind};
+use sondasql_core::objects::{ObjectDesign, ObjectStatements};
+use sondasql_core::search::{like_pattern, SearchMatch};
+use sondasql_core::users::UserDialect;
+use sondasql_core::{ObjectKind, PageQuery, Value};
 
 /// `name` as an identifier: in backticks, with backticks doubled.
 pub(crate) fn quote_ident(name: &str) -> String {
@@ -66,6 +70,126 @@ impl Dialect for MySqlDialect {
 
     fn server_variables(&self) -> Option<(&'static str, &'static str)> {
         Some(("SHOW GLOBAL VARIABLES", "SHOW GLOBAL STATUS"))
+    }
+
+    fn rename_table(&self, database: &str, table: &str, name: &str) -> String {
+        format!(
+            "RENAME TABLE {}.{} TO {}.{}",
+            quote_ident(database),
+            quote_ident(table),
+            quote_ident(database),
+            quote_ident(name)
+        )
+    }
+
+    /// `CREATE TABLE … LIKE` keeps the columns, indexes and options (not
+    /// the foreign keys); the rows follow with `INSERT … SELECT`.
+    fn copy_table(
+        &self,
+        database: &str,
+        table: &str,
+        name: &str,
+        data: bool,
+        columns: &[String],
+    ) -> Vec<String> {
+        let source = format!("{}.{}", quote_ident(database), quote_ident(table));
+        let target = format!("{}.{}", quote_ident(database), quote_ident(name));
+        let mut statements = vec![format!("CREATE TABLE {target} LIKE {source}")];
+        if data {
+            statements.push(if columns.is_empty() {
+                format!("INSERT INTO {target} SELECT * FROM {source}")
+            } else {
+                let list = columns
+                    .iter()
+                    .map(|c| quote_ident(c))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!("INSERT INTO {target} ({list}) SELECT {list} FROM {source}")
+            });
+        }
+        statements
+    }
+
+    fn maintenance(&self, database: &str, tables: &[String], task: &Maintenance) -> Option<String> {
+        let list = tables
+            .iter()
+            .map(|t| format!("{}.{}", quote_ident(database), quote_ident(t)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let option = task
+            .option
+            .as_deref()
+            .filter(|o| self.maintenance_options(task.kind).contains(o));
+        let word = task.kind.word();
+        Some(match option {
+            Some("LOCAL") => format!("{word} LOCAL TABLE {list}"),
+            Some(option) => format!("{word} TABLE {list} {option}"),
+            None => format!("{word} TABLE {list}"),
+        })
+    }
+
+    fn maintenance_options(&self, kind: MaintenanceKind) -> &'static [&'static str] {
+        match kind {
+            MaintenanceKind::Analyze | MaintenanceKind::Optimize => &["LOCAL"],
+            MaintenanceKind::Check => &[
+                "QUICK",
+                "FAST",
+                "MEDIUM",
+                "EXTENDED",
+                "CHANGED",
+                "FOR UPGRADE",
+            ],
+            MaintenanceKind::Repair => &["QUICK", "EXTENDED", "USE_FRM"],
+        }
+    }
+
+    fn search_columns(&self, database: &str) -> Option<String> {
+        Some(format!(
+            "SELECT c.TABLE_NAME, c.COLUMN_NAME, c.DATA_TYPE FROM information_schema.COLUMNS c \
+             JOIN information_schema.TABLES t ON t.TABLE_SCHEMA = c.TABLE_SCHEMA \
+             AND t.TABLE_NAME = c.TABLE_NAME \
+             WHERE c.TABLE_SCHEMA = {} AND t.TABLE_TYPE = 'BASE TABLE' \
+             ORDER BY c.TABLE_NAME, c.ORDINAL_POSITION",
+            literal(&Value::Text(database.to_owned()))
+        ))
+    }
+
+    /// Texts with a backslash are written in hex, which is a binary string:
+    /// converted back to text, they compare as text.
+    fn search_match(&self, column: &str, text: &str, matching: SearchMatch) -> String {
+        let text_literal = |text: &str| {
+            let quoted = literal(&Value::Text(text.to_owned()));
+            if quoted.starts_with("X'") {
+                format!("CONVERT({quoted} USING utf8mb4)")
+            } else {
+                quoted
+            }
+        };
+        match matching {
+            SearchMatch::Exact => format!("{column} = {}", text_literal(text)),
+            SearchMatch::Regex => format!("{column} REGEXP {}", text_literal(text)),
+            SearchMatch::Contains | SearchMatch::StartsWith => format!(
+                "{column} LIKE {} ESCAPE '!'",
+                text_literal(&like_pattern(text, matching))
+            ),
+        }
+    }
+
+    fn parse_object(&self, kind: ObjectKind, create: &str) -> Option<ObjectDesign> {
+        crate::objects::parse(kind, create)
+    }
+
+    fn object_statements(
+        &self,
+        database: &str,
+        original: Option<&ObjectDesign>,
+        design: &ObjectDesign,
+    ) -> ObjectStatements {
+        crate::objects::statements(database, original, design)
+    }
+
+    fn users(&self) -> Option<&'static dyn UserDialect> {
+        Some(&crate::users::MySqlUsers)
     }
 
     fn kill(&self, id: u64, query_only: bool) -> Option<String> {

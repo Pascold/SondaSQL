@@ -134,7 +134,7 @@ pub struct DesignProblem {
 }
 
 impl DesignProblem {
-    fn new(key: &'static str, args: &[(&'static str, &str)]) -> Self {
+    pub(crate) fn new(key: &'static str, args: &[(&'static str, &str)]) -> Self {
         Self {
             key,
             args: args.iter().map(|(k, v)| (*k, (*v).to_owned())).collect(),

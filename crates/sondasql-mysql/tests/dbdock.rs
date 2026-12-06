@@ -20,6 +20,8 @@ struct Target {
     database: String,
     user: String,
     password: String,
+    /// The password of `root`, if DBDock has one.
+    admin_password: Option<String>,
 }
 
 fn dbdock_config() -> PathBuf {
@@ -66,6 +68,11 @@ fn target(engine: &str) -> Target {
         database: text("database"),
         user: text("user"),
         password: text("password"),
+        admin_password: db
+            .get("admin_password")
+            .and_then(toml::Value::as_str)
+            .filter(|p| !p.is_empty())
+            .map(str::to_owned),
     }
 }
 
@@ -1067,7 +1074,7 @@ async fn tool_statements_run(engine: &str) {
     };
     for operation in [empty, drop] {
         connection
-            .execute(&operation.statement(dialect), 1)
+            .execute(&operation.statements(dialect)[0], 1)
             .await
             .unwrap_or_else(|e| panic!("{operation:?}: {e}"));
     }
@@ -1077,7 +1084,7 @@ async fn tool_statements_run(engine: &str) {
         database: "sondasql_tools_db".into(),
     };
     if connection
-        .execute(&create.statement(dialect), 1)
+        .execute(&create.statements(dialect)[0], 1)
         .await
         .is_ok()
     {
@@ -1085,7 +1092,7 @@ async fn tool_statements_run(engine: &str) {
             database: "sondasql_tools_db".into(),
         };
         connection
-            .execute(&drop.statement(dialect), 1)
+            .execute(&drop.statements(dialect)[0], 1)
             .await
             .expect("drop database");
     }
@@ -1373,4 +1380,565 @@ async fn mariadb_table_designer_round_trip() {
 #[ignore = "needs the DBDock MySQL database"]
 async fn mysql_table_designer_round_trip() {
     table_designer_round_trip("mysql").await;
+}
+
+/// The rows of the first result of `sql`.
+async fn rows_of(
+    c: &mut dyn sondasql_core::Connection,
+    sql: &str,
+) -> Vec<Vec<sondasql_core::Value>> {
+    let outcome = c
+        .execute(sql, 10_000)
+        .await
+        .unwrap_or_else(|e| panic!("{sql}\n{e}"));
+    match outcome.into_iter().next() {
+        Some(sondasql_core::QueryOutcome::Rows { rows, .. }) => rows.rows,
+        other => panic!("{sql}: {other:?}"),
+    }
+}
+
+fn text_of(value: &sondasql_core::Value) -> String {
+    use sondasql_core::Value;
+    match value {
+        Value::Text(s) | Value::Decimal(s) => s.clone(),
+        Value::Int(i) => i.to_string(),
+        Value::UInt(u) => u.to_string(),
+        Value::Bytes(b) => String::from_utf8_lossy(b).into_owned(),
+        other => format!("{other:?}"),
+    }
+}
+
+async fn run_all(c: &mut dyn sondasql_core::Connection, statements: &[String]) {
+    for sql in statements {
+        c.execute(sql, 100)
+            .await
+            .unwrap_or_else(|e| panic!("{sql}\n{e}"));
+    }
+}
+
+/// Root of a DBDock database, for what the test user may not do.
+fn root_params(target: &Target) -> Option<ConnectParams> {
+    let password = target.admin_password.clone()?;
+    Some(ConnectParams {
+        user: "root".into(),
+        password,
+        ..params(target, TlsMode::Disabled)
+    })
+}
+
+/// Copying and renaming tables, maintenance and finding text.
+async fn table_tools_run(engine: &str) {
+    use sondasql_core::maintenance::{Maintenance, MaintenanceKind};
+    use sondasql_core::search::{plan, SearchColumn, SearchColumns, SearchMatch, SearchOptions};
+    use sondasql_core::sql::templates::Operation;
+    use sondasql_core::PageQuery;
+
+    let target = target(engine);
+    let driver = MySqlDriver;
+    let dialect = driver.dialect();
+    let db = target.database.clone();
+    let mut c = driver
+        .connect(&params(&target, TlsMode::Disabled))
+        .await
+        .expect("connect");
+    run_all(
+        c.as_mut(),
+        &[
+            "DROP TABLE IF EXISTS tt_src".into(),
+            "DROP TABLE IF EXISTS tt_copy".into(),
+            "DROP TABLE IF EXISTS tt_moved".into(),
+            "CREATE TABLE tt_src (id INT PRIMARY KEY, name VARCHAR(30), note TEXT, n INT, \
+             twice INT AS (n * 2) VIRTUAL)"
+                .into(),
+            "INSERT INTO tt_src (id, name, note, n) VALUES (1, 'Zoë 50%_off', NULL, 7), \
+             (2, 'back\\\\slash', 'it''s here', 8), (3, 'plain', 'other', 50)"
+                .into(),
+        ],
+    )
+    .await;
+
+    // A copy with its rows, but not the generated column's values.
+    let copy = Operation::CopyTable {
+        database: db.clone(),
+        table: "tt_src".into(),
+        name: "tt_copy".into(),
+        data: true,
+        columns: ["id", "name", "note", "n"].map(String::from).to_vec(),
+    };
+    run_all(c.as_mut(), &copy.statements(dialect)).await;
+    let rename = Operation::RenameTable {
+        database: db.clone(),
+        table: "tt_copy".into(),
+        name: "tt_moved".into(),
+    };
+    run_all(c.as_mut(), &rename.statements(dialect)).await;
+    let counted = rows_of(c.as_mut(), "SELECT COUNT(*), SUM(twice) FROM tt_moved").await;
+    assert_eq!(text_of(&counted[0][0]), "3");
+    assert_eq!(text_of(&counted[0][1]), "130");
+
+    let tables = ["tt_src".to_owned(), "tt_moved".to_owned()];
+    for kind in MaintenanceKind::ALL {
+        let options = dialect.maintenance_options(kind);
+        for option in std::iter::once(None).chain(options.iter().map(|o| Some(*o))) {
+            let task = Maintenance {
+                kind,
+                option: option.map(str::to_owned),
+            };
+            let sql = dialect.maintenance(&db, &tables, &task).expect("statement");
+            // MySQL 8 gives `OPTIMIZE LOCAL` a privilege of its own, which
+            // the test user does not have.
+            match c.execute(&sql, 100).await {
+                Err(Error::Server { code: 1227, .. }) if option == Some("LOCAL") => continue,
+                Err(e) => panic!("{sql}\n{e}"),
+                Ok(_) => {}
+            }
+            let rows = rows_of(c.as_mut(), &sql).await;
+            assert!(rows.len() >= 2, "{sql}: {rows:?}");
+        }
+    }
+
+    let columns: Vec<SearchColumn> =
+        rows_of(c.as_mut(), &dialect.search_columns(&db).expect("columns"))
+            .await
+            .iter()
+            .map(|row| SearchColumn {
+                table: text_of(&row[0]),
+                column: text_of(&row[1]),
+                data_type: text_of(&row[2]),
+            })
+            .filter(|c| tables.contains(&c.table))
+            .collect();
+    let cases = [
+        ("50%_", SearchMatch::Contains, SearchColumns::Text, 1),
+        ("back\\slash", SearchMatch::Contains, SearchColumns::Text, 1),
+        ("zo", SearchMatch::StartsWith, SearchColumns::Text, 1),
+        ("PLAIN", SearchMatch::Exact, SearchColumns::Text, 1),
+        ("^it", SearchMatch::Regex, SearchColumns::Text, 1),
+        ("50", SearchMatch::Exact, SearchColumns::Text, 0),
+        ("50", SearchMatch::Exact, SearchColumns::All, 1),
+        ("14", SearchMatch::Exact, SearchColumns::All, 1),
+        ("e", SearchMatch::Contains, SearchColumns::Text, 3),
+    ];
+    for (text, matching, scope, expected) in cases {
+        let options = SearchOptions {
+            text: text.into(),
+            matching,
+            columns: scope,
+        };
+        let searches = plan(dialect, &db, &columns, &options);
+        assert_eq!(searches.len(), 2, "{text}");
+        for search in &searches {
+            let rows = rows_of(c.as_mut(), &search.statement).await;
+            assert_eq!(
+                text_of(&rows[0][0]),
+                expected.to_string(),
+                "{}",
+                search.statement
+            );
+            // The condition filters the Data tab the same way.
+            let page = c
+                .select_page(&PageQuery {
+                    database: db.clone(),
+                    table: search.table.clone(),
+                    filter: Some(search.condition.clone()),
+                    order: None,
+                    offset: 0,
+                    limit: 100,
+                })
+                .await
+                .expect("filtered page");
+            assert_eq!(page.rows.rows.len(), expected, "{}", search.condition);
+        }
+    }
+    run_all(
+        c.as_mut(),
+        &["DROP TABLE tt_src".into(), "DROP TABLE tt_moved".into()],
+    )
+    .await;
+    c.close().await.expect("close");
+}
+
+#[tokio::test]
+#[ignore = "needs the DBDock MariaDB database"]
+async fn mariadb_table_tools_run() {
+    table_tools_run("mariadb").await;
+}
+
+#[tokio::test]
+#[ignore = "needs the DBDock MySQL database"]
+async fn mysql_table_tools_run() {
+    table_tools_run("mysql").await;
+}
+
+/// Views, routines and triggers made, read back, changed and renamed with
+/// the statements of their editor.
+async fn object_editors_round_trip(engine: &str) {
+    use sondasql_core::objects::{new_object, Parameter};
+
+    let target = target(engine);
+    let Some(root) = root_params(&target) else {
+        eprintln!("{engine}: no root password in DBDock, skipped");
+        return;
+    };
+    let driver = MySqlDriver;
+    let dialect = driver.dialect();
+    let db = target.database.clone();
+    let mut c = driver.connect(&root).await.expect("connect as root");
+    let mut setup: Vec<String> = [
+        "DROP TABLE IF EXISTS oe_items",
+        "DROP VIEW IF EXISTS oe_v",
+        "DROP VIEW IF EXISTS oe_v2",
+        "DROP PROCEDURE IF EXISTS oe_p",
+        "DROP FUNCTION IF EXISTS oe_f",
+        "DROP FUNCTION IF EXISTS oe_f2",
+    ]
+    .map(String::from)
+    .to_vec();
+    setup.push(
+        "CREATE TABLE oe_items (id INT PRIMARY KEY, name VARCHAR(20), n INT NOT NULL DEFAULT 0)"
+            .into(),
+    );
+    run_all(c.as_mut(), &setup).await;
+
+    let mut view = new_object(ObjectKind::View, "");
+    view.name = "oe_v".into();
+    view.body = "SELECT id, name FROM oe_items WHERE n >= 0".into();
+    view.security = "INVOKER".into();
+    view.check_option = "CASCADED".into();
+    let mut procedure = new_object(ObjectKind::Procedure, "");
+    procedure.name = "oe_p".into();
+    procedure.parameters = vec![
+        Parameter {
+            mode: "IN".into(),
+            name: "p_name".into(),
+            data_type: "varchar(20)".into(),
+        },
+        Parameter {
+            mode: "OUT".into(),
+            name: "p_count".into(),
+            data_type: "int".into(),
+        },
+    ];
+    procedure.comment = "It's a test".into();
+    procedure.data_access = "MODIFIES SQL DATA".into();
+    procedure.body = "BEGIN\n  INSERT INTO oe_items (id, name) VALUES (100, p_name);\n  \
+                      SELECT COUNT(*) INTO p_count FROM oe_items;\nEND"
+        .into();
+    let mut function = new_object(ObjectKind::Function, "");
+    function.name = "oe_f".into();
+    function.parameters = vec![Parameter {
+        mode: String::new(),
+        name: "n".into(),
+        data_type: "int".into(),
+    }];
+    function.returns = "varchar(30)".into();
+    function.deterministic = true;
+    function.body = "RETURN CONCAT('n=', n)".into();
+    let mut trigger = new_object(ObjectKind::Trigger, "oe_items");
+    trigger.name = "oe_t".into();
+    trigger.body = "SET NEW.n = NEW.n + 1".into();
+
+    for design in [&view, &procedure, &function, &trigger] {
+        let plan = dialect.object_statements(&db, None, design);
+        run_all(c.as_mut(), &plan.statements).await;
+    }
+    let objects = c.list_objects(&db).await.expect("objects");
+    for (kind, name) in [
+        (ObjectKind::View, "oe_v"),
+        (ObjectKind::Procedure, "oe_p"),
+        (ObjectKind::Function, "oe_f"),
+        (ObjectKind::Trigger, "oe_t"),
+    ] {
+        assert!(
+            objects.iter().any(|o| o.kind == kind && o.name == name),
+            "{kind:?} {name}"
+        );
+    }
+
+    async fn parsed(
+        c: &mut dyn sondasql_core::Connection,
+        dialect: &dyn sondasql_core::edit::Dialect,
+        db: &str,
+        kind: ObjectKind,
+        name: &str,
+    ) -> sondasql_core::objects::ObjectDesign {
+        let create = c
+            .create_statement(db, name, kind)
+            .await
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        dialect
+            .parse_object(kind, &create)
+            .unwrap_or_else(|| panic!("cannot read {create}"))
+    }
+
+    // Read back as made; unchanged, nothing runs.
+    let v = parsed(c.as_mut(), dialect, &db, ObjectKind::View, "oe_v").await;
+    assert_eq!(
+        (v.security.as_str(), v.check_option.as_str()),
+        ("INVOKER", "CASCADED")
+    );
+    assert!(v.body.to_lowercase().contains("from"), "{}", v.body);
+    assert!(dialect
+        .object_statements(&db, Some(&v), &v)
+        .statements
+        .is_empty());
+    let p = parsed(c.as_mut(), dialect, &db, ObjectKind::Procedure, "oe_p").await;
+    assert_eq!(p.parameters, procedure.parameters);
+    assert_eq!(p.comment, "It's a test");
+    assert_eq!(p.data_access, "MODIFIES SQL DATA");
+    assert_eq!(p.body, procedure.body);
+    let f = parsed(c.as_mut(), dialect, &db, ObjectKind::Function, "oe_f").await;
+    assert!(f.deterministic);
+    assert!(f.returns.starts_with("varchar(30)"), "{}", f.returns);
+    assert_eq!(f.body, function.body);
+    let t = parsed(c.as_mut(), dialect, &db, ObjectKind::Trigger, "oe_t").await;
+    assert_eq!(
+        (t.timing.as_str(), t.event.as_str(), t.table.as_str()),
+        ("BEFORE", "INSERT", "oe_items")
+    );
+    assert_eq!(t.body, trigger.body);
+
+    // Changes: a view in place and renamed, a routine made again, a
+    // function renamed, a trigger made again.
+    let mut changed = v.clone();
+    changed.body = "SELECT id, name, n FROM oe_items".into();
+    changed.check_option = String::new();
+    run_all(
+        c.as_mut(),
+        &dialect
+            .object_statements(&db, Some(&v), &changed)
+            .statements,
+    )
+    .await;
+    let v = parsed(c.as_mut(), dialect, &db, ObjectKind::View, "oe_v").await;
+    assert!(v.body.contains("`n`"), "{}", v.body);
+    let mut renamed = v.clone();
+    renamed.name = "oe_v2".into();
+    run_all(
+        c.as_mut(),
+        &dialect
+            .object_statements(&db, Some(&v), &renamed)
+            .statements,
+    )
+    .await;
+    parsed(c.as_mut(), dialect, &db, ObjectKind::View, "oe_v2").await;
+    assert!(c
+        .create_statement(&db, "oe_v", ObjectKind::View)
+        .await
+        .is_err());
+
+    let mut changed = p.clone();
+    changed.body = "BEGIN\n  INSERT INTO oe_items (id, name) VALUES (200, p_name);\n  \
+                    SELECT COUNT(*) INTO p_count FROM oe_items;\nEND"
+        .into();
+    let plan = dialect.object_statements(&db, Some(&p), &changed);
+    assert!(plan.drops_first);
+    run_all(c.as_mut(), &plan.statements).await;
+    run_all(c.as_mut(), &["CALL oe_p('x', @count)".into()]).await;
+    let count = rows_of(
+        c.as_mut(),
+        "SELECT @count, (SELECT n FROM oe_items WHERE id = 200)",
+    )
+    .await;
+    assert_eq!(text_of(&count[0][0]), "1");
+    assert_eq!(text_of(&count[0][1]), "1", "the trigger adds one");
+
+    let mut renamed = f.clone();
+    renamed.name = "oe_f2".into();
+    run_all(
+        c.as_mut(),
+        &dialect
+            .object_statements(&db, Some(&f), &renamed)
+            .statements,
+    )
+    .await;
+    let answer = rows_of(c.as_mut(), "SELECT oe_f2(5)").await;
+    assert_eq!(text_of(&answer[0][0]), "n=5");
+
+    let mut changed = t.clone();
+    changed.body = "SET NEW.n = NEW.n + 10".into();
+    run_all(
+        c.as_mut(),
+        &dialect
+            .object_statements(&db, Some(&t), &changed)
+            .statements,
+    )
+    .await;
+    run_all(
+        c.as_mut(),
+        &["INSERT INTO oe_items (id, name) VALUES (300, 'y')".into()],
+    )
+    .await;
+    let n = rows_of(c.as_mut(), "SELECT n FROM oe_items WHERE id = 300").await;
+    assert_eq!(text_of(&n[0][0]), "10");
+
+    run_all(
+        c.as_mut(),
+        &[
+            "DROP VIEW oe_v2".into(),
+            "DROP PROCEDURE oe_p".into(),
+            "DROP FUNCTION oe_f2".into(),
+            "DROP TABLE oe_items".into(),
+        ],
+    )
+    .await;
+    c.close().await.expect("close");
+}
+
+#[tokio::test]
+#[ignore = "needs the DBDock MariaDB database"]
+async fn mariadb_object_editors_round_trip() {
+    object_editors_round_trip("mariadb").await;
+}
+
+#[tokio::test]
+#[ignore = "needs the DBDock MySQL database"]
+async fn mysql_object_editors_round_trip() {
+    object_editors_round_trip("mysql").await;
+}
+
+/// An account made, read back from its grants, changed and dropped with
+/// the statements of the user manager.
+async fn user_manager_round_trip(engine: &str) {
+    use sondasql_core::users::{statements, Account, Grant, GrantScope, UserDesign};
+
+    let target = target(engine);
+    let Some(root) = root_params(&target) else {
+        eprintln!("{engine}: no root password in DBDock, skipped");
+        return;
+    };
+    let driver = MySqlDriver;
+    let users = driver.dialect().users().expect("a user manager");
+    let db = target.database.clone();
+    let user = format!("sq_{engine}");
+    let mut c = driver.connect(&root).await.expect("connect as root");
+    run_all(
+        c.as_mut(),
+        &[
+            format!("DROP USER IF EXISTS '{user}'@'%'"),
+            format!("DROP USER IF EXISTS '{user}_2'@'%'"),
+            "DROP TABLE IF EXISTS um_items".into(),
+            "CREATE TABLE um_items (id INT PRIMARY KEY, name VARCHAR(20))".into(),
+        ],
+    )
+    .await;
+
+    let grant = |scope: GrantScope, privileges: &[&str]| Grant {
+        scope,
+        privileges: privileges.iter().map(|p| (*p).to_owned()).collect(),
+        grant_option: false,
+        kept: Vec::new(),
+    };
+    let database = GrantScope::Database {
+        database: db.clone(),
+    };
+    let table = GrantScope::Table {
+        database: db.clone(),
+        table: "um_items".into(),
+    };
+    let design = UserDesign {
+        user: user.clone(),
+        host: "%".into(),
+        password: Some("it's Pa55!".into()),
+        grants: vec![
+            grant(GrantScope::Global, &["PROCESS"]),
+            grant(database.clone(), &["SELECT", "INSERT"]),
+            grant(table.clone(), &["SELECT", "UPDATE"]),
+        ],
+        ..UserDesign::default()
+    };
+    let run = |list: Vec<sondasql_core::users::UserStatement>| -> Vec<String> {
+        list.into_iter().map(|s| s.run).collect()
+    };
+    run_all(c.as_mut(), &run(statements(users, None, &design))).await;
+
+    async fn read(
+        c: &mut dyn sondasql_core::Connection,
+        users: &dyn sondasql_core::users::UserDialect,
+        account: &Account,
+    ) -> UserDesign {
+        let lines: Vec<String> = rows_of(c, &users.show_grants(account))
+            .await
+            .iter()
+            .map(|row| text_of(&row[0]))
+            .collect();
+        users.parse_grants(account, &lines)
+    }
+    let account = design.account();
+    let loaded = read(c.as_mut(), users, &account).await;
+    let privileges = |d: &UserDesign, scope: &GrantScope| -> Vec<String> {
+        d.grants
+            .iter()
+            .find(|g| &g.scope == scope)
+            .map(|g| g.privileges.clone())
+            .unwrap_or_default()
+    };
+    assert_eq!(privileges(&loaded, &GrantScope::Global), ["PROCESS"]);
+    assert_eq!(privileges(&loaded, &database), ["SELECT", "INSERT"]);
+    assert_eq!(privileges(&loaded, &table), ["SELECT", "UPDATE"]);
+    assert!(statements(users, Some(&loaded), &loaded).is_empty());
+    let login = |user: &str, password: &str| ConnectParams {
+        user: user.into(),
+        password: password.into(),
+        ..params(&target, TlsMode::Unverified)
+    };
+    driver
+        .connect(&login(&user, "it's Pa55!"))
+        .await
+        .expect("the new account logs in")
+        .close()
+        .await
+        .expect("close");
+    let accounts = rows_of(c.as_mut(), users.list_accounts()).await;
+    assert!(accounts.iter().any(|row| text_of(&row[0]) == user));
+
+    // Renamed, a new password, a privilege less, one more and the grant
+    // option on the database; the table's grant goes.
+    let mut changed = loaded.clone();
+    changed.user = format!("{user}_2");
+    changed.password = Some("second".into());
+    changed.grants = vec![
+        grant(GrantScope::Global, &["PROCESS"]),
+        Grant {
+            grant_option: true,
+            ..grant(database.clone(), &["SELECT", "DELETE"])
+        },
+    ];
+    run_all(c.as_mut(), &run(statements(users, Some(&loaded), &changed))).await;
+    let reloaded = read(c.as_mut(), users, &changed.account()).await;
+    assert_eq!(privileges(&reloaded, &database), ["SELECT", "DELETE"]);
+    assert!(reloaded
+        .grants
+        .iter()
+        .any(|g| g.scope == database && g.grant_option));
+    assert!(privileges(&reloaded, &table).is_empty());
+    driver
+        .connect(&login(&changed.user, "second"))
+        .await
+        .expect("the new password works")
+        .close()
+        .await
+        .expect("close");
+
+    run_all(
+        c.as_mut(),
+        &[
+            users.drop_user(&changed.account()),
+            "DROP TABLE um_items".into(),
+        ],
+    )
+    .await;
+    c.close().await.expect("close");
+}
+
+#[tokio::test]
+#[ignore = "needs the DBDock MariaDB database"]
+async fn mariadb_user_manager_round_trip() {
+    user_manager_round_trip("mariadb").await;
+}
+
+#[tokio::test]
+#[ignore = "needs the DBDock MySQL database"]
+async fn mysql_user_manager_round_trip() {
+    user_manager_round_trip("mysql").await;
 }
