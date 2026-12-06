@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.5] - 2026-12-06
+
+SondaSQL designs tables, edits views, procedures, functions and triggers,
+manages users and privileges, maintains and searches tables and keeps
+favorite queries; sessions can be colored or read-only, a cell filters
+the Data tab, and Ctrl+E explains a statement.
+
 ### Added
 
 - **Filter from a cell** in the Data tab: the right-click menu shows the
@@ -353,7 +360,8 @@ Everything SondaSQL could do before is still there.
 - Release builds for Windows x86_64, Linux x86_64 and macOS (x86_64,
   aarch64) with SHA-256 checksums and build provenance attestations.
 
-[Unreleased]: https://github.com/Pascold/SondaSQL/compare/v0.2.4...HEAD
+[Unreleased]: https://github.com/Pascold/SondaSQL/compare/v0.2.5...HEAD
+[0.2.5]: https://github.com/Pascold/SondaSQL/compare/v0.2.4...v0.2.5
 [0.2.4]: https://github.com/Pascold/SondaSQL/compare/v0.2.3...v0.2.4
 [0.2.3]: https://github.com/Pascold/SondaSQL/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/Pascold/SondaSQL/compare/v0.2.1...v0.2.2
