@@ -202,6 +202,10 @@ pub enum Operation {
         database: String,
         name: String,
     },
+    DropEvent {
+        database: String,
+        name: String,
+    },
 }
 
 impl Operation {
@@ -244,6 +248,9 @@ impl Operation {
             Self::DropTrigger { database, name } => {
                 vec![format!("DROP TRIGGER {}", qualified(database, name))]
             }
+            Self::DropEvent { database, name } => {
+                vec![format!("DROP EVENT {}", qualified(database, name))]
+            }
         }
     }
 
@@ -260,7 +267,8 @@ impl Operation {
             | Self::RenameTable { .. }
             | Self::CopyTable { .. }
             | Self::DropRoutine { .. }
-            | Self::DropTrigger { .. } => None,
+            | Self::DropTrigger { .. }
+            | Self::DropEvent { .. } => None,
         }
     }
 }

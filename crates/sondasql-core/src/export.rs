@@ -102,12 +102,102 @@ pub fn inserts(
     text
 }
 
+/// `result` as a JSON array with one object per row, one row per line.
+/// Numbers stay numbers, bytes are `0x…` hex, NULL is `null`; a column
+/// name that comes twice gets `_2`, `_3`, … so every key is kept.
+pub fn json(result: &ResultSet) -> String {
+    let mut keys: Vec<String> = Vec::with_capacity(result.columns.len());
+    for column in &result.columns {
+        let mut key = column.name.clone();
+        let mut n = 2;
+        while keys.contains(&key) {
+            key = format!("{}_{n}", column.name);
+            n += 1;
+        }
+        keys.push(key);
+    }
+    let keys: Vec<String> = keys.iter().map(|k| json_string(k)).collect();
+    let mut text = String::from("[");
+    for (k, row) in result.rows.iter().enumerate() {
+        text.push_str(if k == 0 { "\n  {" } else { ",\n  {" });
+        let fields: Vec<String> = row
+            .iter()
+            .zip(&keys)
+            .map(|(value, key)| format!("{key}: {}", json_value(value)))
+            .collect();
+        text.push_str(&fields.join(", "));
+        text.push('}');
+    }
+    text.push_str(if result.rows.is_empty() {
+        "]\n"
+    } else {
+        "\n]\n"
+    });
+    text
+}
+
+fn json_string(text: &str) -> String {
+    serde_json::Value::String(text.to_owned()).to_string()
+}
+
+fn json_value(value: &Value) -> String {
+    match value {
+        Value::Null => "null".into(),
+        Value::Int(v) => v.to_string(),
+        Value::UInt(v) => v.to_string(),
+        Value::Float(v) if v.is_finite() => v.to_string(),
+        Value::Float(_) => "null".into(),
+        // A decimal keeps all its digits as a JSON number.
+        Value::Decimal(s) if is_json_number(s) => s.clone(),
+        other => json_string(&other.to_text()),
+    }
+}
+
+/// A number as JSON writes it: no leading zeros, digits after a dot.
+fn is_json_number(s: &str) -> bool {
+    let digits = s.strip_prefix('-').unwrap_or(s);
+    let (whole, fraction) = digits.split_once('.').unwrap_or((digits, "0"));
+    !whole.is_empty()
+        && whole.chars().all(|c| c.is_ascii_digit())
+        && (whole == "0" || !whole.starts_with('0'))
+        && !fraction.is_empty()
+        && fraction.chars().all(|c| c.is_ascii_digit())
+}
+
+/// `result` as a Markdown table. `|` and `\` are escaped, line breaks
+/// become `<br>` and NULL is written as `NULL`.
+pub fn markdown(result: &ResultSet) -> String {
+    let cell = |text: &str| -> String {
+        let text = text
+            .replace('\\', "\\\\")
+            .replace('|', "\\|")
+            .replace("\r\n", "<br>")
+            .replace(['\n', '\r'], "<br>");
+        if text.is_empty() {
+            " ".into()
+        } else {
+            text
+        }
+    };
+    let line = |cells: Vec<String>| format!("| {} |\n", cells.join(" | "));
+    let mut text = line(result.columns.iter().map(|c| cell(&c.name)).collect());
+    text.push_str(&line(
+        result.columns.iter().map(|_| "---".to_owned()).collect(),
+    ));
+    for row in &result.rows {
+        text.push_str(&line(row.iter().map(|v| cell(&v.to_text())).collect()));
+    }
+    text
+}
+
 /// Export format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Format {
     Csv,
     Sql,
+    Json,
+    Markdown,
 }
 
 impl Format {
@@ -116,6 +206,8 @@ impl Format {
         match self {
             Format::Csv => "csv",
             Format::Sql => "sql",
+            Format::Json => "json",
+            Format::Markdown => "md",
         }
     }
 }
@@ -153,6 +245,8 @@ pub fn render(
 ) -> String {
     match options.format {
         Format::Csv => csv(result, &options.csv),
+        Format::Json => json(result),
+        Format::Markdown => markdown(result),
         Format::Sql => {
             let database = database.filter(|_| options.with_database);
             inserts(
@@ -168,7 +262,13 @@ pub fn render(
 
 /// A file name from a table name: letters, digits, `-`, `_` and `.`.
 pub fn file_name(table: &str, format: Format) -> String {
-    let base: String = table
+    safe_file_name(table, format.extension())
+}
+
+/// `name` with the extension `extension`, made safe as a file name: letters,
+/// digits, `-`, `_` and `.`; `export` when nothing is left.
+pub fn safe_file_name(name: &str, extension: &str) -> String {
+    let base: String = name
         .chars()
         .map(|c| {
             if c.is_alphanumeric() || "-_.".contains(c) {
@@ -183,7 +283,7 @@ pub fn file_name(table: &str, format: Format) -> String {
     } else {
         base
     };
-    format!("{base}.{}", format.extension())
+    format!("{base}.{extension}")
 }
 
 /// Writes an export to `path`.
@@ -319,6 +419,51 @@ mod tests {
             rows: vec![],
         };
         assert_eq!(inserts(&Plain, None, "t", &empty, 100), "");
+    }
+
+    #[test]
+    fn json_keeps_types_and_every_column() {
+        let mut result = result();
+        result.columns.push(Column {
+            name: "id".into(),
+            type_name: "DECIMAL".into(),
+        });
+        result.rows[0].push(Value::Decimal("-0.50".into()));
+        result.rows[1].push(Value::Bytes(vec![0, 255]));
+        result.rows[2].push(Value::Decimal("007".into()));
+        let text = json(&result);
+        assert_eq!(
+            text,
+            r#"[
+  {"id": 1, "note, text": "Zoë said \"hi\"", "id_2": -0.50},
+  {"id": 2, "note, text": null, "id_2": "0x00FF"},
+  {"id": 3, "note, text": "two\nlines;x", "id_2": "007"}
+]
+"#
+        );
+        let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(parsed[0]["id_2"], serde_json::json!(-0.5));
+        let empty = ResultSet {
+            columns: result.columns,
+            rows: vec![],
+        };
+        assert_eq!(json(&empty), "[]\n");
+    }
+
+    #[test]
+    fn markdown_tables() {
+        let mut result = result();
+        result.rows[1][1] = Value::Text(r"a|b \ c".into());
+        assert_eq!(
+            markdown(&result),
+            r#"| id | note, text |
+| --- | --- |
+| 1 | Zoë said "hi" |
+| 2 | a\|b \\ c |
+| 3 | two<br>lines;x |
+"#
+        );
+        assert_eq!(file_name("t", Format::Markdown), "t.md");
     }
 
     #[test]

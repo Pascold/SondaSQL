@@ -1,4 +1,4 @@
-//! Views, procedures, functions and triggers of MariaDB and MySQL for their
+//! Views, procedures, functions, triggers and events of MariaDB and MySQL for their
 //! editor: read from `SHOW CREATE`, written as `CREATE` statements.
 
 use sondasql_core::objects::{ObjectDesign, ObjectStatements, Parameter};
@@ -22,7 +22,7 @@ fn rest<'a>(create: &'a str, t: &Tokens, i: usize) -> &'a str {
     create[t.start(i).min(create.len())..].trim_end()
 }
 
-/// Reads the `CREATE` statement of a view, routine or trigger; `None` for
+/// Reads the `CREATE` statement of a view, routine, trigger or event; `None` for
 /// what the editor does not handle (MariaDB's aggregate functions, views
 /// with a column list).
 pub(crate) fn parse(kind: ObjectKind, create: &str) -> Option<ObjectDesign> {
@@ -31,6 +31,7 @@ pub(crate) fn parse(kind: ObjectKind, create: &str) -> Option<ObjectDesign> {
         ObjectKind::Procedure => "PROCEDURE",
         ObjectKind::Function => "FUNCTION",
         ObjectKind::Trigger => "TRIGGER",
+        ObjectKind::Event => "EVENT",
         ObjectKind::Table => return None,
     };
     let t = Tokens::new(create);
@@ -59,7 +60,13 @@ pub(crate) fn parse(kind: ObjectKind, create: &str) -> Option<ObjectDesign> {
                 while end < t.len()
                     && !matches!(
                         t.upper(end).as_str(),
-                        "SQL" | "VIEW" | "PROCEDURE" | "FUNCTION" | "TRIGGER" | "AGGREGATE"
+                        "SQL"
+                            | "VIEW"
+                            | "PROCEDURE"
+                            | "FUNCTION"
+                            | "TRIGGER"
+                            | "EVENT"
+                            | "AGGREGATE"
                     )
                 {
                     end += 1;
@@ -199,6 +206,55 @@ pub(crate) fn parse(kind: ObjectKind, create: &str) -> Option<ObjectDesign> {
             }
             d.body = rest(create, &t, i).to_owned();
         }
+        ObjectKind::Event => {
+            if t.upper(i) != "ON" || t.upper(i + 1) != "SCHEDULE" {
+                return None;
+            }
+            let start = i + 2;
+            let mut k = start;
+            while k < t.len()
+                && !(t.upper(k) == "ON" && t.upper(k + 1) == "COMPLETION")
+                && !matches!(t.upper(k).as_str(), "ENABLE" | "DISABLE" | "COMMENT" | "DO")
+            {
+                k += 1;
+            }
+            d.schedule = t.raw(start, k).to_owned();
+            i = k;
+            loop {
+                match (t.upper(i).as_str(), t.upper(i + 1).as_str()) {
+                    ("ON", "COMPLETION") if t.upper(i + 2) == "NOT" => {
+                        d.preserve = false;
+                        i += 4;
+                    }
+                    ("ON", "COMPLETION") => {
+                        d.preserve = true;
+                        i += 3;
+                    }
+                    ("ENABLE", _) => {
+                        d.status = "ENABLE".into();
+                        i += 1;
+                    }
+                    ("DISABLE", "ON") => {
+                        d.status = format!("DISABLE ON {}", t.upper(i + 2));
+                        i += 3;
+                    }
+                    ("DISABLE", _) => {
+                        d.status = "DISABLE".into();
+                        i += 1;
+                    }
+                    ("COMMENT", _) => {
+                        d.comment = unquote_string(t.text(i + 1));
+                        i += 2;
+                    }
+                    ("DO", _) => {
+                        i += 1;
+                        break;
+                    }
+                    _ => return None,
+                }
+            }
+            d.body = rest(create, &t, i).to_owned();
+        }
         ObjectKind::Table => return None,
     }
     Some(d)
@@ -290,7 +346,53 @@ pub(crate) fn create(database: &str, d: &ObjectDesign, replace: bool) -> String 
                 d.body.trim()
             ));
         }
+        ObjectKind::Event => {
+            if !definer.is_empty() {
+                s.push_str(&format!(" DEFINER = {definer}"));
+            }
+            s.push_str(&format!(" EVENT {}", qualified(database, &d.name)));
+            s.push_str(&event_clauses(d, None, false));
+        }
     }
+    s
+}
+
+/// What follows the name of an event in `CREATE EVENT` and `ALTER EVENT`.
+/// `rename` is the new name of an event that is altered; an altered event
+/// always gets its comment, so an empty one clears the old.
+fn event_clauses(d: &ObjectDesign, rename: Option<String>, altered: bool) -> String {
+    let mut s = format!(" ON SCHEDULE {}", d.schedule.trim());
+    s.push_str(if d.preserve {
+        "\nON COMPLETION PRESERVE"
+    } else {
+        "\nON COMPLETION NOT PRESERVE"
+    });
+    if let Some(name) = rename {
+        s.push_str(&format!("\nRENAME TO {name}"));
+    }
+    let status = if d.status.is_empty() {
+        "ENABLE"
+    } else {
+        &d.status
+    };
+    s.push_str(&format!("\n{status}"));
+    if !d.comment.is_empty() || altered {
+        s.push_str(&format!("\nCOMMENT {}", quote_text(&d.comment)));
+    }
+    s.push_str(&format!("\nDO {}", d.body.trim()));
+    s
+}
+
+/// `ALTER EVENT`, which changes an event in place, also its name.
+fn alter_event(database: &str, original: &ObjectDesign, d: &ObjectDesign) -> String {
+    let mut s = String::from("ALTER");
+    let definer = d.definer.trim();
+    if !definer.is_empty() {
+        s.push_str(&format!(" DEFINER = {definer}"));
+    }
+    s.push_str(&format!(" EVENT {}", qualified(database, &original.name)));
+    let rename = (original.name != d.name).then(|| qualified(database, &d.name));
+    s.push_str(&event_clauses(d, rename, true));
     s
 }
 
@@ -300,6 +402,7 @@ fn drop(database: &str, d: &ObjectDesign) -> String {
         ObjectKind::Procedure => "PROCEDURE",
         ObjectKind::Function => "FUNCTION",
         ObjectKind::Trigger => "TRIGGER",
+        ObjectKind::Event => "EVENT",
     };
     format!("DROP {word} {}", qualified(database, &d.name))
 }
@@ -323,6 +426,10 @@ pub(crate) fn statements(
     }
     let renamed = original.name != design.name;
     match (design.kind, renamed) {
+        (ObjectKind::Event, _) => ObjectStatements {
+            statements: vec![alter_event(database, original, design)],
+            drops_first: false,
+        },
         (ObjectKind::View, false) => ObjectStatements {
             statements: vec![create(database, design, true)],
             drops_first: false,
@@ -445,6 +552,45 @@ mod tests {
             super::create("db", &d, false),
             "CREATE DEFINER = `root`@`%` TRIGGER `db`.`before_item` BEFORE INSERT ON `db`.`items` \
              FOR EACH ROW\nSET NEW.name = TRIM(NEW.name)"
+        );
+    }
+
+    #[test]
+    fn an_event_is_read_and_altered() {
+        let create = "CREATE DEFINER=`root`@`%` EVENT `nightly` ON SCHEDULE EVERY 1 DAY \
+                      STARTS '2026-12-08 02:00:00' ON COMPLETION PRESERVE DISABLE ON SLAVE \
+                      COMMENT 'It''s nightly' DO DELETE FROM logs WHERE at < NOW() - INTERVAL 30 DAY";
+        let d = parse(ObjectKind::Event, create).unwrap();
+        assert_eq!(d.name, "nightly");
+        assert_eq!(d.schedule, "EVERY 1 DAY STARTS '2026-12-08 02:00:00'");
+        assert!(d.preserve);
+        assert_eq!(d.status, "DISABLE ON SLAVE");
+        assert_eq!(d.comment, "It's nightly");
+        assert_eq!(
+            d.body,
+            "DELETE FROM logs WHERE at < NOW() - INTERVAL 30 DAY"
+        );
+        let written = super::create("db", &d, false);
+        assert_eq!(parse(ObjectKind::Event, &written).unwrap(), d);
+
+        let plain = parse(
+            ObjectKind::Event,
+            "CREATE EVENT e ON SCHEDULE AT CURRENT_TIMESTAMP + INTERVAL 1 HOUR \
+             ON COMPLETION NOT PRESERVE ENABLE DO SELECT 1",
+        )
+        .unwrap();
+        assert!(!plain.preserve);
+        let mut changed = plain.clone();
+        changed.name = "f".into();
+        changed.status = "DISABLE".into();
+        let plan = statements("db", Some(&plain), &changed);
+        assert!(!plan.drops_first);
+        assert_eq!(
+            plan.statements,
+            [
+                "ALTER EVENT `db`.`e` ON SCHEDULE AT CURRENT_TIMESTAMP + INTERVAL 1 HOUR\n\
+              ON COMPLETION NOT PRESERVE\nRENAME TO `db`.`f`\nDISABLE\nCOMMENT ''\nDO SELECT 1"
+            ]
         );
     }
 

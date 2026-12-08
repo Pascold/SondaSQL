@@ -198,6 +198,8 @@ const ROUTINES_SQL: &str = "SELECT ROUTINE_NAME, ROUTINE_TYPE FROM information_s
      WHERE ROUTINE_SCHEMA = ? ORDER BY ROUTINE_NAME";
 const TRIGGERS_SQL: &str = "SELECT TRIGGER_NAME FROM information_schema.TRIGGERS \
      WHERE TRIGGER_SCHEMA = ? ORDER BY TRIGGER_NAME";
+const EVENTS_SQL: &str = "SELECT EVENT_NAME FROM information_schema.EVENTS \
+     WHERE EVENT_SCHEMA = ? ORDER BY EVENT_NAME";
 
 /// Kind of a row of `information_schema.TABLES` (`BASE TABLE`, `VIEW`,
 /// `SYSTEM VIEW`, MariaDB's `SEQUENCE`, ...).
@@ -219,13 +221,14 @@ fn routine_kind(routine_type: &str) -> Option<ObjectKind> {
     }
 }
 
-/// Tables and views first, then routines, then triggers; each group by
-/// name.
+/// Tables and views first, then routines, triggers and events; each group
+/// by name.
 fn sort_objects(objects: &mut [DbObject]) {
     let group = |kind: ObjectKind| match kind {
         ObjectKind::Table | ObjectKind::View => 0,
         ObjectKind::Procedure | ObjectKind::Function => 1,
         ObjectKind::Trigger => 2,
+        ObjectKind::Event => 3,
     };
     objects.sort_by(|a, b| {
         (group(a.kind), a.name.to_lowercase()).cmp(&(group(b.kind), b.name.to_lowercase()))
@@ -266,6 +269,11 @@ impl Connection for MySqlConnection {
                 .exec(TRIGGERS_SQL, (database,))
                 .await
                 .map_err(|e| map_error(e, &self.address))?;
+            let events: Vec<String> = self
+                .conn
+                .exec(EVENTS_SQL, (database,))
+                .await
+                .map_err(|e| map_error(e, &self.address))?;
             let mut objects: Vec<DbObject> = tables
                 .into_iter()
                 .map(|(name, kind)| DbObject {
@@ -278,6 +286,10 @@ impl Connection for MySqlConnection {
                 .chain(triggers.into_iter().map(|name| DbObject {
                     name,
                     kind: ObjectKind::Trigger,
+                }))
+                .chain(events.into_iter().map(|name| DbObject {
+                    name,
+                    kind: ObjectKind::Event,
                 }))
                 .collect();
             sort_objects(&mut objects);

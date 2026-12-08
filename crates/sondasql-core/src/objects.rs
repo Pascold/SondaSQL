@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 use crate::design::DesignProblem;
 use crate::ObjectKind;
 
-/// A view, routine or trigger. Fields that do not belong to its kind stay
-/// empty.
+/// A view, routine, trigger or event. Fields that do not belong to its kind
+/// stay empty.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ObjectDesign {
@@ -42,7 +42,15 @@ pub struct ObjectDesign {
     pub event: String,
     /// Triggers: the table.
     pub table: String,
-    /// The `SELECT` of a view, the body of a routine or trigger.
+    /// Events: what follows `ON SCHEDULE`, such as `EVERY 1 DAY STARTS …`
+    /// or `AT CURRENT_TIMESTAMP + INTERVAL 1 HOUR`.
+    pub schedule: String,
+    /// Events: kept after their last run (`ON COMPLETION PRESERVE`).
+    pub preserve: bool,
+    /// Events: `ENABLE`, `DISABLE` or `DISABLE ON SLAVE`; empty for the
+    /// default (enabled).
+    pub status: String,
+    /// The `SELECT` of a view, the body of a routine, trigger or event.
     pub body: String,
 }
 
@@ -88,6 +96,11 @@ pub fn new_object(kind: ObjectKind, table: &str) -> ObjectDesign {
             design.table = table.to_owned();
             design.body = "BEGIN\n  \nEND".into();
         }
+        ObjectKind::Event => {
+            design.schedule = "EVERY 1 DAY".into();
+            design.status = "ENABLE".into();
+            design.body = "BEGIN\n  \nEND".into();
+        }
     }
     design
 }
@@ -107,6 +120,9 @@ pub fn problems(design: &ObjectDesign) -> Vec<DesignProblem> {
         }
         ObjectKind::Trigger if design.table.trim().is_empty() => {
             out.push(DesignProblem::new("objects.problem_table", &[]));
+        }
+        ObjectKind::Event if design.schedule.trim().is_empty() => {
+            out.push(DesignProblem::new("objects.problem_schedule", &[]));
         }
         _ => {}
     }
@@ -160,6 +176,7 @@ mod tests {
             ObjectKind::Procedure,
             ObjectKind::Function,
             ObjectKind::Trigger,
+            ObjectKind::Event,
         ] {
             let mut design = new_object(kind, "orders");
             let keys: Vec<_> = problems(&design).iter().map(|p| p.key).collect();

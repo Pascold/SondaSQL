@@ -218,7 +218,10 @@ impl Export<'_> {
                 .filter(|o| {
                     matches!(
                         o.kind,
-                        ObjectKind::Procedure | ObjectKind::Function | ObjectKind::Trigger
+                        ObjectKind::Procedure
+                            | ObjectKind::Function
+                            | ObjectKind::Trigger
+                            | ObjectKind::Event
                     )
                 })
                 .cloned()
@@ -299,6 +302,7 @@ impl Export<'_> {
             let word = match routine.kind {
                 ObjectKind::Procedure => "PROCEDURE",
                 ObjectKind::Trigger => "TRIGGER",
+                ObjectKind::Event => "EVENT",
                 _ => "FUNCTION",
             };
             write!(

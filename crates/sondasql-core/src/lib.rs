@@ -177,6 +177,8 @@ pub enum ObjectKind {
     Procedure,
     Function,
     Trigger,
+    /// A statement the server runs on a schedule (MySQL and MariaDB events).
+    Event,
 }
 
 /// A table, view or routine inside a database.

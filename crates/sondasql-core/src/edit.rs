@@ -491,7 +491,7 @@ impl Edits {
 const MAX_TYPED_BYTES: usize = 64 * 1024;
 
 /// Types whose values are bytes, as drivers name them.
-fn is_binary_type(type_name: &str) -> bool {
+pub fn is_binary_type(type_name: &str) -> bool {
     ["BINARY", "VARBINARY", "BLOB", "BIT"]
         .iter()
         .any(|t| type_name.eq_ignore_ascii_case(t))

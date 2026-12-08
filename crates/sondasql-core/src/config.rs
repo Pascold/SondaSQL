@@ -116,6 +116,10 @@ pub struct Session {
     /// and imports are refused.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub read_only: bool,
+    /// The folder of the session manager it is listed in, such as
+    /// `Production`; empty for none.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub folder: String,
 }
 
 impl Default for Session {
@@ -133,6 +137,7 @@ impl Default for Session {
             save_password: true,
             color: String::new(),
             read_only: false,
+            folder: String::new(),
         }
     }
 }
@@ -165,6 +170,7 @@ impl Session {
         let mut problems = Vec::new();
         let mut session = self.clone();
         session.name = session.name.trim().to_owned();
+        session.folder = session.folder.trim().to_owned();
         session.host = session.host.trim().to_owned();
         session.database = session.database.trim().to_owned();
         if !SESSION_COLORS.contains(&session.color.as_str()) {
@@ -514,17 +520,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn color_and_read_only_of_a_session() {
+    fn color_folder_and_read_only_of_a_session() {
         let session = Session {
             id: "p1".into(),
             name: "prod".into(),
             color: "red".into(),
             read_only: true,
+            folder: " Production ".into(),
             ..Session::default()
         };
         assert!(session.connect_params("").read_only);
         let checked = session.checked("3306").unwrap();
         assert_eq!(checked.color, "red");
+        assert_eq!(checked.folder, "Production");
         let odd = Session {
             color: "pink".into(),
             ..checked.clone()
@@ -537,6 +545,7 @@ mod tests {
         let plain = AppConfig::from_toml("[[sessions]]\nid = \"a\"\nname = \"x\"\n").unwrap();
         assert!(!plain.sessions[0].read_only);
         assert_eq!(plain.sessions[0].color, "");
+        assert_eq!(plain.sessions[0].folder, "");
     }
 
     #[test]

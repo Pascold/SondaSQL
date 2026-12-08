@@ -117,6 +117,7 @@ pub(crate) fn show_create(kind: ObjectKind, qualified_name: &str) -> (String, &'
         ObjectKind::Procedure => ("PROCEDURE", "Create Procedure"),
         ObjectKind::Function => ("FUNCTION", "Create Function"),
         ObjectKind::Trigger => ("TRIGGER", "SQL Original Statement"),
+        ObjectKind::Event => ("EVENT", "Create Event"),
     };
     (format!("SHOW CREATE {what} {qualified_name}"), column)
 }

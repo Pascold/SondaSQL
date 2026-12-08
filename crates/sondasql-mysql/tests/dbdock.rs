@@ -1942,3 +1942,108 @@ async fn mariadb_user_manager_round_trip() {
 async fn mysql_user_manager_round_trip() {
     user_manager_round_trip("mysql").await;
 }
+
+/// An event made, read back, altered and renamed with the statements of
+/// its editor.
+async fn events_round_trip(engine: &str) {
+    use sondasql_core::objects::new_object;
+
+    let target = target(engine);
+    let Some(root) = root_params(&target) else {
+        eprintln!("{engine}: no root password in DBDock, skipped");
+        return;
+    };
+    let driver = MySqlDriver;
+    let dialect = driver.dialect();
+    let db = target.database.clone();
+    let mut c = driver.connect(&root).await.expect("connect as root");
+    run_all(
+        c.as_mut(),
+        &[
+            "DROP EVENT IF EXISTS ev_one".into(),
+            "DROP EVENT IF EXISTS ev_two".into(),
+        ],
+    )
+    .await;
+
+    let mut event = new_object(ObjectKind::Event, "");
+    event.name = "ev_one".into();
+    event.schedule = "EVERY 1 HOUR STARTS '2030-01-01 00:00:00'".into();
+    event.comment = "It's hourly".into();
+    event.body = "SELECT 1".into();
+    run_all(
+        c.as_mut(),
+        &dialect.object_statements(&db, None, &event).statements,
+    )
+    .await;
+    let objects = c.list_objects(&db).await.expect("objects");
+    assert!(objects
+        .iter()
+        .any(|o| o.kind == ObjectKind::Event && o.name == "ev_one"));
+
+    let create = c
+        .create_statement(&db, "ev_one", ObjectKind::Event)
+        .await
+        .expect("show create event");
+    let loaded = dialect
+        .parse_object(ObjectKind::Event, &create)
+        .unwrap_or_else(|| panic!("cannot read {create}"));
+    assert!(
+        loaded.schedule.starts_with("EVERY 1 HOUR"),
+        "{}",
+        loaded.schedule
+    );
+    assert_eq!(loaded.comment, "It's hourly");
+    assert_eq!(loaded.status, "ENABLE");
+    assert_eq!(loaded.body, "SELECT 1");
+    assert!(dialect
+        .object_statements(&db, Some(&loaded), &loaded)
+        .statements
+        .is_empty());
+
+    let mut changed = loaded.clone();
+    changed.name = "ev_two".into();
+    changed.status = "DISABLE".into();
+    changed.preserve = true;
+    changed.comment = String::new();
+    changed.schedule = "EVERY 2 DAY STARTS '2030-01-01 00:00:00'".into();
+    run_all(
+        c.as_mut(),
+        &dialect
+            .object_statements(&db, Some(&loaded), &changed)
+            .statements,
+    )
+    .await;
+    assert!(c
+        .create_statement(&db, "ev_one", ObjectKind::Event)
+        .await
+        .is_err());
+    let create = c
+        .create_statement(&db, "ev_two", ObjectKind::Event)
+        .await
+        .expect("renamed event");
+    let reloaded = dialect.parse_object(ObjectKind::Event, &create).unwrap();
+    assert!(
+        reloaded.schedule.starts_with("EVERY 2 DAY"),
+        "{}",
+        reloaded.schedule
+    );
+    assert_eq!(reloaded.status, "DISABLE");
+    assert!(reloaded.preserve);
+    assert_eq!(reloaded.comment, "");
+
+    run_all(c.as_mut(), &["DROP EVENT ev_two".into()]).await;
+    c.close().await.expect("close");
+}
+
+#[tokio::test]
+#[ignore = "needs the DBDock MariaDB database"]
+async fn mariadb_events_round_trip() {
+    events_round_trip("mariadb").await;
+}
+
+#[tokio::test]
+#[ignore = "needs the DBDock MySQL database"]
+async fn mysql_events_round_trip() {
+    events_round_trip("mysql").await;
+}
