@@ -33,8 +33,9 @@ and run it.
   duplicate and delete them. Passwords go to the system password store
   (Windows Credential Manager, macOS Keychain, Secret Service on Linux),
   never to a file. **Test connection** checks a session before you save it.
-- **Object tree**: server, databases, tables, views, procedures and
-  functions, loaded when a node is opened. **F5** refreshes the selected
+  Sessions can be put in folders, such as Production and Tests.
+- **Object tree**: server, databases, tables, views, procedures,
+  functions, triggers and events, loaded when a node is opened. **F5** refreshes the selected
   node. Several connections can be open at once. The server version and
   variant (MariaDB or MySQL) are shown on connect. A click shows a node in
   a preview tab that the next click replaces; a double click keeps it.
@@ -63,10 +64,11 @@ and run it.
   table's engine, collation and comment in place. Saving shows the
   `ALTER TABLE` or `CREATE TABLE` statements first and writes only what
   changed.
-- **Editors for views, procedures, functions and triggers** (their
+- **Editors for views, procedures, functions, triggers and events** (their
   Structure tab, or **New** on a database): the parts of the `CREATE`
   statement in fields (definer, SQL security, algorithm and check option,
-  parameters, return type, time, event and table of a trigger) and the
+  parameters, return type, time, event and table of a trigger, schedule
+  and status of an event) and the
   body in an SQL editor. Saving shows the statements first; if the server
   has to drop and make the object again and that fails, the old version
   comes back.
@@ -76,12 +78,15 @@ and run it.
   transaction. Binary values are typed as hex (`0x0AFF`). Tables without a
   primary key and views are read-only.
   Closing a tab or SondaSQL with unsaved changes asks first.
+- **Cell window** (Shift+Enter or the right-click menu): a long value
+  whole, JSON formatted and checked, binary values in hex; save a value to
+  a file, and in the Data tab edit it or load it from a file.
 - **Export**: the rows of the Data tab or a query result to CSV (comma,
-  semicolon or tab, optionally with a BOM for Excel) or SQL `INSERT`
-  statements, as a file or to the clipboard.
+  semicolon or tab, optionally with a BOM for Excel), SQL `INSERT`
+  statements, JSON or a Markdown table, as a file or to the clipboard.
 - **Operations from the tree**: new database, drop a database; rename,
   duplicate (with or without its rows), empty or drop a table; drop a view,
-  routine or trigger. The statement is shown first, and what deletes data
+  routine, trigger or event. The statement is shown first, and what deletes data
   asks for its name. **New query** on a table opens a ready
   `SELECT`, `INSERT`, `UPDATE` or `DELETE` by its primary key.
 - **Filter from a cell**: a right click on a value in the Data tab shows
@@ -248,6 +253,7 @@ says so in the status bar and keeps the old file as `config.toml.bak`.
 | **Ctrl+,** | Settings (language, theme) |
 | **Ctrl+Q** | Quit |
 | **Double-click**, **F2** or **Enter** on a cell | Edit it (Data tab); **Enter** keeps the text, **Esc** throws it away |
+| **Shift+Enter** on a cell | Open it in the cell window: the whole value, JSON or hex |
 
 On macOS, use **Cmd** instead of **Ctrl**.
 

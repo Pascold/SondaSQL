@@ -14,8 +14,11 @@ import { useApp } from "@/stores/app";
 
 type Message = { ok: boolean; text: string };
 
-/** Shown rows as CSV or `INSERT` statements, to a file or the clipboard.
- *  The choices stay for the next export. */
+/** How the formats are named on their buttons. */
+const FORMAT_NAMES = { csv: "CSV", sql: "SQL INSERT", json: "JSON", markdown: "Markdown" } as const;
+
+/** Shown rows as CSV, `INSERT` statements, JSON or Markdown, to a file or
+ *  the clipboard. The choices stay for the next export. */
 export function ExportDialog() {
   const { t, tf } = useI18n();
   const source = useApp((s) => s.exportSource);
@@ -76,7 +79,7 @@ export function ExportDialog() {
         <div className="grid grid-cols-[9rem_1fr] items-center gap-x-4 gap-y-3">
           <Label>{t("export.format")}</Label>
           <div className="flex rounded-md border p-0.5">
-            {(["csv", "sql"] as const).map((format) => (
+            {(["csv", "sql", "json", "markdown"] as const).map((format) => (
               <button
                 key={format}
                 type="button"
@@ -86,7 +89,7 @@ export function ExportDialog() {
                   options.format === format ? "bg-accent font-medium" : "text-muted-foreground hover:text-foreground",
                 )}
               >
-                {format === "csv" ? "CSV" : "SQL INSERT"}
+                {FORMAT_NAMES[format]}
               </button>
             ))}
           </div>
@@ -126,6 +129,11 @@ export function ExportDialog() {
                   hint={t("export.bom_hint")}
                 />
               </div>
+            </>
+          ) : options.format === "json" || options.format === "markdown" ? (
+            <>
+              <span />
+              <p className="text-xs text-muted-foreground">{t(`export.hint_${options.format}`)}</p>
             </>
           ) : (
             <>

@@ -18,7 +18,8 @@ export type Operation =
   /** A copy of `table`; `columns` are the ones whose values are copied. */
   | { kind: "copyTable"; database: string; table: string; name: string; data: boolean; columns: string[] }
   | { kind: "dropRoutine"; database: string; name: string; function: boolean }
-  | { kind: "dropTrigger"; database: string; name: string };
+  | { kind: "dropTrigger"; database: string; name: string }
+  | { kind: "dropEvent"; database: string; name: string };
 
 export interface OperationPlan {
   statements: string[];

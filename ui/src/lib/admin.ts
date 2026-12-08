@@ -62,6 +62,9 @@ export interface ObjectDesign {
   timing: string;
   event: string;
   table: string;
+  schedule: string;
+  preserve: boolean;
+  status: string;
   body: string;
 }
 

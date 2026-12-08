@@ -92,6 +92,8 @@ interface DataStore {
   /** True if the tab has unsaved changes. */
   hasEdits: (tab: string) => boolean;
   editCell: (tab: string, row: number, column: number, edit: CellEdit) => void;
+  /** Asks for a file and puts it in a cell. */
+  loadCellFile: (tab: string, row: number, column: number) => Promise<void>;
   addRow: (tab: string) => void;
   toggleDelete: (tab: string, rows: number[]) => void;
   discard: (tab: string) => void;
@@ -223,6 +225,16 @@ export const useData = create<DataStore>((set, get) => {
 
     editCell: (tab, row, column, change) => edit(tab, (id) => resultsApi.editCell(id, row, column, change)),
     addRow: (tab) => edit(tab, (id) => resultsApi.addRow(id)),
+    async loadCellFile(tab, row, column) {
+      const current = view(tab);
+      if (!current?.page || current.key.state !== "primary" || current.saving !== null) return;
+      try {
+        const edits = await resultsApi.cellLoadFile(current.page.result.id, row, column);
+        patch(tab, { edits, version: (view(tab)?.version ?? 0) + 1, saved: null, saveError: null });
+      } catch (error) {
+        showError(error);
+      }
+    },
     toggleDelete: (tab, rows) => edit(tab, (id) => resultsApi.toggleDelete(id, rows)),
     discard: (tab) => edit(tab, (id) => resultsApi.discard(id)),
 

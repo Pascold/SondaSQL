@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **View value…** (or **Shift+Enter**) on a cell opens it in a window: long
+  text whole, JSON formatted and checked (Format, Compact), binary values
+  in hex with their size. The value can be saved to a file; in the Data tab
+  it can be edited, set to NULL or loaded from a file.
+- Export to **JSON** (an array with one object per row) and to a
+  **Markdown** table, as a file or to the clipboard, next to CSV and SQL.
+- **Events** of MariaDB and MySQL in the tree, with **New > Event** on a
+  database and an editor for the schedule, status, completion, comment
+  and statement; saving runs `ALTER EVENT`, also to rename. Database
+  exports with routines write the events too.
+- **Folders** in the session manager: a session's folder, such as
+  Production, groups it in the list, and folders open and close.
+
 ### Fixed
 
 - The Foreign keys section of the table designer left the window black and

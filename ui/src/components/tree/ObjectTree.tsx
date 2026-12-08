@@ -1,5 +1,6 @@
 import {
   Activity,
+  CalendarClock,
   ChevronRight,
   Copy,
   Database,
@@ -210,7 +211,7 @@ function DatabaseRow({ conn, database }: { conn: number; database: DatabaseNode 
                 <TableProperties />
                 {t("design.menu_new_table")}
               </ContextMenuItem>
-              {(["view", "procedure", "function", "trigger"] as const).map((kind) => (
+              {(["view", "procedure", "function", "trigger", "event"] as const).map((kind) => (
                 <ContextMenuItem key={kind} onSelect={() => useTabs.getState().openNewObject(conn, database.name, kind)}>
                   {OBJECT_ICONS[kind]}
                   {t(`objects.menu_new_${kind}`)}
@@ -265,6 +266,7 @@ const OBJECT_ICONS: Record<ObjectKind, ReactNode> = {
   procedure: <SquareFunction className="size-3.5 text-muted-foreground" />,
   function: <FunctionSquare className="size-3.5 text-muted-foreground" />,
   trigger: <Zap className="size-3.5 text-muted-foreground" />,
+  event: <CalendarClock className="size-3.5 text-muted-foreground" />,
 };
 
 /** Text key of the kind shown next to views and routines. */
@@ -274,6 +276,7 @@ export const KIND_KEYS: Record<ObjectKind, string> = {
   procedure: "tree.procedure",
   function: "tree.function",
   trigger: "tree.trigger",
+  event: "tree.event",
 };
 
 function ObjectRow({ node }: { node: Extract<Node, { kind: "object" }> }) {
@@ -300,12 +303,14 @@ function ObjectRow({ node }: { node: Extract<Node, { kind: "object" }> }) {
     if (opened) useTabs.getState().setView(opened, "structure");
   };
 
-  // Routines and triggers have no rows: they are edited or dropped.
+  // Routines, triggers and events have no rows: they are edited or dropped.
   if (kind !== "table" && kind !== "view") {
     const drop: Operation =
       kind === "trigger"
         ? { kind: "dropTrigger", database, name }
-        : { kind: "dropRoutine", database, name, function: kind === "function" };
+        : kind === "event"
+          ? { kind: "dropEvent", database, name }
+          : { kind: "dropRoutine", database, name, function: kind === "function" };
     return (
       <ContextMenu>
         <ContextMenuTrigger asChild>{row}</ContextMenuTrigger>

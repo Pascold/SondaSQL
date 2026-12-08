@@ -33,8 +33,9 @@ oglądasz jej dane albo piszesz SQL i go uruchamiasz.
   edytuj, duplikuj i usuwaj je. Hasła trafiają do systemowego magazynu haseł
   (Menedżer poświadczeń Windows, pęk kluczy macOS, Secret Service na
   Linuksie), nigdy do pliku. **Testuj połączenie** sprawdza sesję przed
-  zapisaniem.
-- **Drzewo obiektów**: serwer, bazy, tabele, widoki, procedury i funkcje,
+  zapisaniem. Sesje można układać w foldery, np. Produkcja i Testy.
+- **Drzewo obiektów**: serwer, bazy, tabele, widoki, procedury, funkcje,
+  wyzwalacze i zdarzenia,
   wczytywane przy otwarciu węzła. **F5** odświeża zaznaczony węzeł. Można
   mieć otwartych kilka połączeń naraz. Po połączeniu widać wersję serwera i
   jego wariant (MariaDB albo MySQL). Kliknięcie pokazuje węzeł w karcie
@@ -65,10 +66,11 @@ oglądasz jej dane albo piszesz SQL i go uruchamiasz.
   indeksy, klucze obce oraz silnik, porównywanie i komentarz tabeli. Zapis
   najpierw pokazuje polecenia `ALTER TABLE` albo `CREATE TABLE` i zmienia
   tylko to, co się zmieniło.
-- **Edytory widoków, procedur, funkcji i wyzwalaczy** (ich karta Struktura
+- **Edytory widoków, procedur, funkcji, wyzwalaczy i zdarzeń** (ich karta Struktura
   albo **Nowy** na bazie): części polecenia `CREATE` w polach (właściciel,
   uprawnienia SQL, algorytm i opcja sprawdzania, parametry, typ wyniku,
-  moment, zdarzenie i tabela wyzwalacza) i treść w edytorze SQL. Zapis
+  moment, zdarzenie i tabela wyzwalacza, harmonogram i stan zdarzenia) i
+  treść w edytorze SQL. Zapis
   najpierw pokazuje polecenia; jeśli serwer musi usunąć obiekt i utworzyć
   go od nowa, a to się nie uda, wraca stara wersja.
 - **Edycja danych**: edytuj komórki, ustawiaj je na `NULL` albo `DEFAULT`,
@@ -77,12 +79,16 @@ oglądasz jej dane albo piszesz SQL i go uruchamiasz.
   jednej transakcji. Wartości binarne wpisuje się szesnastkowo (`0x0AFF`).
   Tabele bez klucza głównego i widoki są tylko do odczytu.
   Zamknięcie karty albo SondaSQL z niezapisanymi zmianami najpierw pyta.
+- **Okno komórki** (Shift+Enter albo menu pod prawym przyciskiem): długa
+  wartość w całości, JSON sformatowany i sprawdzony, wartości binarne
+  szesnastkowo; zapis wartości do pliku, a w karcie Dane jej edycja i
+  wczytanie z pliku.
 - **Eksport**: wiersze karty Dane albo wynik zapytania do CSV (przecinek,
-  średnik albo tabulator, opcjonalnie z BOM dla Excela) albo poleceń SQL
-  `INSERT`, do pliku albo do schowka.
+  średnik albo tabulator, opcjonalnie z BOM dla Excela), poleceń SQL
+  `INSERT`, JSON albo tabeli Markdown, do pliku albo do schowka.
 - **Operacje z drzewa**: nowa baza, usunięcie bazy; zmiana nazwy,
   duplikowanie (z wierszami albo bez), opróżnienie albo usunięcie tabeli;
-  usunięcie widoku, procedury albo wyzwalacza. Polecenie jest najpierw
+  usunięcie widoku, procedury, wyzwalacza albo zdarzenia. Polecenie jest najpierw
   pokazane, a to, co usuwa dane, wymaga wpisania nazwy. **Nowe zapytanie** na tabeli
   otwiera gotowy `SELECT`, `INSERT`, `UPDATE` albo `DELETE` po kluczu
   głównym.
@@ -254,6 +260,7 @@ ustawieniami, informuje o tym na pasku stanu i zachowuje stary plik jako
 | **Ctrl+,** | Ustawienia (język, motyw) |
 | **Ctrl+Q** | Zakończ |
 | **Dwuklik**, **F2** albo **Enter** na komórce | Edytuj ją (karta Dane); **Enter** zatwierdza tekst, **Esc** go odrzuca |
+| **Shift+Enter** na komórce | Otwórz ją w oknie komórki: cała wartość, JSON albo hex |
 
 Na macOS używaj **Cmd** zamiast **Ctrl**.
 

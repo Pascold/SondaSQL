@@ -13,7 +13,7 @@ export type RequestId = number;
 export type Result<T> = { Ok: T } | { Err: string };
 
 export type Product = "mariadb" | "mysql";
-export type ObjectKind = "table" | "view" | "procedure" | "function" | "trigger";
+export type ObjectKind = "table" | "view" | "procedure" | "function" | "trigger" | "event";
 export type TlsMode = "disabled" | "unverified" | "verified";
 
 export interface ServerInfo {

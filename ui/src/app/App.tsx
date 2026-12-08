@@ -2,6 +2,7 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   Activity,
+  CalendarClock,
   Database,
   Eye,
   FunctionSquare,
@@ -520,6 +521,8 @@ function objectIcon(kind: ObjectKind, className: string) {
       return <FunctionSquare className={className} />;
     case "trigger":
       return <Zap className={className} />;
+    case "event":
+      return <CalendarClock className={className} />;
   }
 }
 

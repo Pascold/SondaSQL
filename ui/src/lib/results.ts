@@ -109,7 +109,7 @@ export interface CsvOptions {
 }
 
 export interface ExportOptions {
-  format: "csv" | "sql";
+  format: "csv" | "sql" | "json" | "markdown";
   csv: CsvOptions;
   rowsPerInsert: number;
   withDatabase: boolean;
@@ -121,6 +121,22 @@ export const DEFAULT_EXPORT_OPTIONS: ExportOptions = {
   rowsPerInsert: 100,
   withDatabase: true,
 };
+
+/** The whole value of a cell (see `results::CellView`). */
+export type CellValue =
+  | { kind: "null" }
+  | { kind: "default" }
+  | { kind: "text"; text: string }
+  | { kind: "bytes"; size: number; hex: string; text: string | null };
+
+export interface CellView {
+  value: CellValue;
+  column: string;
+  typeName: string;
+  binary: boolean;
+  editable: boolean;
+  loadable: boolean;
+}
 
 export interface ExportRequest {
   id: ResultId;
@@ -142,6 +158,12 @@ export const resultsApi = {
   editCell: (id: ResultId, row: number, column: number, edit: CellEdit) =>
     invoke<EditsSummary>("edit_cell", { id, row, column, edit }),
   addRow: (id: ResultId) => invoke<EditsSummary>("edit_add_row", { id }),
+  cellValue: (id: ResultId, row: number, column: number) => invoke<CellView | null>("cell_value", { id, row, column }),
+  /** The path written, or `null` when cancelled. */
+  cellSaveFile: (id: ResultId, row: number, column: number) =>
+    invoke<string | null>("cell_save_file", { id, row, column }),
+  cellLoadFile: (id: ResultId, row: number, column: number) =>
+    invoke<EditsSummary>("cell_load_file", { id, row, column }),
   toggleDelete: (id: ResultId, rows: number[]) => invoke<EditsSummary>("edit_toggle_delete", { id, rows }),
   discard: (id: ResultId) => invoke<EditsSummary>("edit_discard", { id }),
   preview: (id: ResultId, database: string, table: string, driver: string, key: string[]) =>

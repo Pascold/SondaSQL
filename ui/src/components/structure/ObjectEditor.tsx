@@ -306,6 +306,62 @@ function Fields(props: {
     );
   }
 
+  if (kind === "event") {
+    const presets = ["EVERY 1 HOUR", "EVERY 1 DAY", "EVERY 1 WEEK", "AT CURRENT_TIMESTAMP + INTERVAL 1 HOUR"];
+    return (
+      <div className="space-y-2.5 px-3 py-2.5">
+        <Field label={t("objects.schedule")}>
+          <div className="flex flex-wrap items-center gap-2">
+            <Input
+              className="h-7 w-[28rem] max-w-full font-mono text-xs"
+              value={draft.schedule}
+              disabled={disabled}
+              spellCheck={false}
+              placeholder="EVERY 1 DAY STARTS '2027-01-01 02:00:00'"
+              onChange={(e) => edit({ schedule: e.target.value })}
+            />
+            {presets.map((preset) => (
+              <Button
+                key={preset}
+                size="sm"
+                variant="ghost"
+                className="h-6 px-2 font-mono text-[11px] text-muted-foreground"
+                disabled={disabled}
+                onClick={() => edit({ schedule: preset })}
+              >
+                {preset}
+              </Button>
+            ))}
+          </div>
+        </Field>
+        <div className="flex flex-wrap items-end gap-x-5 gap-y-2">
+          <Field label={t("objects.status")}>
+            <Choose
+              value={draft.status}
+              values={["ENABLE", "DISABLE", "DISABLE ON SLAVE"]}
+              disabled={disabled}
+              required
+              onChange={(status) => edit({ status })}
+            />
+          </Field>
+          <label className="flex h-7 items-center gap-2 text-xs">
+            <Checkbox checked={draft.preserve} disabled={disabled} onCheckedChange={(v) => edit({ preserve: v === true })} />
+            {t("objects.preserve")}
+          </label>
+          {definer}
+          <Field label={t("objects.comment")}>
+            <Input
+              className="h-7 w-72 text-xs"
+              value={draft.comment}
+              disabled={disabled}
+              onChange={(e) => edit({ comment: e.target.value })}
+            />
+          </Field>
+        </div>
+      </div>
+    );
+  }
+
   if (kind === "trigger") {
     return <TriggerFields {...props} definer={definer} />;
   }

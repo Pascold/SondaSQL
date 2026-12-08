@@ -62,6 +62,10 @@ export function DataView({ tab, node }: Props) {
         touch();
         data.toggleDelete(tab, rows);
       },
+      loadFile: (row, column) => {
+        touch();
+        return data.loadCellFile(tab, row, column);
+      },
     };
   }, [view, page, keyColumns, tab]);
 

@@ -1,5 +1,19 @@
-import { CircleCheck, CircleX, Copy, Eye, EyeOff, Loader2, Plug, Plus, Server, Trash2 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  ChevronRight,
+  CircleCheck,
+  CircleX,
+  Copy,
+  Eye,
+  EyeOff,
+  Folder,
+  FolderOpen,
+  Loader2,
+  Plug,
+  Plus,
+  Server,
+  Trash2,
+} from "lucide-react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 
 import {
   AlertDialog,
@@ -83,6 +97,29 @@ function isDirty(draft: Draft, checked: Checked | null): boolean {
   return JSON.stringify(checked.ok) !== JSON.stringify(draft.original);
 }
 
+const CLOSED_FOLDERS_KEY = "sondasql.sessionFolders.closed";
+
+/** The folders closed in the list, kept by the web view. */
+function loadClosedFolders(): Set<string> {
+  try {
+    const saved = JSON.parse(localStorage.getItem(CLOSED_FOLDERS_KEY) ?? "[]");
+    return new Set(Array.isArray(saved) ? saved.filter((f) => typeof f === "string") : []);
+  } catch {
+    return new Set();
+  }
+}
+
+/** Sessions without a folder first, then each folder by name; the order
+ *  of the sessions stays. */
+function groupByFolder(sessions: Session[]): [string, Session[]][] {
+  const groups = new Map<string, Session[]>([["", []]]);
+  for (const session of sessions) {
+    const folder = session.folder?.trim() ?? "";
+    groups.set(folder, [...(groups.get(folder) ?? []), session]);
+  }
+  return [...groups].sort(([a], [b]) => (a === "" ? -1 : b === "" ? 1 : a.localeCompare(b)));
+}
+
 export function SessionManager() {
   const { t, tf } = useI18n();
   const open = useApp((s) => s.sessionManagerOpen);
@@ -100,6 +137,7 @@ export function SessionManager() {
   const [test, setTest] = useState<TestState>({ state: "idle" });
   const [showPassword, setShowPassword] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
+  const [closedFolders, setClosedFolders] = useState<Set<string>>(loadClosedFolders);
   const draftRef = useRef(draft);
   draftRef.current = draft;
 
@@ -258,6 +296,40 @@ export function SessionManager() {
   const tls = draft?.session.tls ?? false;
   const canOpen = draft !== null && problems.length === 0 && !connecting && draft.passwordState.state !== "loading";
 
+  // Sessions by folder: those without one first, then the folders by name.
+  const sessionGroups = groupByFolder(sessions);
+  const toggleFolder = (folder: string) =>
+    setClosedFolders((now) => {
+      const next = new Set(now);
+      if (!next.delete(folder)) next.add(folder);
+      try {
+        localStorage.setItem(CLOSED_FOLDERS_KEY, JSON.stringify([...next]));
+      } catch {
+        // Not keeping it only opens the folders again.
+      }
+      return next;
+    });
+  const folderBlock = (folder: string, rows: React.ReactNode[]) => {
+    if (!folder) return <Fragment key="">{rows}</Fragment>;
+    const closed = closedFolders.has(folder);
+    return (
+      <div key={`folder:${folder}`}>
+        <button
+          type="button"
+          onClick={() => toggleFolder(folder)}
+          className="flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-xs font-medium text-muted-foreground hover:bg-sidebar-accent/60 hover:text-foreground"
+        >
+          <ChevronRight className={cn("size-3.5 shrink-0 transition-transform", !closed && "rotate-90")} />
+          {closed ? <Folder className="size-3.5 shrink-0" /> : <FolderOpen className="size-3.5 shrink-0" />}
+          <span className="min-w-0 flex-1 truncate">{folder}</span>
+          <span className="text-[11px] tabular-nums">{rows.length}</span>
+        </button>
+        {!closed && <div className="pl-3">{rows}</div>}
+      </div>
+    );
+  };
+  const folders = sessionGroups.map(([folder]) => folder).filter(Boolean);
+
   return (
     <>
       <Dialog open={open} onOpenChange={(value) => !value && leave({ kind: "close" })}>
@@ -314,7 +386,7 @@ export function SessionManager() {
                 {sessions.length === 0 && !draft && (
                   <p className="p-3 text-xs text-muted-foreground">{t("sessions.empty")}</p>
                 )}
-                {sessions.map((session) => {
+                {sessionGroups.map(([folder, list]) => folderBlock(folder, list.map((session) => {
                   const selected = draft?.session.id === session.id;
                   // The menu works on the session in the form; a right click
                   // selects it first (asking about unsaved changes).
@@ -357,7 +429,7 @@ export function SessionManager() {
                     </ContextMenu>
                   );
 
-                })}
+                })))}
                 {draft && !draft.original && (
                   <div className="flex items-center gap-2 rounded-md bg-sidebar-accent px-2 py-1.5 italic">
                     <Server className="size-3.5 shrink-0 text-muted-foreground" />
@@ -379,6 +451,20 @@ export function SessionManager() {
                 <div className="grid flex-1 grid-cols-[8.5rem_1fr] content-start items-center gap-x-4 gap-y-2.5 overflow-y-auto p-5">
                   <Field id="s-name" label={t("sessions.name")}>
                     <Input id="s-name" value={draft.session.name} onChange={(e) => edit({ name: e.target.value })} />
+                  </Field>
+                  <Field id="s-folder" label={t("sessions.folder")}>
+                    <Input
+                      id="s-folder"
+                      list="s-folders"
+                      value={draft.session.folder ?? ""}
+                      placeholder={t("sessions.folder_hint")}
+                      onChange={(e) => edit({ folder: e.target.value })}
+                    />
+                    <datalist id="s-folders">
+                      {folders.map((folder) => (
+                        <option key={folder} value={folder} />
+                      ))}
+                    </datalist>
                   </Field>
                   <Field id="s-driver" label={t("sessions.driver")}>
                     <Select

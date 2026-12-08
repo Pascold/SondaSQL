@@ -29,6 +29,7 @@ function subject(operation: Operation): string {
       return `${operation.database}.${operation.view}`;
     case "dropRoutine":
     case "dropTrigger":
+    case "dropEvent":
       return `${operation.database}.${operation.name}`;
   }
 }
@@ -43,6 +44,7 @@ function goneObject(operation: Operation): string | null {
       return operation.view;
     case "dropRoutine":
     case "dropTrigger":
+    case "dropEvent":
       return operation.name;
     default:
       return null;

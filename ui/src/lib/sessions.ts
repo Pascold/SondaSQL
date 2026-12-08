@@ -20,6 +20,8 @@ export interface Session {
   color?: string;
   /** Only statements that read run. */
   read_only?: boolean;
+  /** The folder of the session manager; missing or empty for none. */
+  folder?: string;
 }
 
 export interface DriverInfo {

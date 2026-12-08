@@ -401,6 +401,171 @@ pub fn edit_cell(
     })
 }
 
+/// Bytes of a cell shown in hex in the cell window.
+const HEX_PREVIEW_BYTES: usize = 64 * 1024;
+
+/// The whole value of one cell, for the cell window.
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum CellValue {
+    Null,
+    /// A new row's column left to its default.
+    Default,
+    Text {
+        text: String,
+    },
+    Bytes {
+        size: usize,
+        /// The first bytes in hex, without `0x`.
+        hex: String,
+        /// The bytes as text, when they are UTF-8.
+        text: Option<String>,
+    },
+}
+
+/// A cell as the cell window shows it.
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CellView {
+    value: CellValue,
+    column: String,
+    type_name: String,
+    /// Bytes are expected (a binary column, or a cell holding bytes).
+    binary: bool,
+    /// Text can be typed in (see `Edits::editable`).
+    editable: bool,
+    /// A file can be loaded into the cell (no size limit).
+    loadable: bool,
+}
+
+fn cell_view(kept: &Kept, row: usize, column: usize) -> Option<CellView> {
+    let meta = kept.rows.columns.get(column)?;
+    let shown = kept.edits.shown(&kept.rows, row, column)?;
+    let value = match shown {
+        Shown::Default => CellValue::Default,
+        Shown::Value(Value::Null) => CellValue::Null,
+        Shown::Value(Value::Bytes(bytes)) => {
+            let preview = &bytes[..bytes.len().min(HEX_PREVIEW_BYTES)];
+            let mut hex = String::with_capacity(preview.len() * 2);
+            for byte in preview {
+                hex.push_str(&format!("{byte:02X}"));
+            }
+            CellValue::Bytes {
+                size: bytes.len(),
+                hex,
+                text: std::str::from_utf8(bytes).ok().map(str::to_owned),
+            }
+        }
+        Shown::Value(other) => CellValue::Text {
+            text: other.to_text(),
+        },
+    };
+    let binary = sondasql_core::edit::is_binary_type(&meta.type_name)
+        || meta.type_name.to_ascii_uppercase().contains("BLOB")
+        || matches!(value, CellValue::Bytes { .. });
+    Some(CellView {
+        value,
+        column: meta.name.clone(),
+        type_name: meta.type_name.clone(),
+        binary,
+        editable: kept.edits.editable(&kept.rows, row, column),
+        loadable: !kept.edits.deleted.contains(&row)
+            && !meta.type_name.eq_ignore_ascii_case("GEOMETRY"),
+    })
+}
+
+/// The whole value of a cell, with what can be done with it.
+#[tauri::command]
+pub fn cell_value(
+    store: State<'_, ResultStore>,
+    id: ResultId,
+    row: usize,
+    column: usize,
+) -> Result<Option<CellView>, String> {
+    store.with_kept(id, |kept| cell_view(kept, row, column))
+}
+
+/// The bytes of a cell as a file is written: bytes as they are, anything
+/// else as UTF-8 text.
+fn cell_bytes(kept: &Kept, row: usize, column: usize) -> Option<Vec<u8>> {
+    match kept.edits.shown(&kept.rows, row, column)? {
+        Shown::Value(Value::Bytes(bytes)) => Some(bytes.clone()),
+        Shown::Value(Value::Null) | Shown::Default => None,
+        Shown::Value(other) => Some(other.to_text().into_bytes()),
+    }
+}
+
+/// Asks where to save the value of a cell and writes it. Returns the path,
+/// or `None` when the user cancelled.
+#[tauri::command]
+pub async fn cell_save_file(
+    app: AppHandle,
+    id: ResultId,
+    row: usize,
+    column: usize,
+) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let store = app.state::<ResultStore>();
+    let (bytes, name) = store.with_kept(id, |kept| {
+        let name = kept
+            .rows
+            .columns
+            .get(column)
+            .map_or_else(|| "value".to_owned(), |c| c.name.clone());
+        (cell_bytes(kept, row, column), name)
+    })?;
+    let Some(bytes) = bytes else {
+        return Ok(None);
+    };
+    let Some(path) = app
+        .dialog()
+        .file()
+        .set_file_name(export::safe_file_name(&name, "bin"))
+        .blocking_save_file()
+    else {
+        return Ok(None);
+    };
+    let path = path.into_path().map_err(|e| e.to_string())?;
+    std::fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(Some(path.display().to_string()))
+}
+
+/// Asks for a file and puts its contents in a cell: bytes in a binary
+/// column, else its text (which must be UTF-8). Returns the changes,
+/// unchanged when the user cancelled.
+#[tauri::command]
+pub async fn cell_load_file(
+    app: AppHandle,
+    id: ResultId,
+    row: usize,
+    column: usize,
+) -> Result<EditsSummary, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let store = app.state::<ResultStore>();
+    let summary = |store: &ResultStore| store.with_kept(id, |kept| EditsSummary::of(kept));
+    let Some(path) = app.dialog().file().blocking_pick_file() else {
+        return summary(&store);
+    };
+    let path = path.into_path().map_err(|e| e.to_string())?;
+    let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    store.with_kept(id, |kept| {
+        let view = cell_view(kept, row, column).ok_or("no such cell")?;
+        if !view.loadable {
+            return Err(format!("{} cannot take a file", view.column));
+        }
+        let value = if view.binary {
+            Value::Bytes(bytes)
+        } else {
+            Value::Text(
+                String::from_utf8(bytes)
+                    .map_err(|_| format!("{} is not UTF-8 text", path.display()))?,
+            )
+        };
+        kept.edits.set(&kept.rows, row, column, Some(value));
+        Ok(EditsSummary::of(kept))
+    })?
+}
+
 #[tauri::command]
 pub fn edit_add_row(store: State<'_, ResultStore>, id: ResultId) -> Result<EditsSummary, String> {
     store.with_kept(id, |kept| {
@@ -601,6 +766,8 @@ pub async fn export_file(app: AppHandle, request: ExportRequest) -> Result<Optio
     let filter = match format {
         export::Format::Csv => "CSV",
         export::Format::Sql => "SQL",
+        export::Format::Json => "JSON",
+        export::Format::Markdown => "Markdown",
     };
     let Some(path) = app
         .dialog()
@@ -658,6 +825,41 @@ mod tests {
             rows: result(),
             edits: Edits::default(),
         }
+    }
+
+    #[test]
+    fn cells_are_shown_whole() {
+        let mut kept = kept();
+        let long = cell_view(&kept, 2, 1).unwrap();
+        assert_eq!(
+            long.value,
+            CellValue::Text {
+                text: "x".repeat(300)
+            }
+        );
+        assert!(long.editable && !long.binary);
+        assert_eq!(cell_view(&kept, 1, 1).unwrap().value, CellValue::Null);
+        assert!(cell_view(&kept, 9, 0).is_none());
+
+        // Pending bytes are shown in hex, and as text when they are UTF-8.
+        kept.edits
+            .set(&kept.rows, 0, 1, Some(Value::Bytes(b"Zo\xC3\xAB".to_vec())));
+        let bytes = cell_view(&kept, 0, 1).unwrap();
+        assert_eq!(
+            bytes.value,
+            CellValue::Bytes {
+                size: 4,
+                hex: "5A6FC3AB".into(),
+                text: Some("Zoë".into()),
+            }
+        );
+        assert!(bytes.binary);
+        assert_eq!(cell_bytes(&kept, 0, 1).unwrap(), b"Zo\xC3\xAB");
+        assert_eq!(cell_bytes(&kept, 0, 0).unwrap(), b"1");
+        assert!(cell_bytes(&kept, 1, 0).is_none());
+
+        kept.edits.add_row(2);
+        assert_eq!(cell_view(&kept, 3, 0).unwrap().value, CellValue::Default);
     }
 
     #[test]
