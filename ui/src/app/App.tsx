@@ -36,6 +36,7 @@ import { SettingsDialog } from "@/components/shell/SettingsDialog";
 import { Sidebar } from "@/components/shell/Sidebar";
 import { StatusBar } from "@/components/shell/StatusBar";
 import { TabBar, type TabInfo } from "@/components/shell/TabBar";
+import { ErrorBoundary } from "@/components/shell/ErrorBoundary";
 import { closeTab, disconnect as disconnectGuarded, guardWindowClose, UnsavedDialogs } from "@/components/shell/UnsavedDialogs";
 import { Welcome } from "@/components/shell/Welcome";
 import { InfoView } from "@/components/tabs/InfoView";
@@ -412,12 +413,16 @@ function Shell({ startup }: { startup: Startup }) {
                   (tab) =>
                     tab.kind === "query" && (
                       <div key={tab.id} className={tab.id === active ? "h-full" : "hidden"}>
-                        <QueryTab id={tab.id} />
+                        <ErrorBoundary>
+                          <QueryTab id={tab.id} />
+                        </ErrorBoundary>
                       </div>
                     ),
                 )}
                 {activeTab?.kind === "query" ? null : activeTab ? (
-                  <TabContent tab={activeTab} name={app.name} version={app.version} />
+                  <ErrorBoundary key={activeTab.id}>
+                    <TabContent tab={activeTab} name={app.name} version={app.version} />
+                  </ErrorBoundary>
                 ) : (
                   <div className="grid h-full place-items-center text-muted-foreground">
                     {i18n.t("shell.no_tabs")}

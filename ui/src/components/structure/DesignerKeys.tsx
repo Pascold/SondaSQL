@@ -1,5 +1,5 @@
 import { ArrowRight, Plus, Trash2, X } from "lucide-react";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -213,14 +213,20 @@ export function ForeignKeysSection(props: { tab: string; draft: TableDesign; con
   const { tab, draft, conn, database, readOnly } = props;
   const { t } = useI18n();
   const edit = (change: (d: TableDesign) => TableDesign) => useDesigner.getState().edit(tab, change);
-  const tables = useConnections((s) => {
+  // The selector returns what the store holds: a list made here would be
+  // new on every read, and the store would render without end.
+  const objects = useConnections((s) => {
     const node = connectionOf(s.list, conn)?.databases;
-    const db = node?.state === "loaded" ? node.value.find((d) => d.name === database) : undefined;
-    return db?.objects.state === "loaded" ? db.objects.value.filter((o) => o.kind === "table").map((o) => o.name) : null;
+    return node?.state === "loaded" ? node.value.find((d) => d.name === database)?.objects : undefined;
   });
+  const tables = useMemo(
+    () => (objects?.state === "loaded" ? objects.value.filter((o) => o.kind === "table").map((o) => o.name) : null),
+    [objects],
+  );
+  const idle = objects?.state === "idle";
   useEffect(() => {
-    if (tables === null) useConnections.getState().loadObjects(conn, database);
-  }, [tables, conn, database]);
+    if (idle) useConnections.getState().loadObjects(conn, database);
+  }, [idle, conn, database]);
 
   const add = () =>
     edit((d) => {

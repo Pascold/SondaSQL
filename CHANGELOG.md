@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The Foreign keys section of the table designer left the window black and
+  SondaSQL had to be started again.
+- An error in one tab no longer empties the whole window: the tab shows the
+  error and can be tried again.
+
 ## [0.2.5] - 2026-12-06
 
 SondaSQL designs tables, edits views, procedures, functions and triggers,
