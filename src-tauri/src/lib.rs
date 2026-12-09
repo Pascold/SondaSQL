@@ -128,6 +128,8 @@ pub fn run() {
             files::save_sql_file,
             files::query_editors,
             files::save_query_editors,
+            files::tab_layout,
+            files::save_tab_layout,
         ])
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { .. } = event {

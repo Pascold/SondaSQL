@@ -124,6 +124,9 @@ pub struct Settings {
     pub page_size: u32,
     /// Ask GitHub on start whether a newer release exists.
     pub check_updates: bool,
+    /// A session opens the tabs it had the last time.
+    #[serde(default)]
+    pub restore_tabs: bool,
     /// Smallest and largest page size, for the settings window.
     #[serde(default, skip_deserializing)]
     pub page_sizes: (u32, u32),
@@ -136,6 +139,7 @@ impl Settings {
             theme: config.theme,
             page_size: config.page_size,
             check_updates: config.check_updates,
+            restore_tabs: config.restore_tabs,
             page_sizes: config::PAGE_SIZES,
         }
     }
@@ -232,6 +236,7 @@ fn save(state: &AppState, settings: Settings) -> Result<Settings, String> {
     config.language = settings.language;
     config.theme = settings.theme;
     config.check_updates = settings.check_updates;
+    config.restore_tabs = settings.restore_tabs;
     config.page_size = settings
         .page_size
         .clamp(config::PAGE_SIZES.0, config::PAGE_SIZES.1);
@@ -260,6 +265,7 @@ mod tests {
                 theme: Theme::Light,
                 page_size: 5,
                 check_updates: false,
+                restore_tabs: true,
                 page_sizes: (0, 0),
             },
         )
@@ -270,6 +276,7 @@ mod tests {
         assert_eq!(stored.language, Some(Language::Pl));
         assert_eq!(stored.theme, Theme::Light);
         assert!(!stored.check_updates);
+        assert!(stored.restore_tabs);
         assert_eq!(stored.sessions.len(), 1);
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -282,6 +289,7 @@ mod tests {
         assert_eq!(json["theme"], "system");
         assert_eq!(json["pageSize"], 1000);
         assert_eq!(json["checkUpdates"], true);
+        assert_eq!(json["restoreTabs"], false, "off unless switched on");
         let back: Settings = serde_json::from_str(
             r#"{"language":"pl","theme":"dark","pageSize":50,"checkUpdates":false}"#,
         )

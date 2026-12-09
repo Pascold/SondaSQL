@@ -63,6 +63,9 @@ and run it.
   again, and SQL files dropped on the window open in query tabs.
 - **Query tabs are kept**: their text, file and database open again the
   next time the session connects, also after quitting with unsaved changes.
+  With **Open tabs again** in the settings (off by default), a session
+  also opens its other tabs (data, structure, server and database details,
+  processes and the rest) in the same order, with the same tab active.
 - **Table designer** (the Structure tab of a table, or **New table…** on a
   database): edit columns (type, length, unsigned, NULL, auto increment,
   default, collation, comment, order), indexes, foreign keys and the

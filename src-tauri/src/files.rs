@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use serde::Serialize;
-use sondasql_core::editors::{Editors, SavedEditor};
+use sondasql_core::editors::{Editors, SavedEditor, SavedLayout};
 use sondasql_core::paths::AppPaths;
 use sondasql_core::sql_file::{self, Format, SqlFileError};
 use tauri::{AppHandle, Manager, State};
@@ -201,6 +201,35 @@ pub fn save_query_editors(
     }
     editors.save().map_err(|error| {
         tracing::error!("cannot save the query editors: {error}");
+        text_with(
+            state.language(),
+            "file.editors_failed",
+            &[("error", &error.to_string())],
+        )
+    })
+}
+
+/// The tabs a session had open the last time, if they were kept.
+#[tauri::command]
+pub fn tab_layout(editors: State<'_, EditorsState>, session: String) -> Option<SavedLayout> {
+    lock(&editors.0).layout(&session).cloned()
+}
+
+/// Keeps the tabs of a session for the next time it connects; `None`
+/// forgets them.
+#[tauri::command]
+pub fn save_tab_layout(
+    state: State<'_, AppState>,
+    editors: State<'_, EditorsState>,
+    session: String,
+    layout: Option<SavedLayout>,
+) -> Result<(), String> {
+    let mut editors = lock(&editors.0);
+    if !editors.set_layout(&session, layout) {
+        return Ok(());
+    }
+    editors.save().map_err(|error| {
+        tracing::error!("cannot save the tabs: {error}");
         text_with(
             state.language(),
             "file.editors_failed",

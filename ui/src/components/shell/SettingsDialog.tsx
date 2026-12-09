@@ -94,6 +94,15 @@ export function SettingsDialog({ open, onOpenChange, settings, dataFolder, onCha
           />
           <span />
           <p className="-mt-1 text-xs text-muted-foreground">{t("settings.check_updates_hint")}</p>
+
+          <Label htmlFor="settings-restore-tabs">{t("settings.restore_tabs")}</Label>
+          <Switch
+            id="settings-restore-tabs"
+            checked={settings.restoreTabs}
+            onCheckedChange={(restoreTabs) => onChange({ ...settings, restoreTabs })}
+          />
+          <span />
+          <p className="-mt-1 text-xs text-muted-foreground">{t("settings.restore_tabs_hint")}</p>
         </div>
       </DialogContent>
     </Dialog>

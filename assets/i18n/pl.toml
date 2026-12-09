@@ -39,6 +39,8 @@ page_size = "Wierszy na stronę"
 page_size_hint = "Ile wierszy karta Dane wczytuje naraz."
 check_updates = "Sprawdzaj aktualizacje"
 check_updates_hint = "Przy starcie i raz dziennie pytaj GitHub, czy jest nowsza wersja SondaSQL (jedno anonimowe zapytanie)."
+restore_tabs = "Otwieraj karty ponownie"
+restore_tabs_hint = "Sesja otwiera karty z poprzedniego razu (dane, struktura, zapytania i pozostałe) w tej samej kolejności, z tą samą kartą aktywną. Edytory zapytań wracają zawsze."
 saved_in = "Ustawienia są zapisywane w {path}"
 no_folder = "Nie znaleziono folderu ustawień, więc zmiany nie są zapisywane."
 

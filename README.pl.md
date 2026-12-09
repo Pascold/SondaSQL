@@ -65,6 +65,9 @@ oglądasz jej dane albo piszesz SQL i go uruchamiasz.
 - **Karty zapytań są zapamiętywane**: ich tekst, plik i baza otwierają się
   ponownie przy następnym połączeniu sesji, także po wyjściu z
   niezapisanymi zmianami.
+  Z opcją **Otwieraj karty ponownie** w ustawieniach (domyślnie wyłączoną)
+  sesja otwiera też pozostałe karty (dane, struktura, informacje o serwerze
+  i bazie, procesy i inne) w tej samej kolejności, z tą samą kartą aktywną.
 - **Projektant tabel** (karta Struktura tabeli albo **Nowa tabela…** na
   bazie): edytuj na miejscu kolumny (typ, długość, bez znaku, NULL, auto
   increment, wartość domyślna, porównywanie, komentarz, kolejność),

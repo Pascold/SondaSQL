@@ -1,6 +1,8 @@
 // SQL files of the query editor and the editors kept between runs.
 import { invoke } from "@tauri-apps/api/core";
 
+import type { ObjectKind } from "./worker";
+
 /** How a file was written; saving it again keeps that. */
 export interface FileFormat {
   crlf: boolean;
@@ -28,6 +30,24 @@ export interface SavedEditor {
   text: string;
 }
 
+/** A tab kept with the setting to open tabs again; `query` is the next
+ *  of the session's saved editors. */
+export type SavedTab =
+  | { kind: "query" }
+  | { kind: "server" }
+  | { kind: "database"; database: string }
+  | { kind: "object"; database: string; name: string; objectKind: ObjectKind; view: "data" | "structure" | "info" }
+  | { kind: "processes" }
+  | { kind: "variables" }
+  | { kind: "search"; database: string }
+  | { kind: "users" };
+
+export interface SavedLayout {
+  tabs: SavedTab[];
+  /** Index in `tabs`. */
+  active?: number | null;
+}
+
 export const filesApi = {
   /** Asks for a file and reads it; `null` when cancelled. */
   open: () => invoke<OpenedFile | null>("open_sql_file"),
@@ -41,4 +61,7 @@ export const filesApi = {
     invoke<SavedFile | null>("save_sql_file", { path, name, text, format }),
   editors: (session: string) => invoke<SavedEditor[]>("query_editors", { session }),
   saveEditors: (session: string, list: SavedEditor[]) => invoke<void>("save_query_editors", { session, list }),
+  layout: (session: string) => invoke<SavedLayout | null>("tab_layout", { session }),
+  /** `null` forgets the tabs. */
+  saveLayout: (session: string, layout: SavedLayout | null) => invoke<void>("save_tab_layout", { session, layout }),
 };

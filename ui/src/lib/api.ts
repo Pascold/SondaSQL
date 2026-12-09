@@ -13,6 +13,8 @@ export interface Settings {
   pageSize: number;
   /** Ask GitHub on start whether a newer release exists. */
   checkUpdates: boolean;
+  /** A session opens the tabs it had the last time. */
+  restoreTabs: boolean;
   /** Smallest and largest page size. */
   pageSizes: [number, number];
 }

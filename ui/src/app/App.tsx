@@ -138,6 +138,7 @@ function Shell({ startup }: { startup: Startup }) {
   // flashes white.
   useEffect(() => applyTheme(settings.theme), [settings.theme]);
   useEffect(() => useApp.setState({ pageSize: settings.pageSize }), [settings.pageSize]);
+  useEffect(() => useApp.setState({ restoreTabs: settings.restoreTabs }), [settings.restoreTabs]);
   // A newer release, found on start or by the daily check.
   const [release, setRelease] = useState<Release | null>(null);
   useEffect(() => {

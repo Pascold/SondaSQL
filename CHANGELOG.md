@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Open tabs again** in the settings, off by default: a session opens the
+  tabs it had the last time, not only its query editors, in the same order
+  and with the same tab active. Each session keeps its own tabs.
+
 ## [0.2.7] - 2026-12-09
 
 SondaSQL connects through SSH tunnels and imports CSV files into tables.

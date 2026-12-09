@@ -50,6 +50,8 @@ interface AppStore {
   setSessionManagerOpen: (open: boolean) => void;
   /** Rows per page of the Data tab, from the settings. */
   pageSize: number;
+  /** A session opens the tabs it had the last time, from the settings. */
+  restoreTabs: boolean;
   /** The window that exports whole tables or a database, when open. */
   objectExport: ObjectExport | null;
   /** The window that imports an SQL file, when open. */
@@ -86,6 +88,7 @@ export const useApp = create<AppStore>((set) => ({
   sessionManagerOpen: false,
   setSessionManagerOpen: (sessionManagerOpen) => set({ sessionManagerOpen }),
   pageSize: 1000,
+  restoreTabs: false,
   exportSource: null,
   objectExport: null,
   importTarget: null,
