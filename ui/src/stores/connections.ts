@@ -67,7 +67,7 @@ interface ConnectionsStore {
   connectError: string | null;
   selected: Node | null;
   expanded: Set<string>;
-  connect: (session: Session, password: string) => Promise<void>;
+  connect: (session: Session, password: string, sshSecret: string) => Promise<void>;
   disconnect: (conn: ConnId) => void;
   select: (node: Node | null) => void;
   toggle: (node: Node, open?: boolean) => void;
@@ -104,12 +104,12 @@ export const useConnections = create<ConnectionsStore>((set, get) => {
     selected: null,
     expanded: new Set(),
 
-    async connect(session, password) {
+    async connect(session, password, sshSecret) {
       if (get().connecting) return;
       const id = nextConn++;
       set({ connectError: null });
       try {
-        const description = await sessionsApi.connect(id, session.id, password);
+        const description = await sessionsApi.connect(id, session.id, password, sshSecret);
         set({ connecting: { id, description } });
       } catch (error) {
         set({ connectError: String(error) });

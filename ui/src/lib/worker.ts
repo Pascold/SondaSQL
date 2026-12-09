@@ -5,6 +5,7 @@ import { listen } from "@tauri-apps/api/event";
 
 import type { StatementError, StatementInfo } from "./queries";
 import type { PageInfo, StructureInfo } from "./results";
+import type { HostKey } from "./sessions";
 
 export type ConnId = number;
 export type RequestId = number;
@@ -31,6 +32,7 @@ export interface DbObject {
 export type WorkerEvent =
   | { type: "connectionTested"; request: RequestId; result: Result<ServerInfo> }
   | { type: "passwordLoaded"; session: string; result: Result<string | null> }
+  | { type: "sshHostKey"; request: RequestId; result: Result<HostKey> }
   | { type: "passwordStored"; session: string; result: Result<null> }
   | { type: "connected"; conn: ConnId; result: Result<ServerInfo> }
   | { type: "databases"; conn: ConnId; request: RequestId; result: Result<string[]> }
@@ -65,6 +67,8 @@ export interface ImportProgress {
   total: number;
   statements: number;
   errors: number;
+  /** Rows a CSV import added. */
+  rows: number;
 }
 
 /** A failed statement, or why the file could not be read. */
@@ -78,6 +82,8 @@ export interface ImportIssue {
 export interface ImportSummary {
   statements: number;
   errors: number;
+  /** Rows a CSV import added. */
+  rows: number;
   /** The first failed statements. */
   issues: ImportIssue[];
 }

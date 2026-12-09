@@ -34,6 +34,11 @@ oglądasz jej dane albo piszesz SQL i go uruchamiasz.
   (Menedżer poświadczeń Windows, pęk kluczy macOS, Secret Service na
   Linuksie), nigdy do pliku. **Testuj połączenie** sprawdza sesję przed
   zapisaniem. Sesje można układać w foldery, np. Produkcja i Testy.
+- **Tunel SSH**: sesja może łączyć się z bazą przez serwer SSH, logując
+  się hasłem, kluczem prywatnym (z hasłem klucza albo bez) albo agentem
+  SSH (ssh-agent, agent OpenSSH w Windows, Pageant). Pierwsze połączenie
+  pokazuje odcisk klucza serwera do zatwierdzenia; serwer, który później
+  pokaże inny klucz, zostanie odrzucony.
 - **Drzewo obiektów**: serwer, bazy, tabele, widoki, procedury, funkcje,
   wyzwalacze i zdarzenia,
   wczytywane przy otwarciu węzła. **F5** odświeża zaznaczony węzeł. Można
@@ -126,6 +131,12 @@ oglądasz jej dane albo piszesz SQL i go uruchamiasz.
   `--hex-blob` docierają bez zmian. Import
   zatrzymuje się przy pierwszym błędzie i podaje jego linię albo idzie
   dalej i wypisuje polecenia, które się nie udały.
+- **Import plików CSV** (prawy klik na tabeli): podgląd pliku, kodowanie
+  (UTF-8, UTF-16, Windows-1250, Windows-1252, ISO-8859-1 i -2) i
+  separator wykryte w pliku oraz kolumna tabeli wybrana dla każdej
+  kolumny pliku. Wiersze wchodzą instrukcjami `INSERT` po wiele wierszy,
+  z postępem i możliwością anulowania; wiersze z kluczem, który już jest
+  w tabeli, mogą zatrzymać import, zostać pominięte albo zastąpić stare.
 - **Historia zapytań** (Ctrl+H): każde wykonane zapytanie, z sesją, bazą i
   czasem, z wyszukiwaniem; kliknięcie wstawia je z powrotem do edytora.
 - **Podpowiadanie nazw** (Ctrl+Spacja albo kropka po nazwie lub aliasie tabeli):
@@ -394,9 +405,10 @@ działają. Zobacz [CONTRIBUTING.md](CONTRIBUTING.md).
       motywy zgodne z systemem
 - [x] Projektant tabel, edytory widoków, procedur i wyzwalaczy
 - [x] Użytkownicy i uprawnienia, konserwacja tabel, szukanie tekstu
+- [x] Tunel SSH, import plików CSV
 
 Później: PostgreSQL, SQLite, MS SQL Server, Firebird / InterBase, MongoDB,
-Redis, tunel SSH.
+Redis.
 
 ## Współtworzenie
 

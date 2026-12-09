@@ -22,6 +22,29 @@ export interface Session {
   read_only?: boolean;
   /** The folder of the session manager; missing or empty for none. */
   folder?: string;
+  /** The SSH server the connection goes through; missing when unused. */
+  ssh?: SshSession;
+}
+
+export type SshAuth = "password" | "key" | "agent";
+
+export interface SshSession {
+  enabled: boolean;
+  host: string;
+  port: number;
+  user: string;
+  auth: SshAuth;
+  key_file?: string;
+  /** The trusted fingerprint of the server's key; empty until trusted. */
+  host_key?: string;
+}
+
+export const NO_SSH: SshSession = { enabled: false, host: "", port: 22, user: "", auth: "password", key_file: "", host_key: "" };
+
+/** The key an SSH server shows. */
+export interface HostKey {
+  algorithm: string;
+  fingerprint: string;
 }
 
 export interface DriverInfo {
@@ -36,6 +59,8 @@ export interface SessionForm {
   port: string;
   password: string;
   passwordChanged: boolean;
+  sshSecret: string;
+  sshSecretChanged: boolean;
 }
 
 export type FormError =
@@ -56,10 +81,14 @@ export const sessionsApi = {
   check: (session: Session, port: string) => invoke<Session>("check_session", { session, port }),
   save: (form: SessionForm) => invoke<Session>("save_session", { form }),
   remove: (id: string) => invoke<void>("delete_session", { id }),
-  loadPassword: (id: string) => invoke<void>("load_password", { id }),
+  /** The answer comes as `passwordLoaded` for `id`, or `id-ssh` with `ssh`. */
+  loadPassword: (id: string, ssh = false) => invoke<void>("load_password", { id, ssh }),
+  sshHostKey: (request: RequestId, host: string, port: number) => invoke<void>("ssh_host_key", { request, host, port }),
+  trustSshKey: (id: string, hostKey: string) => invoke<void>("trust_ssh_key", { id, hostKey }),
+  pickSshKey: () => invoke<string | null>("pick_ssh_key"),
   test: (request: RequestId, form: SessionForm) => invoke<void>("test_session", { request, form }),
-  connect: (conn: ConnId, id: string, password: string) =>
-    invoke<ConnectionDescription>("connect_session", { conn, id, password }),
+  connect: (conn: ConnId, id: string, password: string, sshSecret: string) =>
+    invoke<ConnectionDescription>("connect_session", { conn, id, password, sshSecret }),
 };
 
 /** Colors of sessions, as `config.rs` knows them. */

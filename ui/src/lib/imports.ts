@@ -1,4 +1,5 @@
-// Import of SQL files such as dumps; the worker runs them in the background.
+// Import of SQL files such as dumps, and of CSV files into a table; the
+// worker runs them in the background.
 import { invoke } from "@tauri-apps/api/core";
 
 import type { ConnId, RequestId } from "./worker";
@@ -21,4 +22,53 @@ export const importsApi = {
   start: (conn: ConnId, request: RequestId, path: string, options: ImportOptions) =>
     invoke<void>("import_file", { conn, request, path, options }),
   cancel: (request: RequestId) => invoke<void>("cancel_import", { request }),
+};
+
+export type CsvEncoding = "utf8" | "utf16Le" | "utf16Be" | "windows1250" | "windows1252" | "iso8859_2" | "iso8859_1";
+export type InsertMode = "insert" | "ignore" | "replace";
+
+export interface CsvFormat {
+  delimiter: string;
+  /** `null` for files without quotes. */
+  quote: string | null;
+  header: boolean;
+  encoding: CsvEncoding;
+}
+
+export interface CsvPreview {
+  format: CsvFormat;
+  /** The names of the header, `null` without one. */
+  header: string[] | null;
+  rows: string[][];
+  /** Columns of the widest record seen. */
+  columns: number;
+  size: number;
+  /** The text is not in the encoding chosen. */
+  decodeError: string | null;
+}
+
+export interface CsvOptions {
+  encodings: { id: CsvEncoding; label: string }[];
+  modes: InsertMode[];
+}
+
+export interface CsvImport {
+  format: CsvFormat;
+  database: string;
+  table: string;
+  /** For each column of the file, the table column; `null` skips it. */
+  columns: (string | null)[];
+  emptyAsNull: boolean;
+  nullText: string;
+  mode: InsertMode;
+  stopOnError: boolean;
+}
+
+export const csvApi = {
+  pick: () => invoke<ImportFile | null>("pick_csv_file"),
+  options: (driver: string) => invoke<CsvOptions>("csv_options", { driver }),
+  /** Without `format` the format is found in the file. */
+  preview: (path: string, format: CsvFormat | null) => invoke<CsvPreview>("csv_preview", { path, format }),
+  start: (conn: ConnId, request: RequestId, path: string, plan: CsvImport) =>
+    invoke<void>("import_csv", { conn, request, path, import: plan }),
 };

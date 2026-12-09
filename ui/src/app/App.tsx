@@ -23,6 +23,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PanelImperativeHandle } from "react-resizable-panels";
 
 import { ExportDialog } from "@/components/export/ExportDialog";
+import { CsvImportDialog } from "@/components/export/CsvImportDialog";
 import { ImportDialog } from "@/components/export/ImportDialog";
 import { MaintenanceDialog } from "@/components/tree/MaintenanceDialog";
 import { OperationDialog } from "@/components/tree/OperationDialog";
@@ -447,6 +448,7 @@ function Shell({ startup }: { startup: Startup }) {
       <ExportDialog />
       <ObjectExportDialog />
       <ImportDialog />
+      <CsvImportDialog />
       <OperationDialog />
       <MaintenanceDialog />
       <FavoritesDialog />

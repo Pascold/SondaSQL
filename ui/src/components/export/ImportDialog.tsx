@@ -23,7 +23,7 @@ type Outcome =
   | { kind: "cancelled"; progress: ImportProgress | null };
 
 /** "12.5 MB" */
-function size(bytes: number): string {
+export function size(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   if (bytes < 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
@@ -254,11 +254,11 @@ function OutcomeView({ outcome, i18n }: { outcome: Outcome; i18n: I18n }) {
   }
 }
 
-function Statement({ text }: { text: string }) {
+export function Statement({ text }: { text: string }) {
   return <p className="selectable truncate rounded-md border bg-muted/40 px-2 py-1 font-mono text-xs" title={text}>{text}</p>;
 }
 
-function Message({ ok, text }: { ok: boolean; text: string }) {
+export function Message({ ok, text }: { ok: boolean; text: string }) {
   return (
     <p className={cn("selectable flex items-start gap-1.5 text-xs break-all", ok ? "text-success" : "text-destructive")}>
       {ok ? <CircleCheck className="mt-px size-3.5 shrink-0" /> : <CircleX className="mt-px size-3.5 shrink-0" />}

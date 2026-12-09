@@ -54,6 +54,8 @@ interface AppStore {
   objectExport: ObjectExport | null;
   /** The window that imports an SQL file, when open. */
   importTarget: { conn: number; database: string | null } | null;
+  /** The window that imports a CSV file into a table, when open. */
+  csvImport: { conn: number; database: string; table: string } | null;
   /** An operation from the tree waiting for its confirmation. */
   operation: { conn: number; operation: Operation } | null;
   /** The maintenance window for tables of a database; `tables` are
@@ -87,6 +89,7 @@ export const useApp = create<AppStore>((set) => ({
   exportSource: null,
   objectExport: null,
   importTarget: null,
+  csvImport: null,
   recentFiles: [],
   operation: null,
   maintenance: null,

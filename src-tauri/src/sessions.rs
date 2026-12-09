@@ -3,7 +3,7 @@
 //! through the core.
 
 use serde::{Deserialize, Serialize};
-use sondasql_core::config::{self, PasswordAction, Session, SessionProblem};
+use sondasql_core::config::{self, ssh_secret_id, PasswordAction, Session, SessionProblem};
 use sondasql_core::worker::{Command, ConnId, RequestId};
 use sondasql_core::TlsMode;
 use tauri::State;
@@ -68,6 +68,11 @@ pub struct SessionForm {
     /// The password was typed in since the session was loaded or saved.
     #[serde(default)]
     password_changed: bool,
+    /// The SSH password or the passphrase of the SSH key.
+    #[serde(default)]
+    ssh_secret: String,
+    #[serde(default)]
+    ssh_secret_changed: bool,
 }
 
 /// Why a session could not be saved or tested.
@@ -106,30 +111,42 @@ pub fn save_session(
 fn save(state: &AppState, worker: &WorkerState, form: SessionForm) -> Result<Session, FormError> {
     let session = form.session.checked(&form.port).map_err(problems)?;
     let mut config = state.config();
-    let action = PasswordAction::on_save(
-        &session,
-        config.session(&session.id),
-        form.password_changed,
-        &form.password,
-    );
+    let before = config.session(&session.id);
+    let actions = [
+        (
+            session.id.clone(),
+            PasswordAction::on_save(&session, before, form.password_changed, &form.password),
+        ),
+        (
+            ssh_secret_id(&session.id),
+            PasswordAction::on_save_ssh(
+                &session,
+                before,
+                form.ssh_secret_changed,
+                &form.ssh_secret,
+            ),
+        ),
+    ];
     config.upsert_session(session.clone());
     state
         .save_config(&config)
         .map_err(|message| FormError::Failed { message })?;
     drop(config);
-    let password = match action {
-        PasswordAction::Keep => return Ok(session),
-        PasswordAction::Store(password) => Some(password),
-        PasswordAction::Remove => None,
-    };
-    let command = Command::StorePassword {
-        session: session.id.clone(),
-        password,
-    };
-    if !worker.send(command) {
-        return Err(FormError::Failed {
-            message: worker_missing(state),
-        });
+    for (key, action) in actions {
+        let password = match action {
+            PasswordAction::Keep => continue,
+            PasswordAction::Store(password) => Some(password),
+            PasswordAction::Remove => None,
+        };
+        let command = Command::StorePassword {
+            session: key,
+            password,
+        };
+        if !worker.send(command) {
+            return Err(FormError::Failed {
+                message: worker_missing(state),
+            });
+        }
     }
     Ok(session)
 }
@@ -150,26 +167,84 @@ pub fn delete_session(
     state.save_config(&config)?;
     drop(config);
     editors.remove(&id);
-    let command = Command::StorePassword {
-        session: id,
-        password: None,
-    };
-    if worker.send(command) {
-        Ok(())
-    } else {
-        Err(worker_missing(&state))
+    for session in [ssh_secret_id(&id), id] {
+        let command = Command::StorePassword {
+            session,
+            password: None,
+        };
+        if !worker.send(command) {
+            return Err(worker_missing(&state));
+        }
     }
+    Ok(())
 }
 
-/// Asks the password store for the saved password; the answer comes as
-/// the worker event `passwordLoaded`.
+/// Asks the password store for the saved password, or with `ssh` for the
+/// SSH password or passphrase; the answer comes as the worker event
+/// `passwordLoaded`, for the key `id` or `id-ssh`.
 #[tauri::command]
 pub fn load_password(
     state: State<'_, AppState>,
     worker: State<'_, WorkerState>,
     id: String,
+    ssh: bool,
 ) -> Result<(), String> {
-    send(&state, &worker, Command::LoadPassword { session: id })
+    let session = if ssh { ssh_secret_id(&id) } else { id };
+    send(&state, &worker, Command::LoadPassword { session })
+}
+
+/// Reads the key of the SSH server `host:port`; the answer comes as the
+/// worker event `sshHostKey`.
+#[tauri::command]
+pub fn ssh_host_key(
+    state: State<'_, AppState>,
+    worker: State<'_, WorkerState>,
+    request: RequestId,
+    host: String,
+    port: u16,
+) -> Result<(), String> {
+    let command = Command::SshHostKey {
+        request,
+        host: host.trim().to_owned(),
+        port,
+    };
+    send(&state, &worker, command)
+}
+
+/// Asks for the private key of an SSH tunnel, starting in `~/.ssh`;
+/// `None` when the user cancelled.
+#[tauri::command]
+pub async fn pick_ssh_key(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let mut dialog = app.dialog().file();
+    if let Some(dirs) = directories::BaseDirs::new() {
+        let ssh = dirs.home_dir().join(".ssh");
+        if ssh.is_dir() {
+            dialog = dialog.set_directory(ssh);
+        }
+    }
+    let Some(path) = dialog.blocking_pick_file() else {
+        return Ok(None);
+    };
+    let path = path.into_path().map_err(|e| e.to_string())?;
+    Ok(Some(path.display().to_string()))
+}
+
+/// Saves that the user trusts the SSH server key `host_key` of the saved
+/// session `id`; the rest of the session stays as saved. Nothing happens
+/// for a session that is not saved yet.
+#[tauri::command]
+pub fn trust_ssh_key(
+    state: State<'_, AppState>,
+    id: String,
+    host_key: String,
+) -> Result<(), String> {
+    let mut config = state.config();
+    let Some(session) = config.sessions.iter_mut().find(|s| s.id == id) else {
+        return Ok(());
+    };
+    session.ssh.host_key = host_key;
+    state.save_config(&config)
 }
 
 /// Connects with the session in the form without saving it; the answer
@@ -185,7 +260,7 @@ pub fn test_session(
     let command = Command::TestConnection {
         request,
         driver: session.driver.clone(),
-        params: session.connect_params(&form.password),
+        params: session.connect_params(&form.password, &form.ssh_secret),
     };
     send(&state, &worker, command).map_err(|message| FormError::Failed { message })
 }
@@ -209,15 +284,19 @@ pub fn connect_session(
     conn: ConnId,
     id: String,
     password: String,
+    ssh_secret: String,
 ) -> Result<ConnectionDescription, String> {
     let session = state
         .config()
         .session(&id)
         .cloned()
         .ok_or_else(|| format!("unknown session {id}"))?;
-    let params = session.connect_params(&password);
+    let params = session.connect_params(&password, &ssh_secret);
     let description = ConnectionDescription {
-        address: params.address(),
+        address: match &params.ssh {
+            Some(ssh) => format!("{} (SSH {})", params.address(), ssh.address()),
+            None => params.address(),
+        },
         tls: params.tls,
         session: session.clone(),
     };
@@ -273,6 +352,8 @@ mod tests {
             port: port.into(),
             password: password.into(),
             password_changed: changed,
+            ssh_secret: String::new(),
+            ssh_secret_changed: false,
         }
     }
 

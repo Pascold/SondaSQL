@@ -367,6 +367,10 @@ function ObjectRow({ node }: { node: Extract<Node, { kind: "object" }> }) {
               <Copy />
               {t("operation.menu_copyTable")}
             </ContextMenuItem>
+            <ContextMenuItem disabled={readOnly} onSelect={() => useApp.setState({ csvImport: { conn, database, table: name } })}>
+              <Upload />
+              {t("csv.menu")}
+            </ContextMenuItem>
             <ContextMenuItem
               disabled={readOnly}
               onSelect={() => useApp.setState({ maintenance: { conn, database, tables: [name] } })}

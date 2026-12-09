@@ -7,6 +7,7 @@ import {
   EyeOff,
   Folder,
   FolderOpen,
+  KeyRound,
   Loader2,
   Plug,
   Plus,
@@ -40,7 +41,19 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useI18n } from "@/lib/i18n";
-import { COLOR_CLASSES, SESSION_COLORS, sessionsApi, type DriverInfo, type FormError, type Session, type SessionForm } from "@/lib/sessions";
+import {
+  COLOR_CLASSES,
+  NO_SSH,
+  SESSION_COLORS,
+  sessionsApi,
+  type DriverInfo,
+  type FormError,
+  type HostKey,
+  type Session,
+  type SessionForm,
+  type SshAuth,
+  type SshSession,
+} from "@/lib/sessions";
 import { cn } from "@/lib/utils";
 import { SessionMark } from "@/components/shell/SessionMark";
 import { onWorkerEvent, requestId, serverLabel, type RequestId, type Result, type ServerInfo } from "@/lib/worker";
@@ -56,6 +69,10 @@ interface Draft {
   password: string;
   passwordState: PasswordState;
   passwordChanged: boolean;
+  /** The SSH password or the passphrase of the SSH key. */
+  sshSecret: string;
+  sshSecretState: PasswordState;
+  sshSecretChanged: boolean;
   /** The saved version; `null` for a session that was never saved. */
   original: Session | null;
 }
@@ -71,6 +88,15 @@ type TestState =
 /** The checked draft: the session as it would be saved, or the problems. */
 type Checked = { ok: Session } | { problems: string[] };
 
+/** An SSH server key waiting for the user to trust it or not. */
+type HostKeyQuestion = { address: string; key: HostKey; answer: (trusted: boolean) => void };
+
+/** Problems shown on the SSH page; the others on the general page. */
+const isSshProblem = (key: string) => key.startsWith("sessions.problem_ssh_");
+
+/** The SSH secret is asked for and kept. */
+const hasSshSecret = (ssh: SshSession | undefined) => !!ssh?.enabled && ssh.auth !== "agent";
+
 function draftOf(session: Session, original: Session | null): Draft {
   return {
     session,
@@ -78,6 +104,9 @@ function draftOf(session: Session, original: Session | null): Draft {
     password: "",
     passwordState: { state: "ready" },
     passwordChanged: false,
+    sshSecret: "",
+    sshSecretState: { state: "ready" },
+    sshSecretChanged: false,
     original,
   };
 }
@@ -88,11 +117,13 @@ function formOf(draft: Draft): SessionForm {
     port: draft.port,
     password: draft.password,
     passwordChanged: draft.passwordChanged,
+    sshSecret: draft.sshSecret,
+    sshSecretChanged: draft.sshSecretChanged,
   };
 }
 
 function isDirty(draft: Draft, checked: Checked | null): boolean {
-  if (!draft.original || draft.passwordChanged) return true;
+  if (!draft.original || draft.passwordChanged || draft.sshSecretChanged) return true;
   if (!checked || !("ok" in checked)) return true;
   return JSON.stringify(checked.ok) !== JSON.stringify(draft.original);
 }
@@ -136,6 +167,11 @@ export function SessionManager() {
   const [deleteAsked, setDeleteAsked] = useState(false);
   const [test, setTest] = useState<TestState>({ state: "idle" });
   const [showPassword, setShowPassword] = useState(false);
+  const [showSshSecret, setShowSshSecret] = useState(false);
+  const [page, setPage] = useState<"general" | "ssh">("general");
+  const [hostKeyQuestion, setHostKeyQuestion] = useState<HostKeyQuestion | null>(null);
+  /** Requests for SSH server keys and who waits for the answer. */
+  const hostKeyRequests = useRef(new Map<RequestId, (result: Result<HostKey>) => void>());
   const [failure, setFailure] = useState<string | null>(null);
   const [closedFolders, setClosedFolders] = useState<Set<string>>(loadClosedFolders);
   const draftRef = useRef(draft);
@@ -151,10 +187,17 @@ export function SessionManager() {
         setDraft((d) => (d?.session.id === session.id ? { ...d, passwordState: { state: "failed", error: String(error) } } : d));
       });
     }
+    if (session.save_password && hasSshSecret(session.ssh)) {
+      next.sshSecretState = { state: "loading" };
+      sessionsApi.loadPassword(session.id, true).catch((error) => {
+        setDraft((d) => (d?.session.id === session.id ? { ...d, sshSecretState: { state: "failed", error: String(error) } } : d));
+      });
+    }
     setDraft(next);
     setTest({ state: "idle" });
     setFailure(null);
     setShowPassword(false);
+    setShowSshSecret(false);
     useConnections.setState({ connectError: null });
   }, []);
 
@@ -174,10 +217,20 @@ export function SessionManager() {
       onWorkerEvent((event) => {
         if (event.type === "passwordLoaded") {
           setDraft((d) => {
-            if (!d || d.session.id !== event.session || d.passwordState.state !== "loading") return d;
+            if (!d) return d;
+            if (event.session === `${d.session.id}-ssh`) {
+              if (d.sshSecretState.state !== "loading") return d;
+              if ("Err" in event.result) return { ...d, sshSecretState: { state: "failed", error: event.result.Err } };
+              return { ...d, sshSecret: event.result.Ok ?? "", sshSecretState: { state: "ready" } };
+            }
+            if (d.session.id !== event.session || d.passwordState.state !== "loading") return d;
             if ("Err" in event.result) return { ...d, passwordState: { state: "failed", error: event.result.Err } };
             return { ...d, password: event.result.Ok ?? "", passwordState: { state: "ready" } };
           });
+        } else if (event.type === "sshHostKey") {
+          const answer = hostKeyRequests.current.get(event.request);
+          hostKeyRequests.current.delete(event.request);
+          answer?.(event.result);
         } else if (event.type === "connectionTested") {
           setTest((test) =>
             test.state === "running" && test.request === event.request ? { state: "done", result: event.result } : test,
@@ -206,6 +259,54 @@ export function SessionManager() {
   const edit = (change: Partial<Session>) =>
     setDraft((d) => (d ? { ...d, session: { ...d.session, ...change } } : d));
 
+  /** Another SSH server needs its key trusted again. */
+  const editSsh = (change: Partial<SshSession>) =>
+    setDraft((d) => {
+      if (!d) return d;
+      const ssh = { ...NO_SSH, ...d.session.ssh, ...change };
+      const before = d.session.ssh;
+      if (before && (ssh.host.trim() !== before.host.trim() || ssh.port !== before.port)) ssh.host_key = "";
+      return { ...d, session: { ...d.session, ssh } };
+    });
+
+  /** Makes sure the user trusts the key of the SSH server before the
+   *  session connects through it. The draft to go on with, or `null`. */
+  const trustHostKey = async (current: Draft): Promise<Draft | null> => {
+    const ssh = current.session.ssh;
+    if (!ssh?.enabled || ssh.host_key) return current;
+    const request = requestId();
+    const result = await new Promise<Result<HostKey>>((resolve) => {
+      hostKeyRequests.current.set(request, resolve);
+      sessionsApi.sshHostKey(request, ssh.host, ssh.port).catch((error) => {
+        hostKeyRequests.current.delete(request);
+        resolve({ Err: String(error) });
+      });
+    });
+    if ("Err" in result) {
+      setFailure(tf("sessions.test_failed", { error: result.Err }));
+      return null;
+    }
+    const key = result.Ok;
+    const address = ssh.host.includes(":") ? `[${ssh.host}]:${ssh.port}` : `${ssh.host}:${ssh.port}`;
+    const trusted = await new Promise<boolean>((answer) => setHostKeyQuestion({ address, key, answer }));
+    setHostKeyQuestion(null);
+    if (!trusted) return null;
+    const withKey = (session: Session): Session => ({ ...session, ssh: { ...NO_SSH, ...session.ssh, host_key: key.fingerprint } });
+    // A saved session keeps the key at once; the rest of the form stays
+    // as it is.
+    const savedSsh = current.original?.ssh;
+    const sameServer = savedSsh?.enabled && savedSsh.host.trim() === ssh.host.trim() && savedSsh.port === ssh.port;
+    let original = current.original;
+    if (original && sameServer) {
+      await sessionsApi.trustSshKey(original.id, key.fingerprint);
+      original = withKey(original);
+      setSessions((list) => list.map((s) => (s.id === original!.id ? original! : s)));
+    }
+    const next = { ...current, session: withKey(current.session), original };
+    setDraft((d) => (d?.session.id === next.session.id ? { ...d, session: next.session, original } : d));
+    return next;
+  };
+
   const newSession = async () => {
     const session = await sessionsApi.create(t("sessions.new_name"));
     setDraft(draftOf(session, null));
@@ -217,16 +318,31 @@ export function SessionManager() {
     if (!draft) return;
     const id = await sessionsApi.newId();
     const session = { ...draft.session, id, name: tf("sessions.copy_name", { name: draft.session.name }) };
-    setDraft({ ...draftOf(session, null), port: draft.port, password: draft.password, passwordChanged: draft.password !== "" });
+    setDraft({
+      ...draftOf(session, null),
+      port: draft.port,
+      password: draft.password,
+      passwordChanged: draft.password !== "",
+      sshSecret: draft.sshSecret,
+      sshSecretChanged: draft.sshSecret !== "",
+    });
     setTest({ state: "idle" });
   };
 
   /** Saves the draft; false if it is not valid or saving failed. */
-  const save = async (): Promise<Draft | null> => {
+  const save = async (from?: Draft): Promise<Draft | null> => {
+    const draft = from ?? draftRef.current;
     if (!draft) return null;
     try {
       const saved = await sessionsApi.save(formOf(draft));
-      const next = { ...draft, session: saved, port: String(saved.port), original: saved, passwordChanged: false };
+      const next = {
+        ...draft,
+        session: saved,
+        port: String(saved.port),
+        original: saved,
+        passwordChanged: false,
+        sshSecretChanged: false,
+      };
       setDraft(next);
       setSessions(await sessionsApi.list());
       setFailure(null);
@@ -273,11 +389,14 @@ export function SessionManager() {
     if (list[0]) selectSession(list[0]);
   };
 
-  const runTest = () => {
+  const runTest = async () => {
     if (!draft) return;
+    setFailure(null);
+    const current = await trustHostKey(draft);
+    if (!current) return;
     const request = requestId();
     setTest({ state: "running", request });
-    sessionsApi.test(request, formOf(draft)).catch((error: FormError) => {
+    sessionsApi.test(request, formOf(current)).catch((error: FormError) => {
       setTest({ state: "idle" });
       if (error.kind === "failed") setFailure(error.message);
     });
@@ -285,16 +404,26 @@ export function SessionManager() {
 
   /** Saves pending changes, then connects with the session in the form. */
   const openSession = async () => {
-    if (!draft || connecting || draft.passwordState.state === "loading") return;
-    const current = dirty ? await save() : draft;
+    if (!draft || connecting || draft.passwordState.state === "loading" || draft.sshSecretState.state === "loading") return;
+    setFailure(null);
+    const trusted = await trustHostKey(draft);
+    if (!trusted) return;
+    const current = isDirty(trusted, checked) ? await save(trusted) : trusted;
     if (!current?.original) return;
     setTest({ state: "idle" });
-    await connect(current.original, current.password);
+    await connect(current.original, current.password, current.sshSecret);
   };
 
   const problems = checked && "problems" in checked ? checked.problems : [];
   const tls = draft?.session.tls ?? false;
-  const canOpen = draft !== null && problems.length === 0 && !connecting && draft.passwordState.state !== "loading";
+  const canOpen =
+    draft !== null &&
+    problems.length === 0 &&
+    !connecting &&
+    draft.passwordState.state !== "loading" &&
+    draft.sshSecretState.state !== "loading";
+  const ssh = { ...NO_SSH, ...draft?.session.ssh };
+  const pageProblems = problems.filter((key) => isSshProblem(key) === (page === "ssh"));
 
   // Sessions by folder: those without one first, then the folders by name.
   const sessionGroups = groupByFolder(sessions);
@@ -448,7 +577,31 @@ export function SessionManager() {
                   openSession();
                 }}
               >
+                <div className="flex gap-1 border-b px-5 pt-2" role="tablist">
+                  {(["general", "ssh"] as const).map((id) => (
+                    <button
+                      key={id}
+                      type="button"
+                      role="tab"
+                      aria-selected={page === id}
+                      onClick={() => setPage(id)}
+                      className={cn(
+                        "-mb-px flex items-center gap-1.5 border-b-2 px-2.5 pb-2 text-sm",
+                        page === id ? "border-primary text-foreground" : "border-transparent text-muted-foreground hover:text-foreground",
+                      )}
+                    >
+                      {id === "ssh" && <KeyRound className="size-3.5" />}
+                      {t(id === "ssh" ? "sessions.page_ssh" : "sessions.page_general")}
+                      {id === "ssh" && ssh.enabled && <span className="size-1.5 rounded-full bg-success" />}
+                      {problems.some((key) => isSshProblem(key) === (id === "ssh")) && page !== id && (
+                        <span className="size-1.5 rounded-full bg-destructive" />
+                      )}
+                    </button>
+                  ))}
+                </div>
                 <div className="grid flex-1 grid-cols-[8.5rem_1fr] content-start items-center gap-x-4 gap-y-2.5 overflow-y-auto p-5">
+                  {page === "general" ? (
+                  <>
                   <Field id="s-name" label={t("sessions.name")}>
                     <Input id="s-name" value={draft.session.name} onChange={(e) => edit({ name: e.target.value })} />
                   </Field>
@@ -598,11 +751,145 @@ export function SessionManager() {
                     label={t("sessions.read_only")}
                     hint={t("sessions.read_only_hint")}
                   />
-                  {problems.length > 0 && (
+                  </>
+                  ) : (
+                  <>
+                  <span />
+                  <CheckField
+                    id="s-ssh"
+                    checked={ssh.enabled}
+                    onChange={(enabled) => editSsh({ enabled })}
+                    label={t("sessions.ssh_use")}
+                    hint={t("sessions.ssh_use_hint")}
+                  />
+                  <Field id="s-ssh-host" label={t("sessions.ssh_host")}>
+                    <div className="flex gap-2">
+                      <Input
+                        id="s-ssh-host"
+                        className="flex-1"
+                        disabled={!ssh.enabled}
+                        value={ssh.host}
+                        onChange={(e) => editSsh({ host: e.target.value })}
+                      />
+                      <Label htmlFor="s-ssh-port" className="text-muted-foreground">
+                        {t("sessions.port")}
+                      </Label>
+                      <Input
+                        id="s-ssh-port"
+                        className="w-24"
+                        inputMode="numeric"
+                        disabled={!ssh.enabled}
+                        value={ssh.port || ""}
+                        onChange={(e) => {
+                          const port = Number(e.target.value.trim());
+                          editSsh({ port: Number.isInteger(port) && port > 0 && port <= 65535 ? port : 0 });
+                        }}
+                      />
+                    </div>
+                  </Field>
+                  <Field id="s-ssh-user" label={t("sessions.ssh_user")}>
+                    <Input
+                      id="s-ssh-user"
+                      disabled={!ssh.enabled}
+                      value={ssh.user}
+                      onChange={(e) => editSsh({ user: e.target.value })}
+                    />
+                  </Field>
+                  <Field id="s-ssh-auth" label={t("sessions.ssh_auth")}>
+                    <Select
+                      value={ssh.auth}
+                      disabled={!ssh.enabled}
+                      onValueChange={(auth) => editSsh({ auth: auth as SshAuth })}
+                    >
+                      <SelectTrigger id="s-ssh-auth" className="w-full">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {(["password", "key", "agent"] as const).map((auth) => (
+                          <SelectItem key={auth} value={auth}>
+                            {t(`sessions.ssh_auth_${auth}`)}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </Field>
+                  {ssh.auth === "key" && (
+                    <Field id="s-ssh-key" label={t("sessions.ssh_key_file")}>
+                      <div className="flex gap-2">
+                        <Input
+                          id="s-ssh-key"
+                          className="flex-1"
+                          disabled={!ssh.enabled}
+                          placeholder="~/.ssh/id_ed25519"
+                          value={ssh.key_file ?? ""}
+                          onChange={(e) => editSsh({ key_file: e.target.value })}
+                        />
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={!ssh.enabled}
+                          onClick={() =>
+                            sessionsApi.pickSshKey().then((path) => path && editSsh({ key_file: path }), showError)
+                          }
+                        >
+                          {t("sessions.ssh_browse")}
+                        </Button>
+                      </div>
+                    </Field>
+                  )}
+                  {ssh.auth !== "agent" && (
+                    <Field id="s-ssh-secret" label={t(ssh.auth === "key" ? "sessions.ssh_passphrase" : "sessions.password")}>
+                      <div className="relative">
+                        <Input
+                          id="s-ssh-secret"
+                          type={showSshSecret ? "text" : "password"}
+                          className="pr-9"
+                          disabled={!ssh.enabled || draft.sshSecretState.state === "loading"}
+                          placeholder={
+                            draft.sshSecretState.state === "loading"
+                              ? t("sessions.password_loading")
+                              : ssh.auth === "key"
+                                ? t("sessions.ssh_passphrase_hint")
+                                : ""
+                          }
+                          value={draft.sshSecret}
+                          onChange={(e) => setDraft({ ...draft, sshSecret: e.target.value, sshSecretChanged: true })}
+                        />
+                        <button
+                          type="button"
+                          title={t("sessions.show_password")}
+                          onClick={() => setShowSshSecret(!showSshSecret)}
+                          className="absolute inset-y-0 right-0 grid w-9 place-items-center text-muted-foreground hover:text-foreground"
+                        >
+                          {showSshSecret ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+                        </button>
+                      </div>
+                    </Field>
+                  )}
+                  {draft.sshSecretState.state === "failed" && (
+                    <Hint error>{tf("sessions.password_load_failed", { error: draft.sshSecretState.error })}</Hint>
+                  )}
+                  {ssh.auth === "agent" && <Hint>{t("sessions.ssh_agent_hint")}</Hint>}
+                  <Label>{t("sessions.ssh_host_key")}</Label>
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span className={cn("selectable min-w-0 flex-1 truncate text-xs", ssh.host_key ? "font-mono" : "text-muted-foreground")}>
+                      {ssh.host_key || t("sessions.ssh_host_key_none")}
+                    </span>
+                    {ssh.host_key && (
+                      <Button type="button" variant="outline" size="sm" onClick={() => editSsh({ host_key: "" })}>
+                        {t("sessions.ssh_forget_key")}
+                      </Button>
+                    )}
+                  </div>
+                  <Hint>{t("sessions.ssh_database_hint")}</Hint>
+                  </>
+                  )}
+                  {pageProblems.length > 0 && (
                     <>
                       <span />
                       <ul className="text-xs text-destructive">
-                        {problems.map((key) => (
+                        {pageProblems.map((key) => (
                           <li key={key}>{t(key)}</li>
                         ))}
                       </ul>
@@ -614,7 +901,7 @@ export function SessionManager() {
                 <div className="flex flex-col gap-2 border-t px-5 py-3">
                   <Outcome test={test} connecting={connecting} connectError={connectError} failure={failure} />
                   <div className="flex items-center gap-2">
-                    <Button type="button" variant="outline" size="sm" disabled={problems.length > 0} onClick={runTest}>
+                    <Button type="button" variant="outline" size="sm" disabled={problems.length > 0} onClick={() => runTest()}>
                       {t("sessions.test")}
                     </Button>
                     {dirty && <span className="text-xs text-warning">{t("sessions.unsaved")}</span>}
@@ -674,6 +961,24 @@ export function SessionManager() {
             >
               {t("sessions.save")}
             </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {/* Trusting the key of an SSH server. */}
+      <AlertDialog open={hostKeyQuestion !== null} onOpenChange={(value) => !value && hostKeyQuestion?.answer(false)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{tf("sessions.ssh_trust_title", { address: hostKeyQuestion?.address ?? "" })}</AlertDialogTitle>
+            <AlertDialogDescription>{t("sessions.ssh_trust_text")}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <div className="selectable grid gap-1 rounded-md bg-muted px-3 py-2 font-mono text-xs">
+            <span className="text-muted-foreground">{hostKeyQuestion?.key.algorithm}</span>
+            <span className="break-all">{hostKeyQuestion?.key.fingerprint}</span>
+          </div>
+          <AlertDialogFooter>
+            <AlertDialogCancel onClick={() => hostKeyQuestion?.answer(false)}>{t("common.cancel")}</AlertDialogCancel>
+            <AlertDialogAction onClick={() => hostKeyQuestion?.answer(true)}>{t("sessions.ssh_trust")}</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>

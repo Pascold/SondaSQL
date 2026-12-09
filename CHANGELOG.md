@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **SSH tunnel** in the session manager: a session can reach its database
+  through an SSH server, logging in with a password, a private key (with
+  or without a passphrase) or an SSH agent (ssh-agent, the OpenSSH agent
+  of Windows, Pageant). The SSH password or passphrase is kept in the
+  system password store. The first connection shows the server's key
+  fingerprint to trust; a server that later shows another key is refused.
+- **Import CSV file…** on a table: a preview of the file with its
+  encoding and separator found in it, a table column chosen for each
+  column of the file, empty fields and `\N` as NULL, and rows whose key is
+  already in the table stopping the import, skipped or replacing the old
+  ones. Rows go in as `INSERT` statements of many rows each over a
+  connection of their own, with progress and cancel.
+
 ## [0.2.6] - 2026-12-08
 
 SondaSQL opens long and binary values in a window, exports to JSON and

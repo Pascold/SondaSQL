@@ -34,6 +34,11 @@ and run it.
   (Windows Credential Manager, macOS Keychain, Secret Service on Linux),
   never to a file. **Test connection** checks a session before you save it.
   Sessions can be put in folders, such as Production and Tests.
+- **SSH tunnel**: a session can reach its database through an SSH server,
+  logging in with a password, a private key (with or without a
+  passphrase) or an SSH agent (ssh-agent, the OpenSSH agent of Windows,
+  Pageant). The first connection shows the server's key fingerprint to
+  trust; a server that later shows another key is refused.
 - **Object tree**: server, databases, tables, views, procedures,
   functions, triggers and events, loaded when a node is opened. **F5** refreshes the selected
   node. Several connections can be open at once. The server version and
@@ -123,6 +128,12 @@ and run it.
   unchanged. It stops at
   the first error and names its line, or goes on and lists the failed
   statements.
+- **Import of CSV files** (a right click on a table): a preview of the
+  file, its encoding (UTF-8, UTF-16, Windows-1250, Windows-1252,
+  ISO-8859-1 and -2) and separator found in it, and a table column chosen
+  for each column of the file. Rows go in as `INSERT` statements of many
+  rows each, with progress and cancel; rows whose key is already in the
+  table can stop the import, be skipped or replace the old ones.
 - **Query history** (Ctrl+H): every statement run, with session, database
   and time, searchable; a click puts it back into the editor.
 - **Name completion** (Ctrl+Space, or a dot after a table name or alias):
@@ -384,10 +395,11 @@ too. See [CONTRIBUTING.md](CONTRIBUTING.md).
       themes that follow the system
 - [x] Table designer, editors for views, routines and triggers
 - [x] Users and privileges, table maintenance, finding text
+- [x] SSH tunnel, import of CSV files
 
 
 Later: PostgreSQL, SQLite, MS SQL Server, Firebird / InterBase, MongoDB,
-Redis, SSH tunnel.
+Redis.
 
 ## Contributing
 
