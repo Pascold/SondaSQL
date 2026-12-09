@@ -8,6 +8,7 @@
 
 pub mod clipboard;
 pub mod config;
+pub mod csv_import;
 pub mod design;
 pub mod drivers;
 pub mod dump;
@@ -25,6 +26,7 @@ pub mod search;
 pub mod secrets;
 pub mod sql;
 pub mod sql_file;
+pub mod ssh;
 pub mod structure;
 pub mod update;
 pub mod users;
@@ -87,7 +89,7 @@ pub enum TlsMode {
 /// Everything a driver needs to open a connection. It can be read from the
 /// user interface, but never written back, so the password does not travel
 /// further than needed.
-#[derive(Clone, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConnectParams {
     pub host: String,
@@ -101,6 +103,14 @@ pub struct ConnectParams {
     /// (`SET SESSION TRANSACTION READ ONLY` in MariaDB and MySQL).
     #[serde(default)]
     pub read_only: bool,
+    /// The SSH server the connection goes through; `host` and `port` are
+    /// then the database server as the SSH server sees it.
+    #[serde(default)]
+    pub ssh: Option<ssh::SshParams>,
+    /// The name the server's certificate must be valid for when `host` is
+    /// not it, as through an SSH tunnel; set by the worker.
+    #[serde(skip)]
+    pub tls_host: Option<String>,
 }
 
 impl ConnectParams {
@@ -125,6 +135,8 @@ impl fmt::Debug for ConnectParams {
             .field("database", &self.database)
             .field("tls", &self.tls)
             .field("read_only", &self.read_only)
+            .field("ssh", &self.ssh)
+            .field("tls_host", &self.tls_host)
             .finish()
     }
 }
@@ -585,6 +597,7 @@ mod tests {
             database: Some("testdb".into()),
             tls: TlsMode::Unverified,
             read_only: false,
+            ..ConnectParams::default()
         }
     }
 

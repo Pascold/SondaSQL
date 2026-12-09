@@ -122,7 +122,13 @@ fn options(params: &ConnectParams) -> mysql_async::Opts {
                 .with_danger_accept_invalid_certs(true)
                 .with_danger_skip_domain_validation(true),
         ),
-        TlsMode::Verified => Some(mysql_async::SslOpts::default()),
+        // Through an SSH tunnel the host is the local end of the tunnel;
+        // the certificate is checked against the database server's name.
+        TlsMode::Verified => Some(match &params.tls_host {
+            Some(host) => mysql_async::SslOpts::default()
+                .with_danger_tls_hostname_override(Some(host.clone())),
+            None => mysql_async::SslOpts::default(),
+        }),
     };
     mysql_async::OptsBuilder::default()
         .ip_or_hostname(params.host.clone())
@@ -560,6 +566,7 @@ mod tests {
             database: Some(String::new()),
             tls: TlsMode::Unverified,
             read_only: false,
+            ..ConnectParams::default()
         };
         let opts = options(&params);
         assert_eq!(opts.ip_or_hostname(), "db");
@@ -588,6 +595,7 @@ mod tests {
             database: None,
             tls: TlsMode::Disabled,
             read_only: false,
+            ..ConnectParams::default()
         };
         let error = MySqlDriver.connect(&params).await.err().expect("must fail");
         assert!(

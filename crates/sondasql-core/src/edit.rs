@@ -36,6 +36,15 @@ pub trait Dialect: Send + Sync {
         format!("{create};\n")
     }
 
+    /// How an `INSERT` of `mode` starts, up to the table name; `None` if
+    /// the database has no such statement.
+    fn insert_prefix(&self, mode: crate::csv_import::InsertMode) -> Option<&'static str> {
+        match mode {
+            crate::csv_import::InsertMode::Insert => Some("INSERT INTO"),
+            _ => None,
+        }
+    }
+
     /// The statement that renames a table in its database.
     fn rename_table(&self, database: &str, table: &str, name: &str) -> String {
         let q = |name: &str| self.quote_identifier(name);

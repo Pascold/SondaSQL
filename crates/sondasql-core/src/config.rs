@@ -3,6 +3,7 @@
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
+use crate::ssh::{SshAuth, SshParams};
 use crate::{ConnectParams, TlsMode};
 use serde::{Deserialize, Serialize};
 
@@ -120,6 +121,60 @@ pub struct Session {
     /// `Production`; empty for none.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub folder: String,
+    /// The SSH server the connection goes through.
+    #[serde(skip_serializing_if = "SshSession::is_unused")]
+    pub ssh: SshSession,
+}
+
+/// The SSH tunnel of a session. Its password or the passphrase of its key
+/// is kept in the system password store, see [`ssh_secret_id`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SshSession {
+    /// Connect through the SSH server.
+    pub enabled: bool,
+    pub host: String,
+    pub port: u16,
+    pub user: String,
+    pub auth: SshAuth,
+    /// The private key, for [`SshAuth::Key`].
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub key_file: String,
+    /// Fingerprint of the server's key the user trusts; empty until the
+    /// first connection asks.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub host_key: String,
+}
+
+impl Default for SshSession {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            host: String::new(),
+            port: 22,
+            user: String::new(),
+            auth: SshAuth::Password,
+            key_file: String::new(),
+            host_key: String::new(),
+        }
+    }
+}
+
+impl SshSession {
+    /// Nothing worth writing to the file.
+    fn is_unused(&self) -> bool {
+        !self.enabled && self.host.is_empty()
+    }
+
+    /// A secret (password or passphrase) is asked for.
+    pub fn has_secret(&self) -> bool {
+        self.enabled && self.auth != SshAuth::Agent
+    }
+}
+
+/// Key of a session's SSH password or passphrase in the password store.
+pub fn ssh_secret_id(session_id: &str) -> String {
+    format!("{session_id}-ssh")
 }
 
 impl Default for Session {
@@ -138,6 +193,7 @@ impl Default for Session {
             color: String::new(),
             read_only: false,
             folder: String::new(),
+            ssh: SshSession::default(),
         }
     }
 }
@@ -151,7 +207,8 @@ impl Session {
         }
     }
 
-    pub fn connect_params(&self, password: &str) -> ConnectParams {
+    /// `ssh_secret` is the SSH password or the passphrase of the key.
+    pub fn connect_params(&self, password: &str, ssh_secret: &str) -> ConnectParams {
         let database = self.database.trim();
         ConnectParams {
             host: self.host.trim().to_owned(),
@@ -161,6 +218,20 @@ impl Session {
             database: (!database.is_empty()).then(|| database.to_owned()),
             tls: self.tls_mode(),
             read_only: self.read_only,
+            ssh: self.ssh.enabled.then(|| SshParams {
+                host: self.ssh.host.trim().to_owned(),
+                port: self.ssh.port,
+                user: self.ssh.user.trim().to_owned(),
+                auth: self.ssh.auth,
+                secret: if self.ssh.has_secret() {
+                    ssh_secret.to_owned()
+                } else {
+                    String::new()
+                },
+                key_file: self.ssh.key_file.trim().to_owned(),
+                host_key: self.ssh.host_key.clone(),
+            }),
+            tls_host: None,
         }
     }
 
@@ -189,6 +260,24 @@ impl Session {
         if session.user.is_empty() {
             problems.push(SessionProblem::User);
         }
+        let ssh = &mut session.ssh;
+        ssh.host = ssh.host.trim().to_owned();
+        ssh.user = ssh.user.trim().to_owned();
+        ssh.key_file = ssh.key_file.trim().to_owned();
+        if ssh.enabled {
+            if ssh.host.is_empty() {
+                problems.push(SessionProblem::SshHost);
+            }
+            if ssh.port == 0 {
+                problems.push(SessionProblem::SshPort);
+            }
+            if ssh.user.is_empty() {
+                problems.push(SessionProblem::SshUser);
+            }
+            if ssh.auth == SshAuth::Key && ssh.key_file.is_empty() {
+                problems.push(SessionProblem::SshKeyFile);
+            }
+        }
         if problems.is_empty() {
             Ok(session)
         } else {
@@ -209,6 +298,14 @@ pub enum SessionProblem {
     Port,
     /// The user is empty.
     User,
+    /// The SSH host is empty.
+    SshHost,
+    /// The SSH port is 0.
+    SshPort,
+    /// The SSH user is empty.
+    SshUser,
+    /// Logging in with a key, but no key file is chosen.
+    SshKeyFile,
 }
 
 impl SessionProblem {
@@ -219,6 +316,10 @@ impl SessionProblem {
             SessionProblem::Host => "sessions.problem_host",
             SessionProblem::Port => "sessions.problem_port",
             SessionProblem::User => "sessions.problem_user",
+            SessionProblem::SshHost => "sessions.problem_ssh_host",
+            SessionProblem::SshPort => "sessions.problem_ssh_port",
+            SessionProblem::SshUser => "sessions.problem_ssh_user",
+            SessionProblem::SshKeyFile => "sessions.problem_ssh_key_file",
         }
     }
 }
@@ -253,6 +354,31 @@ impl PasswordAction {
             }
         } else if before.is_some_and(|b| b.save_password) {
             // The password is no longer kept.
+            PasswordAction::Remove
+        } else {
+            PasswordAction::Keep
+        }
+    }
+
+    /// The same for the SSH password or passphrase, kept under
+    /// [`ssh_secret_id`] when the session keeps passwords and its tunnel
+    /// asks for one.
+    pub fn on_save_ssh(
+        session: &Session,
+        before: Option<&Session>,
+        changed: bool,
+        secret: &str,
+    ) -> Self {
+        let kept = |s: &Session| s.save_password && s.ssh.has_secret();
+        if kept(session) {
+            if !changed && before.is_some_and(kept) {
+                PasswordAction::Keep
+            } else if secret.is_empty() {
+                PasswordAction::Remove
+            } else {
+                PasswordAction::Store(secret.to_owned())
+            }
+        } else if before.is_some_and(kept) {
             PasswordAction::Remove
         } else {
             PasswordAction::Keep
@@ -529,7 +655,7 @@ mod tests {
             folder: " Production ".into(),
             ..Session::default()
         };
-        assert!(session.connect_params("").read_only);
+        assert!(session.connect_params("", "").read_only);
         let checked = session.checked("3306").unwrap();
         assert_eq!(checked.color, "red");
         assert_eq!(checked.folder, "Production");
@@ -872,8 +998,9 @@ theme = \"light\"
             database: "  ".into(),
             ..session("x")
         };
-        let params = s.connect_params("pw");
+        let params = s.connect_params("pw", "ssh-pw");
         assert_eq!(params.host, "db.local");
+        assert_eq!(params.ssh, None, "no tunnel unless it is on");
         assert_eq!(params.database, None);
         assert_eq!(params.password, "pw");
         assert_eq!(params.tls, TlsMode::Disabled);
@@ -883,6 +1010,89 @@ theme = \"light\"
         assert_eq!(s.tls_mode(), TlsMode::Verified);
         s.tls = false;
         assert_eq!(s.tls_mode(), TlsMode::Disabled, "verify needs TLS");
+    }
+
+    #[test]
+    fn ssh_tunnels_of_sessions() {
+        let mut s = Session {
+            ssh: SshSession {
+                enabled: true,
+                host: " bastion ".into(),
+                user: "me".into(),
+                auth: SshAuth::Key,
+                ..SshSession::default()
+            },
+            ..session("x")
+        };
+        assert_eq!(s.checked("3306"), Err(vec![SessionProblem::SshKeyFile]));
+        s.ssh.key_file = "~/.ssh/id_ed25519".into();
+        s.ssh.port = 0;
+        assert_eq!(s.checked("3306"), Err(vec![SessionProblem::SshPort]));
+        s.ssh.port = 2222;
+        let s = s.checked("3306").unwrap();
+        assert_eq!(s.ssh.host, "bastion");
+        let ssh = s.connect_params("pw", "phrase").ssh.unwrap();
+        assert_eq!((ssh.port, ssh.secret.as_str()), (2222, "phrase"));
+        assert_eq!(ssh.auth, SshAuth::Key);
+
+        // An agent needs no secret, and none is passed on.
+        let agent = Session {
+            ssh: SshSession {
+                auth: SshAuth::Agent,
+                ..s.ssh.clone()
+            },
+            ..s.clone()
+        };
+        assert_eq!(agent.connect_params("pw", "x").ssh.unwrap().secret, "");
+
+        // A tunnel that is off is not checked; an unused one is not saved.
+        let off = Session {
+            ssh: SshSession {
+                enabled: false,
+                host: String::new(),
+                ..SshSession::default()
+            },
+            ..session("y")
+        };
+        assert!(off.checked("3306").is_ok());
+        let text = toml::to_string(&off).unwrap();
+        assert!(!text.contains("ssh"), "{text}");
+        let text = toml::to_string(&s).unwrap();
+        let back: Session = toml::from_str(&text).unwrap();
+        assert_eq!(back, s);
+        assert_eq!(ssh_secret_id("abc"), "abc-ssh");
+    }
+
+    #[test]
+    fn ssh_secrets_on_save() {
+        let mut tunneled = session("x");
+        tunneled.ssh.enabled = true;
+        let on_save = PasswordAction::on_save_ssh;
+        assert_eq!(
+            on_save(&tunneled, None, false, "s"),
+            PasswordAction::Store("s".into())
+        );
+        assert_eq!(
+            on_save(&tunneled, Some(&tunneled), false, "s"),
+            PasswordAction::Keep
+        );
+        // The tunnel was switched on: its secret is new.
+        let plain = session("x");
+        assert_eq!(
+            on_save(&tunneled, Some(&plain), false, "s"),
+            PasswordAction::Store("s".into())
+        );
+        assert_eq!(
+            on_save(&plain, Some(&tunneled), false, ""),
+            PasswordAction::Remove
+        );
+        let mut agent = tunneled.clone();
+        agent.ssh.auth = SshAuth::Agent;
+        assert_eq!(
+            on_save(&agent, Some(&tunneled), false, "s"),
+            PasswordAction::Remove
+        );
+        assert_eq!(on_save(&plain, None, false, ""), PasswordAction::Keep);
     }
 
     #[test]

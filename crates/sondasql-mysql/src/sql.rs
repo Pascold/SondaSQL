@@ -1,5 +1,6 @@
 //! SQL text for MariaDB and MySQL.
 
+use sondasql_core::csv_import::InsertMode;
 use sondasql_core::edit::Dialect;
 use sondasql_core::maintenance::{Maintenance, MaintenanceKind};
 use sondasql_core::objects::{ObjectDesign, ObjectStatements};
@@ -19,6 +20,14 @@ pub struct MySqlDialect;
 impl Dialect for MySqlDialect {
     fn quote_identifier(&self, name: &str) -> String {
         quote_ident(name)
+    }
+
+    fn insert_prefix(&self, mode: InsertMode) -> Option<&'static str> {
+        Some(match mode {
+            InsertMode::Insert => "INSERT INTO",
+            InsertMode::Ignore => "INSERT IGNORE INTO",
+            InsertMode::Replace => "REPLACE INTO",
+        })
     }
 
     fn literal(&self, value: &Value) -> String {

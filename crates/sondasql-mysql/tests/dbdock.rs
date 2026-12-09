@@ -84,7 +84,7 @@ fn params(target: &Target, tls: TlsMode) -> ConnectParams {
         password: target.password.clone(),
         database: Some(target.database.clone()),
         tls,
-        read_only: false,
+        ..ConnectParams::default()
     }
 }
 
@@ -2046,4 +2046,130 @@ async fn mariadb_events_round_trip() {
 #[ignore = "needs the DBDock MySQL database"]
 async fn mysql_events_round_trip() {
     events_round_trip("mysql").await;
+}
+
+/// A CSV file in Windows-1250, with a header, quotes, NULLs and more rows
+/// than one statement takes, imported and then imported again over the
+/// same keys.
+async fn csv_import_round_trip(engine: &str) {
+    use std::sync::atomic::AtomicBool;
+
+    use sondasql_core::csv_import::{self, CsvFormat, CsvImport, Encoding, InsertMode};
+    use sondasql_core::import::Source;
+
+    let target = target(engine);
+    let mut c = MySqlDriver
+        .connect(&params(&target, TlsMode::Disabled))
+        .await
+        .expect("connect");
+    run_all(
+        c.as_mut(),
+        &[
+            "DROP TABLE IF EXISTS csv_people".into(),
+            "CREATE TABLE csv_people (id INT PRIMARY KEY, name VARCHAR(40) NOT NULL, \
+             born DATE NULL, score DECIMAL(5,2) NULL) DEFAULT CHARSET = utf8mb4"
+                .into(),
+        ],
+    )
+    .await;
+    // Columns in another order than the table, and one that is skipped.
+    let mut file = b"name;id;born;skip;score\r\n\"\xA3ukasz; Jr\";1;2001-02-03;x;12.5\r\n".to_vec();
+    file.extend_from_slice(b"\"Zo\x9Cka \"\"Z\"\"\";2;;x;\\N\r\n");
+    for id in 3..=2500 {
+        file.extend_from_slice(format!("p{id};{id};;x;1\r\n").as_bytes());
+    }
+    let mut plan = CsvImport {
+        format: CsvFormat {
+            delimiter: ';',
+            quote: Some('"'),
+            header: true,
+            encoding: Encoding::Windows1250,
+        },
+        database: target.database.clone(),
+        table: "csv_people".into(),
+        columns: vec![
+            Some("name".into()),
+            Some("id".into()),
+            Some("born".into()),
+            None,
+            Some("score".into()),
+        ],
+        empty_as_null: true,
+        null_text: r"\N".into(),
+        mode: InsertMode::Insert,
+        stop_on_error: true,
+    };
+    async fn import(
+        c: &mut dyn sondasql_core::Connection,
+        plan: &CsvImport,
+        file: Vec<u8>,
+    ) -> Result<sondasql_core::import::ImportSummary, sondasql_core::import::ImportError> {
+        let total = file.len() as u64;
+        csv_import::run(
+            c,
+            MySqlDriver.dialect(),
+            Source::new(std::io::Cursor::new(file), total),
+            plan,
+            &mut |_| {},
+            &AtomicBool::new(false),
+        )
+        .await
+    }
+    let summary = import(c.as_mut(), &plan, file.clone())
+        .await
+        .unwrap_or_else(|e| panic!("{engine} import: {e:?}"));
+    assert_eq!(
+        (summary.rows, summary.statements, summary.errors),
+        (2500, 3, 0)
+    );
+    let rows = rows_of(
+        c.as_mut(),
+        "SELECT id, name, CAST(born AS CHAR), score FROM csv_people WHERE id <= 2 ORDER BY id",
+    )
+    .await;
+    let rows: Vec<Vec<String>> = rows
+        .iter()
+        .map(|r| r.iter().map(text_of).collect())
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ["1", "Łukasz; Jr", "2001-02-03", "12.50"],
+            ["2", "Zośka \"Z\"", "Null", "Null"],
+        ]
+    );
+
+    // The same keys again: refused, skipped or replaced.
+    let error = import(c.as_mut(), &plan, file.clone()).await.unwrap_err();
+    assert!(format!("{error:?}").contains("Duplicate"), "{error:?}");
+    plan.mode = InsertMode::Ignore;
+    let summary = import(c.as_mut(), &plan, file.clone())
+        .await
+        .expect("ignore");
+    assert_eq!(summary.errors, 0);
+    plan.mode = InsertMode::Replace;
+    let changed = b"name;id;born;skip;score\r\nNowy;1;;x;1\r\n".to_vec();
+    import(c.as_mut(), &plan, changed).await.expect("replace");
+    let rows = rows_of(
+        c.as_mut(),
+        "SELECT name, COUNT(*) OVER () FROM csv_people WHERE id = 1",
+    )
+    .await;
+    assert_eq!(text_of(&rows[0][0]), "Nowy");
+    let count = rows_of(c.as_mut(), "SELECT COUNT(*) FROM csv_people").await;
+    assert_eq!(text_of(&count[0][0]), "2500");
+
+    run_all(c.as_mut(), &["DROP TABLE csv_people".into()]).await;
+}
+
+#[tokio::test]
+#[ignore = "needs the DBDock MariaDB database"]
+async fn mariadb_csv_import_round_trip() {
+    csv_import_round_trip("mariadb").await;
+}
+
+#[tokio::test]
+#[ignore = "needs the DBDock MySQL database"]
+async fn mysql_csv_import_round_trip() {
+    csv_import_round_trip("mysql").await;
 }

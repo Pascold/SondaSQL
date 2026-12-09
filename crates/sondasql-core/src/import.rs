@@ -45,6 +45,9 @@ pub struct ImportProgress {
     /// Statements run, failed ones included.
     pub statements: u64,
     pub errors: u64,
+    /// Rows a CSV import added; 0 for SQL scripts.
+    #[serde(default)]
+    pub rows: u64,
 }
 
 /// A statement that failed, or why the file could not be read.
@@ -76,6 +79,9 @@ pub struct ImportSummary {
     /// All failed statements; `issues` lists the first [`MAX_ISSUES`].
     pub errors: u64,
     pub issues: Vec<ImportIssue>,
+    /// Rows a CSV import added; 0 for SQL scripts.
+    #[serde(default)]
+    pub rows: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -92,7 +98,7 @@ impl From<std::io::Error> for ImportError {
 }
 
 /// The start of a statement, on one line.
-fn preview(text: &str) -> String {
+pub(crate) fn preview(text: &str) -> String {
     let shown: String = text
         .chars()
         .map(|c| if raw_byte(c).is_some() { '\u{fffd}' } else { c })
@@ -208,10 +214,10 @@ impl<R: Read> Read for Counted<R> {
 /// The script to import: a file, compressed with gzip or not, or any
 /// reader.
 pub struct Source {
-    reader: Box<dyn Read + Send>,
+    pub(crate) reader: Box<dyn Read + Send>,
     /// Bytes of the file, for the progress.
-    total: u64,
-    read: Arc<AtomicU64>,
+    pub(crate) total: u64,
+    pub(crate) read: Arc<AtomicU64>,
 }
 
 impl Source {

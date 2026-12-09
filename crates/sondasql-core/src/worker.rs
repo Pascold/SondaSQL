@@ -18,10 +18,12 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc as tokio_mpsc;
 use tokio::task::JoinSet;
 
+use crate::csv_import::{self, CsvImport};
 use crate::drivers::Drivers;
 use crate::dump::{self, ExportError, ExportJob, ExportProgress, ExportSummary};
 use crate::import::{self, ImportError, ImportIssue, ImportOptions, ImportProgress, ImportSummary};
 use crate::secrets::SecretStore;
+use crate::ssh::{HostKey, Tunnel};
 use crate::{
     BoxFuture, ConnectParams, Connection, DbObject, ObjectKind, Page, PageQuery, QueryOutcome,
     ServerInfo, TableStructure,
@@ -46,6 +48,13 @@ pub enum Command {
         request: RequestId,
         driver: String,
         params: ConnectParams,
+    },
+    /// Reads the key of an SSH server, to ask the user whether to trust
+    /// it; nobody logs in.
+    SshHostKey {
+        request: RequestId,
+        host: String,
+        port: u16,
     },
     LoadPassword {
         session: String,
@@ -139,6 +148,14 @@ pub enum Command {
         path: PathBuf,
         options: ImportOptions,
     },
+    /// Adds the rows of the CSV file `path` to a table over a connection
+    /// of its own; progress and the end come as for [`Command::Import`].
+    ImportCsv {
+        conn: ConnId,
+        request: RequestId,
+        path: PathBuf,
+        import: CsvImport,
+    },
     /// Stops the import `request` at the running statement; the statements
     /// before it stay done.
     CancelImport {
@@ -157,6 +174,10 @@ pub enum Event {
     ConnectionTested {
         request: RequestId,
         result: Result<ServerInfo, String>,
+    },
+    SshHostKey {
+        request: RequestId,
+        result: Result<HostKey, String>,
     },
     PasswordLoaded {
         session: String,
@@ -387,7 +408,7 @@ impl ConnCommand {
 struct ConnHandle {
     queue: tokio_mpsc::UnboundedSender<ConnCommand>,
     driver: String,
-    params: ConnectParams,
+    route: Arc<Route>,
     link: Arc<Link>,
 }
 
@@ -564,20 +585,20 @@ async fn dispatch(
                 params,
             } => {
                 let (queue, work) = tokio_mpsc::unbounded_channel();
+                let route = Route::new(params);
                 let handle = ConnHandle {
                     queue,
                     driver: driver.clone(),
-                    params: params.clone(),
+                    route: route.clone(),
                     link: Arc::new(Link {
-                        read_only: params.read_only,
+                        read_only: route.params.read_only,
                         ..Link::default()
                     }),
                 };
                 let drivers = drivers.clone();
                 let opening = move || -> BoxFuture<'static, Result<Box<dyn Connection>, String>> {
-                    let (drivers, driver, params) =
-                        (drivers.clone(), driver.clone(), params.clone());
-                    Box::pin(async move { connect(&drivers, &driver, &params).await })
+                    let (drivers, driver, route) = (drivers.clone(), driver.clone(), route.clone());
+                    Box::pin(async move { connect(&drivers, &driver, &route).await })
                 };
                 let task =
                     run_connection(conn, opening, work, handle.link.clone(), emitter.clone());
@@ -731,7 +752,7 @@ async fn dispatch(
                             drivers.clone(),
                             conn,
                             handle.driver.clone(),
-                            handle.params.clone(),
+                            handle.route.clone(),
                             server_id,
                             emitter.clone(),
                         ));
@@ -760,7 +781,7 @@ async fn dispatch(
                 Some(handle) => {
                     let running = Arc::new(RunningJob {
                         driver: handle.driver.clone(),
-                        params: handle.params.clone(),
+                        route: handle.route.clone(),
                         cancelled: AtomicBool::new(false),
                         server_id: AtomicU64::new(0),
                     });
@@ -789,8 +810,14 @@ async fn dispatch(
                         let drivers = drivers.clone();
                         tokio::spawn(async move {
                             if let Some(driver) = drivers.find(&running.driver) {
-                                if let Err(error) = driver.cancel(&running.params, server_id).await
-                                {
+                                let result = match running.route.params().await {
+                                    Ok(params) => driver
+                                        .cancel(&params, server_id)
+                                        .await
+                                        .map_err(|e| e.to_string()),
+                                    Err(error) => Err(error),
+                                };
+                                if let Err(error) = result {
                                     tracing::warn!("cancelling job {request} failed: {error}");
                                 }
                             }
@@ -803,35 +830,33 @@ async fn dispatch(
                 request,
                 path,
                 options,
-            } => match connections.get(&conn) {
-                Some(handle) => {
-                    let running = Arc::new(RunningJob {
-                        driver: handle.driver.clone(),
-                        params: handle.params.clone(),
-                        cancelled: AtomicBool::new(false),
-                        server_id: AtomicU64::new(0),
-                    });
-                    lock(&exports).insert(request, running.clone());
-                    tasks.spawn(import_file(
-                        drivers.clone(),
-                        request,
-                        path,
-                        options,
-                        running,
-                        exports.clone(),
-                        emitter.clone(),
-                    ));
-                }
-                None => emitter.emit(Event::Imported {
-                    request,
-                    result: Err(ImportIssue {
-                        line: None,
-                        statement: None,
-                        message: NOT_CONNECTED.into(),
-                    }),
-                    cancelled: false,
-                }),
-            },
+            } => start_import(
+                &connections,
+                conn,
+                request,
+                path,
+                ImportJob::Sql(options),
+                &drivers,
+                &exports,
+                &mut tasks,
+                &emitter,
+            ),
+            Command::ImportCsv {
+                conn,
+                request,
+                path,
+                import,
+            } => start_import(
+                &connections,
+                conn,
+                request,
+                path,
+                ImportJob::Csv(import),
+                &drivers,
+                &exports,
+                &mut tasks,
+                &emitter,
+            ),
             other => {
                 let emitter = emitter.clone();
                 let drivers = drivers.clone();
@@ -866,15 +891,18 @@ async fn cancel(
     drivers: Drivers,
     conn: ConnId,
     driver: String,
-    params: ConnectParams,
+    route: Arc<Route>,
     server_id: u64,
     emitter: Emitter,
 ) {
     let result = match drivers.find(&driver) {
-        Some(driver) => driver
-            .cancel(&params, server_id)
-            .await
-            .map_err(|e| e.to_string()),
+        Some(driver) => match route.params().await {
+            Ok(params) => driver
+                .cancel(&params, server_id)
+                .await
+                .map_err(|e| e.to_string()),
+            Err(error) => Err(error),
+        },
         None => Err(format!("unknown database type {driver}")),
     };
     if let Err(error) = result {
@@ -1253,6 +1281,14 @@ async fn handle(
             request,
             result: test_connection(drivers, &driver, &params).await,
         },
+        Command::SshHostKey {
+            request,
+            host,
+            port,
+        } => Event::SshHostKey {
+            request,
+            result: crate::ssh::host_key(&host, port).await,
+        },
         Command::LoadPassword { session } => {
             let id = session.clone();
             let result = blocking(move || secrets.get(&id)).await;
@@ -1281,20 +1317,61 @@ async fn handle(
         | Command::Export { .. }
         | Command::CancelExport { .. }
         | Command::Import { .. }
+        | Command::ImportCsv { .. }
         | Command::CancelImport { .. } => return None,
     };
     Some(event)
 }
 
+/// Where the connections of one session go: straight to the server, or
+/// through an SSH tunnel. The tunnel opens with the first connection and
+/// serves the others too (cancels, exports, imports); it closes when the
+/// last of them lets go of the route, and opens anew if it broke.
+struct Route {
+    params: ConnectParams,
+    tunnel: tokio::sync::Mutex<Option<Tunnel>>,
+}
+
+impl Route {
+    fn new(params: ConnectParams) -> Arc<Self> {
+        Arc::new(Self {
+            params,
+            tunnel: tokio::sync::Mutex::new(None),
+        })
+    }
+
+    /// The parameters a driver connects with.
+    async fn params(&self) -> Result<ConnectParams, String> {
+        let Some(ssh) = &self.params.ssh else {
+            return Ok(self.params.clone());
+        };
+        let mut tunnel = self.tunnel.lock().await;
+        if tunnel.as_ref().is_none_or(Tunnel::is_closed) {
+            // A broken tunnel is closed before the new one opens.
+            *tunnel = None;
+            *tunnel = Some(Tunnel::open(ssh, &self.params.host, self.params.port).await?);
+        }
+        let port = tunnel.as_ref().map_or(0, Tunnel::port);
+        Ok(ConnectParams {
+            host: "127.0.0.1".into(),
+            port,
+            ssh: None,
+            tls_host: Some(self.params.host.trim().to_owned()),
+            ..self.params.clone()
+        })
+    }
+}
+
 async fn connect(
     drivers: &Drivers,
     driver: &str,
-    params: &ConnectParams,
+    route: &Route,
 ) -> Result<Box<dyn Connection>, String> {
     let driver = drivers
         .find(driver)
         .ok_or_else(|| format!("unknown database type {driver}"))?;
-    driver.connect(params).await.map_err(|e| e.to_string())
+    let params = route.params().await?;
+    driver.connect(&params).await.map_err(|e| e.to_string())
 }
 
 async fn test_connection(
@@ -1302,7 +1379,8 @@ async fn test_connection(
     driver: &str,
     params: &ConnectParams,
 ) -> Result<ServerInfo, String> {
-    let connection = connect(drivers, driver, params).await?;
+    let route = Route::new(params.clone());
+    let connection = connect(drivers, driver, &route).await?;
     let info = connection.server_info().clone();
     if let Err(error) = connection.close().await {
         tracing::debug!("closing the test connection failed: {error}");
@@ -1313,7 +1391,7 @@ async fn test_connection(
 /// An export in progress, for cancelling it.
 struct RunningJob {
     driver: String,
-    params: ConnectParams,
+    route: Arc<Route>,
     cancelled: AtomicBool,
     /// Server-side id of the export's own connection (0 before).
     server_id: AtomicU64,
@@ -1337,7 +1415,7 @@ async fn export(
     emitter: Emitter,
 ) {
     let result = async {
-        let mut connection = connect(&drivers, &running.driver, &running.params)
+        let mut connection = connect(&drivers, &running.driver, &running.route)
             .await
             .map_err(ExportError::Failed)?;
         running
@@ -1381,13 +1459,63 @@ async fn export(
     });
 }
 
+/// What an import runs: an SQL script or the rows of a CSV file.
+enum ImportJob {
+    Sql(ImportOptions),
+    Csv(CsvImport),
+}
+
+/// Starts an import on a connection of its own, like the connection
+/// `conn`.
+#[allow(clippy::too_many_arguments)]
+fn start_import(
+    connections: &HashMap<ConnId, ConnHandle>,
+    conn: ConnId,
+    request: RequestId,
+    path: PathBuf,
+    job: ImportJob,
+    drivers: &Drivers,
+    exports: &Jobs,
+    tasks: &mut JoinSet<()>,
+    emitter: &Emitter,
+) {
+    let Some(handle) = connections.get(&conn) else {
+        emitter.emit(Event::Imported {
+            request,
+            result: Err(ImportIssue {
+                line: None,
+                statement: None,
+                message: NOT_CONNECTED.into(),
+            }),
+            cancelled: false,
+        });
+        return;
+    };
+    let running = Arc::new(RunningJob {
+        driver: handle.driver.clone(),
+        route: handle.route.clone(),
+        cancelled: AtomicBool::new(false),
+        server_id: AtomicU64::new(0),
+    });
+    lock(exports).insert(request, running.clone());
+    tasks.spawn(import_file(
+        drivers.clone(),
+        request,
+        path,
+        job,
+        running,
+        exports.clone(),
+        emitter.clone(),
+    ));
+}
+
 /// One import: its own connection, the file read in chunks, progress
 /// events.
 async fn import_file(
     drivers: Drivers,
     request: RequestId,
     path: PathBuf,
-    options: ImportOptions,
+    job: ImportJob,
     running: Arc<RunningJob>,
     exports: Jobs,
     emitter: Emitter,
@@ -1401,26 +1529,44 @@ async fn import_file(
     };
     let result = async {
         // An import writes; a read-only session does not try.
-        if running.params.read_only {
+        if running.route.params.read_only {
             return Err(failed(READ_ONLY.into()));
         }
         let source =
             import::Source::open(&path).map_err(|e| failed(format!("{}: {e}", path.display())))?;
-        let mut connection = connect(&drivers, &running.driver, &running.params)
+        let mut connection = connect(&drivers, &running.driver, &running.route)
             .await
             .map_err(failed)?;
         running
             .server_id
             .store(connection.connection_id(), Ordering::SeqCst);
         let mut progress = |progress| emitter.emit(Event::ImportProgress { request, progress });
-        let result = import::run(
-            connection.as_mut(),
-            source,
-            &options,
-            &mut progress,
-            &running.cancelled,
-        )
-        .await;
+        let result = match &job {
+            ImportJob::Sql(options) => {
+                import::run(
+                    connection.as_mut(),
+                    source,
+                    options,
+                    &mut progress,
+                    &running.cancelled,
+                )
+                .await
+            }
+            ImportJob::Csv(plan) => match drivers.find(&running.driver) {
+                Some(driver) => {
+                    csv_import::run(
+                        connection.as_mut(),
+                        driver.dialect(),
+                        source,
+                        plan,
+                        &mut progress,
+                        &running.cancelled,
+                    )
+                    .await
+                }
+                None => Err(failed(format!("unknown database type {}", running.driver))),
+            },
+        };
         if let Err(error) = connection.close().await {
             tracing::debug!("closing the import connection failed: {error}");
         }
@@ -1535,6 +1681,7 @@ mod tests {
             database: None,
             tls: TlsMode::Disabled,
             read_only: false,
+            ..ConnectParams::default()
         };
         worker.send(Command::TestConnection {
             request: 7,
@@ -1576,6 +1723,7 @@ mod tests {
                 database: None,
                 tls: TlsMode::Disabled,
                 read_only: false,
+                ..ConnectParams::default()
             },
         });
         match worker.wait() {
@@ -1947,6 +2095,7 @@ mod tests {
                 database: None,
                 tls: TlsMode::Disabled,
                 read_only: false,
+                ..ConnectParams::default()
             },
         });
         assert!(matches!(
@@ -2065,6 +2214,7 @@ mod tests {
                 database: None,
                 tls: TlsMode::Disabled,
                 read_only: true,
+                ..ConnectParams::default()
             },
         });
         assert!(matches!(
