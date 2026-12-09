@@ -28,8 +28,8 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 directories = "6.0.0"
 serde = { version = "1.0.229", features = ["derive"] }
-sondasql-core = { version = "0.2.6", path = "../crates/sondasql-core" }
-sondasql-mysql = { version = "0.2.6", path = "../crates/sondasql-mysql" }
+sondasql-core = { version = "0.2.7", path = "../crates/sondasql-core" }
+sondasql-mysql = { version = "0.2.7", path = "../crates/sondasql-mysql" }
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"

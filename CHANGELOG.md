@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.7] - 2026-12-09
+
+SondaSQL connects through SSH tunnels and imports CSV files into tables.
+
 ### Added
 
 - **SSH tunnel** in the session manager: a session can reach its database
@@ -402,7 +406,8 @@ Everything SondaSQL could do before is still there.
 - Release builds for Windows x86_64, Linux x86_64 and macOS (x86_64,
   aarch64) with SHA-256 checksums and build provenance attestations.
 
-[Unreleased]: https://github.com/Pascold/SondaSQL/compare/v0.2.6...HEAD
+[Unreleased]: https://github.com/Pascold/SondaSQL/compare/v0.2.7...HEAD
+[0.2.7]: https://github.com/Pascold/SondaSQL/compare/v0.2.6...v0.2.7
 [0.2.6]: https://github.com/Pascold/SondaSQL/compare/v0.2.5...v0.2.6
 [0.2.5]: https://github.com/Pascold/SondaSQL/compare/v0.2.4...v0.2.5
 [0.2.4]: https://github.com/Pascold/SondaSQL/compare/v0.2.3...v0.2.4

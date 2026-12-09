@@ -4559,7 +4559,7 @@ dependencies = [
 
 [[package]]
 name = "sondasql"
-version = "0.2.6"
+version = "0.2.7"
 dependencies = [
  "directories",
  "embed-resource",
@@ -4577,7 +4577,7 @@ dependencies = [
 
 [[package]]
 name = "sondasql-core"
-version = "0.2.6"
+version = "0.2.7"
 dependencies = [
  "directories",
  "flate2",
@@ -4596,7 +4596,7 @@ dependencies = [
 
 [[package]]
 name = "sondasql-mysql"
-version = "0.2.6"
+version = "0.2.7"
 dependencies = [
  "directories",
  "mysql_async",
