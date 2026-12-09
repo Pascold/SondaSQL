@@ -1,13 +1,14 @@
 //! The query editors of every session, kept in `editors.toml` in the data
 //! folder, so they open again with their text when the session connects
-//! the next time.
+//! the next time; with the setting for it, also the other tabs, their
+//! order and the active one.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::config;
+use crate::{config, ObjectKind};
 
 /// One query editor as it was left.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -27,24 +28,78 @@ pub struct SavedEditor {
     pub text: String,
 }
 
+/// What an object tab shows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TabView {
+    #[default]
+    Data,
+    Structure,
+    Info,
+}
+
+/// One tab of a session as it was left. Tabs that hold unsaved work of
+/// their own, such as a new table, are not kept.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum SavedTab {
+    /// The next of the session's [`SavedEditor`]s.
+    Query,
+    Server,
+    Database {
+        database: String,
+    },
+    Object {
+        database: String,
+        name: String,
+        object_kind: ObjectKind,
+        #[serde(default)]
+        view: TabView,
+    },
+    Processes,
+    Variables,
+    Search {
+        database: String,
+    },
+    Users,
+}
+
+/// The tabs of a session in their order, and the active one.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedLayout {
+    pub tabs: Vec<SavedTab>,
+    /// Index in `tabs`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active: Option<usize>,
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct EditorsFile {
     /// By session id, in the order of their tabs.
     #[serde(default)]
     sessions: BTreeMap<String, Vec<SavedEditor>>,
+    /// By session id; only with the setting to open the tabs again.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    layouts: BTreeMap<String, SavedLayout>,
 }
 
 /// The editors of all sessions.
 #[derive(Debug, Default)]
 pub struct Editors {
     sessions: BTreeMap<String, Vec<SavedEditor>>,
+    layouts: BTreeMap<String, SavedLayout>,
     path: Option<PathBuf>,
 }
 
 impl Editors {
     /// Reads the editors; a missing or broken file gives none.
     pub fn load(path: Option<PathBuf>) -> Self {
-        let sessions = path
+        let file = path
             .as_deref()
             .and_then(|path| match std::fs::read_to_string(path) {
                 Ok(text) => toml::from_str::<EditorsFile>(&text)
@@ -56,9 +111,31 @@ impl Editors {
                     None
                 }
             })
-            .map(|file| file.sessions)
             .unwrap_or_default();
-        Self { sessions, path }
+        Self {
+            sessions: file.sessions,
+            layouts: file.layouts,
+            path,
+        }
+    }
+
+    /// The tabs a session had open, if they were kept.
+    pub fn layout(&self, session: &str) -> Option<&SavedLayout> {
+        self.layouts.get(session)
+    }
+
+    /// Keeps the tabs of `session`, or forgets them with `None` or none
+    /// worth keeping. Returns whether anything changed.
+    pub fn set_layout(&mut self, session: &str, layout: Option<SavedLayout>) -> bool {
+        let layout = layout.filter(|l| !l.tabs.is_empty());
+        if self.layouts.get(session) == layout.as_ref() {
+            return false;
+        }
+        match layout {
+            Some(layout) => self.layouts.insert(session.to_owned(), layout),
+            None => self.layouts.remove(session),
+        };
+        true
     }
 
     /// The editors of a session, in order.
@@ -86,7 +163,8 @@ impl Editors {
 
     /// Forgets the editors of a deleted session.
     pub fn remove(&mut self, session: &str) -> bool {
-        self.sessions.remove(session).is_some()
+        let layout = self.layouts.remove(session).is_some();
+        self.sessions.remove(session).is_some() || layout
     }
 
     /// Writes the editors; without a data folder nothing is written.
@@ -94,16 +172,18 @@ impl Editors {
         let Some(path) = &self.path else {
             return Ok(());
         };
-        save_to(path, &self.sessions)
+        save_to(path, &self.sessions, &self.layouts)
     }
 }
 
 fn save_to(
     path: &Path,
     sessions: &BTreeMap<String, Vec<SavedEditor>>,
+    layouts: &BTreeMap<String, SavedLayout>,
 ) -> Result<(), config::ConfigError> {
     let file = EditorsFile {
         sessions: sessions.clone(),
+        layouts: layouts.clone(),
     };
     let text = format!(
         "# SondaSQL query editors of every session, opened again on connecting.\n\n{}",
@@ -148,6 +228,44 @@ mod tests {
         assert!(back.of("b").is_empty());
         assert!(back.remove("a"));
         assert!(!back.remove("a"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn layouts_are_kept_by_session() {
+        let dir = std::env::temp_dir().join(format!("sondasql-layouts-{}", std::process::id()));
+        let path = dir.join("editors.toml");
+        let mut editors = Editors::load(Some(path.clone()));
+        let layout = SavedLayout {
+            tabs: vec![
+                SavedTab::Server,
+                SavedTab::Object {
+                    database: "shop".into(),
+                    name: "orders".into(),
+                    object_kind: ObjectKind::Table,
+                    view: TabView::Structure,
+                },
+                SavedTab::Query,
+                SavedTab::Search {
+                    database: "shop".into(),
+                },
+            ],
+            active: Some(1),
+        };
+        assert!(editors.set_layout("a", Some(layout.clone())));
+        assert!(!editors.set_layout("a", Some(layout.clone())));
+        assert!(editors.set("a", vec![editor("SELECT 1;")]));
+        editors.save().unwrap();
+
+        let mut back = Editors::load(Some(path.clone()));
+        assert_eq!(back.layout("a"), Some(&layout));
+        assert_eq!(back.of("a"), &[editor("SELECT 1;")]);
+        // No tabs: nothing to keep.
+        assert!(back.set_layout("a", Some(SavedLayout::default())));
+        assert_eq!(back.layout("a"), None);
+        assert!(back.set_layout("a", Some(layout)));
+        assert!(back.remove("a"));
+        assert_eq!(back.layout("a"), None);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

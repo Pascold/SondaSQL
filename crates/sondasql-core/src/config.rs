@@ -423,6 +423,9 @@ pub struct AppConfig {
     pub page_size: u32,
     /// Ask GitHub on start whether a newer release exists.
     pub check_updates: bool,
+    /// A session opens the tabs it had the last time, not only its query
+    /// editors.
+    pub restore_tabs: bool,
     /// SQL files opened or saved last, newest first.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub recent_files: Vec<String>,
@@ -439,6 +442,7 @@ impl Default for AppConfig {
             theme: Theme::default(),
             page_size: DEFAULT_PAGE_SIZE,
             check_updates: true,
+            restore_tabs: false,
             recent_files: Vec::new(),
             sessions: Vec::new(),
         }
@@ -740,6 +744,7 @@ theme = \"light\"
     #[test]
     fn update_check_is_on_by_default_and_can_be_disabled() {
         assert!(AppConfig::default().check_updates);
+        assert!(!AppConfig::default().restore_tabs);
         assert!(
             AppConfig::from_toml("config_version = 1\n")
                 .unwrap()
