@@ -33,6 +33,9 @@ pub struct ImportOptions {
     /// The first failed statement ends the import; otherwise it is listed
     /// and the import goes on.
     pub stop_on_error: bool,
+    /// How the script is split; set from the database type.
+    #[serde(default)]
+    pub syntax: crate::sql::SqlSyntax,
 }
 
 /// How far an import is.
@@ -279,7 +282,7 @@ pub async fn run(
         ..ImportProgress::default()
     };
     let mut summary = ImportSummary::default();
-    let mut splitter = Splitter::default();
+    let mut splitter = Splitter::new(options.syntax);
     let mut decoder = Decoder::default();
     let mut buffer = vec![0; CHUNK];
     let mut last_progress = Instant::now();

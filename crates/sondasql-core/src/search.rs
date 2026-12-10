@@ -88,7 +88,7 @@ fn searched(data_type: &str, columns: SearchColumns) -> bool {
         || base.contains("text")
         || matches!(
             base.as_str(),
-            "enum" | "set" | "json" | "uuid" | "inet4" | "inet6"
+            "enum" | "set" | "json" | "jsonb" | "xml" | "uuid" | "inet4" | "inet6"
         );
     match columns {
         SearchColumns::Text => text,
@@ -126,9 +126,8 @@ pub fn plan(
         if let Some(table) = table.filter(|_| !parts.is_empty()) {
             let condition = parts.join("\n  OR ");
             let statement = format!(
-                "SELECT COUNT(*) FROM {}.{} WHERE {condition}",
-                dialect.quote_identifier(database),
-                dialect.quote_identifier(table)
+                "SELECT COUNT(*) FROM {} WHERE {condition}",
+                dialect.qualify(database, table)
             );
             out.push(TableSearch {
                 table: table.to_owned(),

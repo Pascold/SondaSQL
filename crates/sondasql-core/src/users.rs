@@ -89,6 +89,12 @@ pub trait UserDialect: Send + Sync {
     /// The statement that lists the accounts as user and host.
     fn list_accounts(&self) -> &'static str;
 
+    /// Accounts have a host they connect from (MariaDB, MySQL); without,
+    /// the host stays empty.
+    fn hosts(&self) -> bool {
+        true
+    }
+
     /// The statement whose rows are the grants of `account`, one per row.
     fn show_grants(&self, account: &Account) -> String;
 
@@ -120,8 +126,13 @@ pub trait UserDialect: Send + Sync {
 
 /// What has to be fixed before `design` can be saved.
 pub fn problems(design: &UserDesign) -> Vec<DesignProblem> {
+    problems_with(design, true)
+}
+
+/// The same for a database whose accounts have no host without `hosts`.
+pub fn problems_with(design: &UserDesign, hosts: bool) -> Vec<DesignProblem> {
     let mut out = Vec::new();
-    if design.host.trim().is_empty() {
+    if hosts && design.host.trim().is_empty() {
         out.push(DesignProblem::new("users.problem_host", &[]));
     }
     let mut scopes = BTreeSet::new();

@@ -8,3 +8,19 @@ pub mod run;
 pub mod split;
 pub mod templates;
 pub mod tokens;
+
+use serde::{Deserialize, Serialize};
+
+/// The SQL a database reads, where it matters for splitting a script and
+/// for tokens: quotes, comments and blocks with semicolons inside.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SqlSyntax {
+    /// Backslash escapes in strings, `# comments`, `DELIMITER` lines.
+    #[default]
+    MySql,
+    /// `$` quoted bodies, `E'…'` strings, `"names"`.
+    Postgres,
+    /// `"names"` and `[names]`, `BEGIN … END` blocks in triggers.
+    Sqlite,
+}

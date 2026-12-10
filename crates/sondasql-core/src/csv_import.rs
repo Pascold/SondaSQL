@@ -545,6 +545,8 @@ struct Batch<'a> {
     plan: &'a CsvImport,
     /// `INSERT INTO t (a, b) VALUES `.
     start: String,
+    /// What follows the rows, such as `ON CONFLICT DO NOTHING`.
+    end: &'static str,
     /// Positions of the imported file columns.
     positions: Vec<usize>,
     sql: String,
@@ -572,12 +574,13 @@ impl<'a> Batch<'a> {
             dialect,
             plan,
             start: format!(
-                "{prefix} {}.{} ({}) VALUES ",
-                q(&plan.database),
-                q(&plan.table),
-                names.join(", ")
+                "{prefix} {} ({}){} VALUES ",
+                dialect.qualify(&plan.database, &plan.table),
+                names.join(", "),
+                dialect.insert_overriding()
             ),
             positions,
+            end: dialect.insert_suffix(plan.mode),
             sql: String::new(),
             rows: 0,
             line: 0,
@@ -713,7 +716,8 @@ async fn send(
     if cancelled.load(Ordering::SeqCst) {
         return Err(ImportError::Cancelled);
     }
-    let sql = std::mem::take(&mut batch.sql);
+    let mut sql = std::mem::take(&mut batch.sql);
+    sql.push_str(batch.end);
     let rows = std::mem::take(&mut batch.rows);
     state.statements += 1;
     let Err(error) = connection.execute(&sql, 0).await else {

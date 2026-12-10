@@ -4,7 +4,7 @@
 //! comments stay as they are. A script with `DELIMITER` (procedure bodies)
 //! is left alone.
 
-use super::tokens::{tokenize, TokenKind};
+use super::tokens::TokenKind;
 
 const INDENT: &str = "  ";
 
@@ -76,10 +76,10 @@ struct Paren {
 }
 
 /// The tokens without whitespace, with long operators joined.
-fn pieces(sql: &str) -> Vec<Piece> {
+fn pieces(sql: &str, syntax: super::SqlSyntax) -> Vec<Piece> {
     let mut out: Vec<Piece> = Vec::new();
     let mut last_end = None;
-    for token in tokenize(sql) {
+    for token in super::tokens::tokenize_with(sql, syntax) {
         let text = &sql[token.start..token.end];
         let kind = match token.kind {
             TokenKind::Whitespace => {
@@ -164,7 +164,12 @@ impl Formatter {
 
 /// Formats `sql`; text with `DELIMITER` comes back unchanged.
 pub fn format(sql: &str) -> String {
-    let pieces = pieces(sql);
+    format_with(sql, super::SqlSyntax::MySql)
+}
+
+/// `sql` in `syntax`, formatted for reading.
+pub fn format_with(sql: &str, syntax: super::SqlSyntax) -> String {
+    let pieces = pieces(sql, syntax);
     if pieces
         .iter()
         .any(|p| p.kind == Kind::Word && p.text == "DELIMITER")
@@ -444,7 +449,7 @@ mod tests {
 ;
 \n                   update t set a=a- -1 where b like '%;%' and c is null";
         let shape = |text: &str| -> Vec<String> {
-            tokenize(text)
+            super::super::tokens::tokenize(text)
                 .into_iter()
                 .filter(|t| t.kind != TokenKind::Whitespace)
                 .map(|t| {

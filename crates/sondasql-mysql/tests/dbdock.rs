@@ -37,6 +37,26 @@ fn dbdock_config() -> PathBuf {
 
 /// The first enabled DBDock database of `engine` (`mariadb` or `mysql`).
 fn target(engine: &str) -> Target {
+    // Another server than DBDock's, such as one version of a test matrix:
+    // SONDASQL_TEST_PORT and, for what needs an administrator,
+    // SONDASQL_TEST_ADMIN_PASSWORD (user, password and database are
+    // DBDock's defaults unless SONDASQL_TEST_USER, _PASSWORD, _DATABASE).
+    if let Some(port) = std::env::var("SONDASQL_TEST_PORT")
+        .ok()
+        .and_then(|p| p.parse().ok())
+    {
+        let var =
+            |name: &str, default: &str| std::env::var(name).unwrap_or_else(|_| default.to_owned());
+        return Target {
+            port,
+            database: var("SONDASQL_TEST_DATABASE", "testdb"),
+            user: var("SONDASQL_TEST_USER", "tester"),
+            password: var("SONDASQL_TEST_PASSWORD", "tester123"),
+            admin_password: std::env::var("SONDASQL_TEST_ADMIN_PASSWORD")
+                .ok()
+                .filter(|p| !p.is_empty()),
+        };
+    }
     let path = dbdock_config();
     let text = std::fs::read_to_string(&path)
         .unwrap_or_else(|e| panic!("cannot read the DBDock config {}: {e}", path.display()));
@@ -113,6 +133,17 @@ async fn lists_databases_and_objects(engine: &str) {
     let databases = connection.list_databases().await.expect("databases");
     assert!(databases.contains(&target.database), "{databases:?}");
     assert!(databases.iter().any(|d| d == "information_schema"));
+    // A table and a view of its own, also on a server without DBDock's
+    // sample data.
+    for sql in [
+        "CREATE TABLE IF NOT EXISTS sondasql_list_t (id INT PRIMARY KEY)",
+        "CREATE OR REPLACE VIEW sondasql_list_v AS SELECT id FROM sondasql_list_t",
+    ] {
+        connection
+            .execute(sql, 1)
+            .await
+            .unwrap_or_else(|e| panic!("{sql}\n{e}"));
+    }
 
     let objects = connection
         .list_objects(&target.database)
@@ -785,6 +816,7 @@ async fn export_round_trip(engine: &str) {
         &ImportOptions {
             database: Some(db.clone()),
             stop_on_error: true,
+            ..ImportOptions::default()
         },
         &mut |_| {},
         &AtomicBool::new(false),
@@ -978,6 +1010,7 @@ async fn imports_raw_binary_data(engine: &str) {
         &ImportOptions {
             database: Some(target.database.clone()),
             stop_on_error: true,
+            ..ImportOptions::default()
         },
         &mut |_| {},
         &AtomicBool::new(false),
@@ -1464,6 +1497,7 @@ async fn table_tools_run(engine: &str) {
         name: "tt_copy".into(),
         data: true,
         columns: ["id", "name", "note", "n"].map(String::from).to_vec(),
+        create: String::new(),
     };
     run_all(c.as_mut(), &copy.statements(dialect)).await;
     let rename = Operation::RenameTable {
@@ -1484,7 +1518,7 @@ async fn table_tools_run(engine: &str) {
                 kind,
                 option: option.map(str::to_owned),
             };
-            let sql = dialect.maintenance(&db, &tables, &task).expect("statement");
+            let sql = dialect.maintenance(&db, &tables, &task).remove(0);
             // MySQL 8 gives `OPTIMIZE LOCAL` a privilege of its own, which
             // the test user does not have.
             match c.execute(&sql, 100).await {

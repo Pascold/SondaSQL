@@ -4,6 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::split::{self, Statement};
+use super::SqlSyntax;
 
 /// What a run takes from the editor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -28,9 +29,23 @@ pub struct RunStatement {
     pub line: usize,
 }
 
-/// The statements `mode` runs; `start..end` is the selection (or the
-/// cursor) as byte offsets.
+/// The statements `mode` runs in a MySQL script; `start..end` is the
+/// selection (or the cursor) as byte offsets.
 pub fn statements(script: &str, mode: RunMode, start: usize, end: usize) -> Vec<RunStatement> {
+    statements_in(script, mode, start, end, SqlSyntax::MySql, "EXPLAIN")
+}
+
+/// The statements `mode` runs in a script in `syntax`; `explain` comes
+/// before the statement whose plan is shown.
+pub fn statements_in(
+    script: &str,
+    mode: RunMode,
+    start: usize,
+    end: usize,
+    syntax: SqlSyntax,
+    explain: &str,
+) -> Vec<RunStatement> {
+    let split = |text: &str| split::split_with(text, syntax);
     let (start, end) = (start.min(script.len()), end.min(script.len()));
     let (start, end) = (start.min(end), start.max(end));
     let to_run = |statement: &Statement, line_offset: usize| RunStatement {
@@ -38,25 +53,25 @@ pub fn statements(script: &str, mode: RunMode, start: usize, end: usize) -> Vec<
         line: statement.line + line_offset,
     };
     match mode {
-        RunMode::All => split::split(script).iter().map(|s| to_run(s, 0)).collect(),
+        RunMode::All => split(script).iter().map(|s| to_run(s, 0)).collect(),
         RunMode::Selection
             if start < end && script.is_char_boundary(start) && script.is_char_boundary(end) =>
         {
             let offset = script[..start].matches('\n').count();
-            split::split(&script[start..end])
+            split(&script[start..end])
                 .iter()
                 .map(|s| to_run(s, offset))
                 .collect()
         }
         RunMode::Selection | RunMode::Current => {
-            let statements = split::split(script);
+            let statements = split(script);
             split::statement_at(&statements, end)
                 .map(|s| to_run(s, 0))
                 .into_iter()
                 .collect()
         }
         RunMode::Explain => {
-            let statements = split::split(script);
+            let statements = split(script);
             split::statement_at(&statements, end)
                 .map(|s| {
                     let mut run = to_run(s, 0);
@@ -64,7 +79,7 @@ pub fn statements(script: &str, mode: RunMode, start: usize, end: usize) -> Vec<
                     if !first.eq_ignore_ascii_case("EXPLAIN")
                         && !first.eq_ignore_ascii_case("DESCRIBE")
                     {
-                        run.text = format!("EXPLAIN {}", run.text);
+                        run.text = format!("{explain} {}", run.text);
                     }
                     run
                 })

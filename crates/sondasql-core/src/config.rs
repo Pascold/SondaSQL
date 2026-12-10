@@ -238,6 +238,41 @@ impl Session {
     /// The session as it is saved: names trimmed and the port, typed as
     /// text, checked. Otherwise every field that is wrong.
     pub fn checked(&self, port: &str) -> Result<Session, Vec<SessionProblem>> {
+        self.checked_for(port, crate::DriverKind::Server)
+    }
+
+    /// The same for a database of `kind`: a file needs only its path (in
+    /// the host), no port, user, encryption or tunnel.
+    pub fn checked_for(
+        &self,
+        port: &str,
+        kind: crate::DriverKind,
+    ) -> Result<Session, Vec<SessionProblem>> {
+        if kind == crate::DriverKind::File {
+            let mut session = self.clone();
+            session.port = 0;
+            session.tls = false;
+            session.tls_verify = false;
+            session.ssh.enabled = false;
+            let checked = session.checked_parts("0", false);
+            return match checked {
+                Ok(session) => Ok(session),
+                Err(problems) => Err(problems
+                    .into_iter()
+                    .map(|p| {
+                        if p == SessionProblem::Host {
+                            SessionProblem::File
+                        } else {
+                            p
+                        }
+                    })
+                    .collect()),
+            };
+        }
+        self.checked_parts(port, true)
+    }
+
+    fn checked_parts(&self, port: &str, server: bool) -> Result<Session, Vec<SessionProblem>> {
         let mut problems = Vec::new();
         let mut session = self.clone();
         session.name = session.name.trim().to_owned();
@@ -253,12 +288,14 @@ impl Session {
         if session.host.is_empty() {
             problems.push(SessionProblem::Host);
         }
-        match port.trim().parse::<u16>() {
-            Ok(port) if port > 0 => session.port = port,
-            _ => problems.push(SessionProblem::Port),
-        }
-        if session.user.is_empty() {
-            problems.push(SessionProblem::User);
+        if server {
+            match port.trim().parse::<u16>() {
+                Ok(port) if port > 0 => session.port = port,
+                _ => problems.push(SessionProblem::Port),
+            }
+            if session.user.is_empty() {
+                problems.push(SessionProblem::User);
+            }
         }
         let ssh = &mut session.ssh;
         ssh.host = ssh.host.trim().to_owned();
@@ -298,6 +335,8 @@ pub enum SessionProblem {
     Port,
     /// The user is empty.
     User,
+    /// A database file is not chosen.
+    File,
     /// The SSH host is empty.
     SshHost,
     /// The SSH port is 0.
@@ -316,6 +355,7 @@ impl SessionProblem {
             SessionProblem::Host => "sessions.problem_host",
             SessionProblem::Port => "sessions.problem_port",
             SessionProblem::User => "sessions.problem_user",
+            SessionProblem::File => "sessions.problem_file",
             SessionProblem::SshHost => "sessions.problem_ssh_host",
             SessionProblem::SshPort => "sessions.problem_ssh_port",
             SessionProblem::SshUser => "sessions.problem_ssh_user",
@@ -1066,6 +1106,28 @@ theme = \"light\"
         let back: Session = toml::from_str(&text).unwrap();
         assert_eq!(back, s);
         assert_eq!(ssh_secret_id("abc"), "abc-ssh");
+    }
+
+    #[test]
+    fn file_sessions_need_only_a_file() {
+        let file = Session {
+            driver: "sqlite".into(),
+            host: " C:\\data\\shop.db ".into(),
+            user: String::new(),
+            tls: true,
+            ..session("f")
+        };
+        let checked = file.checked_for("", crate::DriverKind::File).unwrap();
+        assert_eq!(checked.host, "C:\\data\\shop.db");
+        assert!(!checked.tls);
+        let missing = Session {
+            host: String::new(),
+            ..file
+        };
+        assert_eq!(
+            missing.checked_for("", crate::DriverKind::File),
+            Err(vec![SessionProblem::File])
+        );
     }
 
     #[test]

@@ -1,6 +1,9 @@
-//! A small SQL tokenizer for MariaDB and MySQL. It never fails: anything
-//! unknown becomes an operator token, and unterminated strings and comments
-//! run to the end of the text, so it can color text while it is typed.
+//! A small SQL tokenizer for MariaDB and MySQL, and with [`SqlSyntax`] for
+//! PostgreSQL and SQLite. It never fails: anything unknown becomes an
+//! operator token, and unterminated strings and comments run to the end of
+//! the text, so it can color text while it is typed.
+
+use super::SqlSyntax;
 
 /// What a token is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -214,7 +217,45 @@ fn is_word_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '$'
 }
 
+/// The tokens of MySQL text.
 pub fn tokenize(text: &str) -> Vec<Token> {
+    tokenize_with(text, SqlSyntax::MySql)
+}
+
+/// The end of a `$tag$ … $tag$` string starting at `i`, if one starts.
+fn dollar_quoted_end(chars: &[(usize, char)], i: usize) -> Option<usize> {
+    // `$1` is a parameter, not a quote.
+    if chars.get(i + 1).is_some_and(|(_, c)| c.is_ascii_digit()) {
+        return None;
+    }
+    let mut k = i + 1;
+    while chars
+        .get(k)
+        .is_some_and(|(_, c)| c.is_alphanumeric() || *c == '_')
+    {
+        k += 1;
+    }
+    if chars.get(k).map(|(_, c)| *c) != Some('$') {
+        return None;
+    }
+    let tag: Vec<char> = chars[i..=k].iter().map(|(_, c)| *c).collect();
+    let mut j = k + 1;
+    while j + tag.len() <= chars.len() {
+        if chars[j..j + tag.len()]
+            .iter()
+            .map(|(_, c)| *c)
+            .eq(tag.iter().copied())
+        {
+            return Some(j + tag.len());
+        }
+        j += 1;
+    }
+    Some(chars.len())
+}
+
+/// The tokens of text in `syntax`.
+pub fn tokenize_with(text: &str, syntax: SqlSyntax) -> Vec<Token> {
+    let mysql = syntax == SqlSyntax::MySql;
     let chars: Vec<(usize, char)> = text.char_indices().collect();
     let byte_at = |i: usize| chars.get(i).map_or(text.len(), |(b, _)| *b);
     let char_at = |i: usize| chars.get(i).map(|(_, c)| *c);
@@ -230,13 +271,14 @@ pub fn tokenize(text: &str) -> Vec<Token> {
                 }
                 TokenKind::Whitespace
             }
-            '#' => {
+            '#' if mysql => {
                 i = line_end(&chars, i);
                 TokenKind::Comment
             }
             // MySQL needs a space or control character after `--`.
             '-' if char_at(i + 1) == Some('-')
-                && char_at(i + 2).is_none_or(|c| c.is_whitespace() || c.is_control()) =>
+                && (!mysql
+                    || char_at(i + 2).is_none_or(|c| c.is_whitespace() || c.is_control())) =>
             {
                 i = line_end(&chars, i);
                 TokenKind::Comment
@@ -249,15 +291,43 @@ pub fn tokenize(text: &str) -> Vec<Token> {
                 i = (i + 2).min(chars.len());
                 TokenKind::Comment
             }
-            '\'' | '"' => {
+            '\'' | '"' if mysql => {
                 i = quoted_end(&chars, i, c, true);
+                TokenKind::String
+            }
+            '\'' => {
+                i = quoted_end(&chars, i, c, false);
+                TokenKind::String
+            }
+            '"' => {
+                i = quoted_end(&chars, i, '"', false);
+                TokenKind::QuotedIdentifier
+            }
+            '[' if syntax == SqlSyntax::Sqlite => {
+                while i < chars.len() && chars[i].1 != ']' {
+                    i += 1;
+                }
+                i = (i + 1).min(chars.len());
+                TokenKind::QuotedIdentifier
+            }
+            '$' if syntax == SqlSyntax::Postgres && dollar_quoted_end(&chars, i).is_some() => {
+                i = dollar_quoted_end(&chars, i).unwrap_or(chars.len());
+                TokenKind::String
+            }
+            // `E'…'` strings of PostgreSQL know backslash escapes.
+            'E' | 'e'
+                if syntax == SqlSyntax::Postgres
+                    && char_at(i + 1) == Some('\'')
+                    && (i == 0 || !is_word_char(chars[i - 1].1)) =>
+            {
+                i = quoted_end(&chars, i + 1, '\'', true);
                 TokenKind::String
             }
             '`' => {
                 i = quoted_end(&chars, i, '`', false);
                 TokenKind::QuotedIdentifier
             }
-            '@' => {
+            '@' if mysql => {
                 i += 1;
                 if char_at(i) == Some('@') {
                     i += 1;
@@ -286,7 +356,7 @@ pub fn tokenize(text: &str) -> Vec<Token> {
                     TokenKind::Number
                 }
             }
-            c if is_word_char(c) => {
+            c if is_word_char(c) && (mysql || c != '$') => {
                 while char_at(i).is_some_and(is_word_char) {
                     i += 1;
                 }

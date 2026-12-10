@@ -119,7 +119,11 @@ impl Dialect for MySqlDialect {
         statements
     }
 
-    fn maintenance(&self, database: &str, tables: &[String], task: &Maintenance) -> Option<String> {
+    fn maintenance_kinds(&self) -> &'static [MaintenanceKind] {
+        &MaintenanceKind::ALL
+    }
+
+    fn maintenance(&self, database: &str, tables: &[String], task: &Maintenance) -> Vec<String> {
         let list = tables
             .iter()
             .map(|t| format!("{}.{}", quote_ident(database), quote_ident(t)))
@@ -130,11 +134,11 @@ impl Dialect for MySqlDialect {
             .as_deref()
             .filter(|o| self.maintenance_options(task.kind).contains(o));
         let word = task.kind.word();
-        Some(match option {
+        vec![match option {
             Some("LOCAL") => format!("{word} LOCAL TABLE {list}"),
             Some(option) => format!("{word} TABLE {list} {option}"),
             None => format!("{word} TABLE {list}"),
-        })
+        }]
     }
 
     fn maintenance_options(&self, kind: MaintenanceKind) -> &'static [&'static str] {

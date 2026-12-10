@@ -52,6 +52,9 @@ pub struct ObjectDesign {
     pub status: String,
     /// The `SELECT` of a view, the body of a routine, trigger or event.
     pub body: String,
+    /// PostgreSQL routines: the language of the body, such as `plpgsql`
+    /// or `sql`; empty where the database has one language.
+    pub language: String,
 }
 
 /// A parameter of a procedure or function.

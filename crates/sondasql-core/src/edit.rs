@@ -13,6 +13,86 @@ pub trait Dialect: Send + Sync {
     /// `value` as an SQL literal.
     fn literal(&self, value: &Value) -> String;
 
+    /// `name` in `database` (a namespace where databases have schemas),
+    /// quoted for a statement.
+    fn qualify(&self, database: &str, name: &str) -> String {
+        format!(
+            "{}.{}",
+            self.quote_identifier(database),
+            self.quote_identifier(name)
+        )
+    }
+
+    /// What comes between the columns and `VALUES` of an `INSERT`, so
+    /// values reach identity columns (`OVERRIDING SYSTEM VALUE`).
+    fn insert_overriding(&self) -> &'static str {
+        ""
+    }
+
+    /// What follows the rows of an `INSERT` of `mode`, such as
+    /// `ON CONFLICT DO NOTHING`.
+    fn insert_suffix(&self, _mode: crate::csv_import::InsertMode) -> &'static str {
+        ""
+    }
+
+    /// The `CREATE` statement of a table as a dump writes it at once, and
+    /// the statements it writes after all rows (foreign keys, counters).
+    fn defer_in_dump(&self, create: &str) -> (String, Vec<String>) {
+        (create.to_owned(), Vec::new())
+    }
+
+    /// The statement a dump writes before making an object again.
+    fn drop_if_exists(&self, kind: crate::ObjectKind, name: &str) -> String {
+        let word = match kind {
+            crate::ObjectKind::Table => "TABLE",
+            crate::ObjectKind::View => "VIEW",
+            crate::ObjectKind::Procedure => "PROCEDURE",
+            crate::ObjectKind::Function => "FUNCTION",
+            crate::ObjectKind::Trigger => "TRIGGER",
+            crate::ObjectKind::Event => "EVENT",
+        };
+        format!("DROP {word} IF EXISTS {}", self.quote_identifier(name))
+    }
+
+    /// The statement that deletes every row of a table.
+    fn empty_table(&self, database: &str, table: &str) -> String {
+        format!("TRUNCATE TABLE {}", self.qualify(database, table))
+    }
+
+    /// The statement that drops an object of `kind`.
+    fn drop_object(&self, kind: crate::ObjectKind, database: &str, name: &str) -> String {
+        let word = match kind {
+            crate::ObjectKind::Table => "TABLE",
+            crate::ObjectKind::View => "VIEW",
+            crate::ObjectKind::Procedure => "PROCEDURE",
+            crate::ObjectKind::Function => "FUNCTION",
+            crate::ObjectKind::Trigger => "TRIGGER",
+            crate::ObjectKind::Event => "EVENT",
+        };
+        format!("DROP {word} {}", self.qualify(database, name))
+    }
+
+    /// The statements a dump writes to make its database and use it, if
+    /// the database type has them.
+    fn create_and_use(&self, database: &str) -> Option<String> {
+        let name = self.quote_identifier(database);
+        Some(format!(
+            "CREATE DATABASE IF NOT EXISTS {name};
+USE {name};
+"
+        ))
+    }
+
+    /// How scripts are split into statements and colored.
+    fn syntax(&self) -> crate::sql::SqlSyntax {
+        crate::sql::SqlSyntax::MySql
+    }
+
+    /// The words that show the plan of a statement (Ctrl+E).
+    fn explain(&self) -> &'static str {
+        "EXPLAIN"
+    }
+
     /// Appended to `UPDATE` and `DELETE`, so a statement can never change
     /// more than one row (`LIMIT 1` in MariaDB and MySQL).
     fn single_row_suffix(&self) -> &'static str {
@@ -47,13 +127,10 @@ pub trait Dialect: Send + Sync {
 
     /// The statement that renames a table in its database.
     fn rename_table(&self, database: &str, table: &str, name: &str) -> String {
-        let q = |name: &str| self.quote_identifier(name);
         format!(
-            "ALTER TABLE {}.{} RENAME TO {}.{}",
-            q(database),
-            q(table),
-            q(database),
-            q(name)
+            "ALTER TABLE {} RENAME TO {}",
+            self.qualify(database, table),
+            self.qualify(database, name)
         )
     }
 
@@ -68,26 +145,43 @@ pub trait Dialect: Send + Sync {
         data: bool,
         _columns: &[String],
     ) -> Vec<String> {
-        let q = |name: &str| self.quote_identifier(name);
         let condition = if data { "" } else { " WHERE 1 = 0" };
         vec![format!(
-            "CREATE TABLE {}.{} AS SELECT * FROM {}.{}{condition}",
-            q(database),
-            q(name),
-            q(database),
-            q(table)
+            "CREATE TABLE {} AS SELECT * FROM {}{condition}",
+            self.qualify(database, name),
+            self.qualify(database, table)
         )]
     }
 
-    /// The statement that runs a maintenance task on `tables` of
-    /// `database`; `None` where the database has none of that kind.
+    /// Like [`Dialect::copy_table`], with the `CREATE` statement of
+    /// `table` at hand.
+    fn copy_table_like(
+        &self,
+        database: &str,
+        table: &str,
+        name: &str,
+        data: bool,
+        columns: &[String],
+        _create: &str,
+    ) -> Vec<String> {
+        self.copy_table(database, table, name, data, columns)
+    }
+
+    /// The statements that run a maintenance task on `tables` of
+    /// `database`, one after another; empty where the database has none of
+    /// that kind.
     fn maintenance(
         &self,
         _database: &str,
         _tables: &[String],
         _task: &crate::maintenance::Maintenance,
-    ) -> Option<String> {
-        None
+    ) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// The maintenance tasks the database has.
+    fn maintenance_kinds(&self) -> &'static [crate::maintenance::MaintenanceKind] {
+        &[]
     }
 
     /// The options a maintenance task takes, such as `QUICK` or
@@ -145,6 +239,12 @@ pub trait Dialect: Send + Sync {
         crate::objects::ObjectStatements::default()
     }
 
+    /// A new object of `kind` to fill in, in this database's SQL; triggers
+    /// on `table`.
+    fn new_object(&self, kind: crate::ObjectKind, table: &str) -> crate::objects::ObjectDesign {
+        crate::objects::new_object(kind, table)
+    }
+
     /// Accounts, grants and the statements that change them, where the
     /// database has a user manager.
     fn users(&self) -> Option<&'static dyn crate::users::UserDialect> {
@@ -178,6 +278,11 @@ pub trait Dialect: Send + Sync {
         _design: &crate::design::TableDesign,
     ) -> Vec<String> {
         Vec::new()
+    }
+
+    /// Columns and tables keep a comment.
+    fn comments(&self) -> bool {
+        true
     }
 
     /// Data types the designer offers.
@@ -218,11 +323,7 @@ pub enum RowEdit {
 
 /// The statement for `edit` on `database`.`table`.
 pub fn statement(dialect: &dyn Dialect, database: &str, table: &str, edit: &RowEdit) -> String {
-    let target = format!(
-        "{}.{}",
-        dialect.quote_identifier(database),
-        dialect.quote_identifier(table)
-    );
+    let target = dialect.qualify(database, table);
     match edit {
         RowEdit::Update { key, set } => {
             let assignments: Vec<String> = set

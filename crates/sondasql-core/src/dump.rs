@@ -245,13 +245,12 @@ impl Export<'_> {
         );
         self.out.write_all(header.as_bytes())?;
         if options.create_database {
-            let name = q(database);
-            write!(
-                self.out,
-                "\nCREATE DATABASE IF NOT EXISTS {name};\nUSE {name};\n"
-            )?;
+            if let Some(statements) = self.dialect.create_and_use(database) {
+                write!(self.out, "\n{statements}")?;
+            }
         }
 
+        let mut deferred: Vec<String> = Vec::new();
         for table in &tables {
             self.report(&table.name)?;
             write!(self.out, "\n-- Table {}\n", q(&table.name))?;
@@ -261,9 +260,12 @@ impl Export<'_> {
                     .create_statement(database, &table.name, ObjectKind::Table)
                     .await?;
                 if options.drop_objects {
-                    writeln!(self.out, "DROP TABLE IF EXISTS {};", q(&table.name))?;
+                    let drop = self.dialect.drop_if_exists(ObjectKind::Table, &table.name);
+                    writeln!(self.out, "{drop};")?;
                 }
-                writeln!(self.out, "{create};")?;
+                let (now, later) = self.dialect.defer_in_dump(&create);
+                writeln!(self.out, "{now};")?;
+                deferred.extend(later);
             }
             if options.content.data() {
                 self.rows_of(database, &table.name, |export, rows| {
@@ -288,7 +290,8 @@ impl Export<'_> {
                 .await?;
             write!(self.out, "\n-- View {}\n", q(&view.name))?;
             if options.drop_objects {
-                writeln!(self.out, "DROP VIEW IF EXISTS {};", q(&view.name))?;
+                let drop = self.dialect.drop_if_exists(ObjectKind::View, &view.name);
+                writeln!(self.out, "{drop};")?;
             }
             writeln!(self.out, "{create};")?;
             self.done += 1;
@@ -312,11 +315,18 @@ impl Export<'_> {
                 q(&routine.name)
             )?;
             if options.drop_objects {
-                writeln!(self.out, "DROP {word} IF EXISTS {};", q(&routine.name))?;
+                let drop = self.dialect.drop_if_exists(routine.kind, &routine.name);
+                writeln!(self.out, "{drop};")?;
             }
             self.out
                 .write_all(self.dialect.routine_in_script(&create).as_bytes())?;
             self.done += 1;
+        }
+        if !deferred.is_empty() {
+            writeln!(self.out, "\n-- Keys and counters")?;
+            for statement in &deferred {
+                writeln!(self.out, "{statement};")?;
+            }
         }
         write!(self.out, "\n{}", self.dialect.dump_epilogue())?;
         self.summary()

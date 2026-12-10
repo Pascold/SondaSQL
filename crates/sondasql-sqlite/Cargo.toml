@@ -1,0 +1,25 @@
+[package]
+name = "sondasql-sqlite"
+description = "SQLite driver for SondaSQL"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+regex-lite = "0.1"
+rusqlite = { version = "0.43", default-features = false, features = [
+  "bundled",
+  "column_decltype",
+  "functions",
+] }
+sondasql-core = { version = "0.2.7", path = "../sondasql-core" }
+tokio = { version = "1", features = ["rt"] }
+tracing = "0.1.41"
+
+[dev-dependencies]
+tempfile = "3.27.0"
+tokio = { version = "1", features = ["macros", "rt"] }

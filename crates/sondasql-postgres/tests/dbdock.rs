@@ -1,0 +1,1087 @@
+//! Integration tests against the PostgreSQL database of DBDock
+//! (<https://github.com/Pascold/DBDock>).
+//!
+//! The port, database and credentials are read from DBDock's
+//! `config.toml` (in `DBDOCK_HOME` or DBDock's default data folder). Start
+//! PostgreSQL in DBDock, then run:
+//!
+//! ```sh
+//! cargo test -p sondasql-postgres -- --ignored
+//! ```
+
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+
+use sondasql_core::sql::split::split_with;
+use sondasql_core::sql::SqlSyntax;
+use sondasql_core::{
+    ConnectParams, Connection, Driver, ObjectKind, PageQuery, Product, QueryOutcome, TlsMode, Value,
+};
+use sondasql_postgres::{namespace, PostgresDriver};
+
+struct Target {
+    port: u16,
+    database: String,
+    user: String,
+    password: String,
+    admin_password: Option<String>,
+}
+
+fn target() -> Target {
+    // Another server than DBDock's, such as one version of a test matrix:
+    // SONDASQL_TEST_PORT and, for what needs an administrator,
+    // SONDASQL_TEST_ADMIN_PASSWORD (user, password and database are
+    // DBDock's defaults unless SONDASQL_TEST_USER, _PASSWORD, _DATABASE).
+    if let Some(port) = std::env::var("SONDASQL_TEST_PORT")
+        .ok()
+        .and_then(|p| p.parse().ok())
+    {
+        let var =
+            |name: &str, default: &str| std::env::var(name).unwrap_or_else(|_| default.to_owned());
+        return Target {
+            port,
+            database: var("SONDASQL_TEST_DATABASE", "testdb"),
+            user: var("SONDASQL_TEST_USER", "tester"),
+            password: var("SONDASQL_TEST_PASSWORD", "tester123"),
+            admin_password: std::env::var("SONDASQL_TEST_ADMIN_PASSWORD")
+                .ok()
+                .filter(|p| !p.is_empty()),
+        };
+    }
+    let base = match std::env::var_os("DBDOCK_HOME").filter(|v| !v.is_empty()) {
+        Some(home) => PathBuf::from(home),
+        None => directories::ProjectDirs::from("", "", "DBDock")
+            .expect("no home directory")
+            .config_dir()
+            .to_path_buf(),
+    };
+    let path = base.join("config.toml");
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("cannot read the DBDock config {}: {e}", path.display()));
+    let config: toml::Table = toml::from_str(&text).expect("invalid DBDock config");
+    let db = config
+        .get("databases")
+        .and_then(toml::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(toml::Value::as_table)
+        .find(|db| {
+            db.get("engine").and_then(toml::Value::as_str) == Some("postgres")
+                && db.get("enabled").and_then(toml::Value::as_bool) != Some(false)
+        })
+        .expect("no enabled PostgreSQL database in DBDock")
+        .clone();
+    let text = |key: &str| {
+        db.get(key)
+            .and_then(toml::Value::as_str)
+            .unwrap_or_else(|| panic!("missing {key}"))
+            .to_owned()
+    };
+    Target {
+        port: db
+            .get("port")
+            .and_then(toml::Value::as_integer)
+            .and_then(|p| u16::try_from(p).ok())
+            .expect("missing port"),
+        database: text("database"),
+        user: text("user"),
+        password: text("password"),
+        admin_password: db
+            .get("admin_password")
+            .and_then(toml::Value::as_str)
+            .filter(|p| !p.is_empty())
+            .map(str::to_owned),
+    }
+}
+
+fn params(target: &Target) -> ConnectParams {
+    ConnectParams {
+        host: "127.0.0.1".into(),
+        port: target.port,
+        user: target.user.clone(),
+        password: target.password.clone(),
+        database: Some(target.database.clone()),
+        tls: TlsMode::Disabled,
+        ..ConnectParams::default()
+    }
+}
+
+async fn connect() -> (Target, Box<dyn Connection>) {
+    let target = target();
+    let c = PostgresDriver
+        .connect(&params(&target))
+        .await
+        .expect("connect");
+    (target, c)
+}
+
+async fn run_script(c: &mut dyn Connection, script: &str) {
+    for s in split_with(script, SqlSyntax::Postgres) {
+        c.execute(&s.text, 100)
+            .await
+            .unwrap_or_else(|e| panic!("{}\n{e}", s.text));
+    }
+}
+
+async fn rows(c: &mut dyn Connection, sql: &str) -> Vec<Vec<Value>> {
+    match c
+        .execute(sql, 10_000)
+        .await
+        .unwrap_or_else(|e| panic!("{sql}\n{e}"))
+        .remove(0)
+    {
+        QueryOutcome::Rows { rows, .. } => rows.rows,
+        other => panic!("{sql}: {other:?}"),
+    }
+}
+
+fn int(v: &Value) -> i64 {
+    match v {
+        Value::Int(n) => *n,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A schema of its own for each test, made fresh.
+async fn schema(c: &mut dyn Connection, name: &str, script: &str) {
+    run_script(
+        c,
+        &format!("DROP SCHEMA IF EXISTS {name} CASCADE; CREATE SCHEMA {name}; SET search_path TO {name}, public;"),
+    )
+    .await;
+    run_script(c, script).await;
+}
+
+const SCHEMA: &str = "
+CREATE TABLE customers (id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY, name varchar(40) NOT NULL UNIQUE, born date);
+CREATE TABLE orders (
+  id serial PRIMARY KEY,
+  customer integer NOT NULL REFERENCES customers (id) ON DELETE CASCADE,
+  total numeric(10,2) DEFAULT 0 CHECK (total >= 0),
+  note text DEFAULT 'none',
+  data bytea,
+  paid boolean DEFAULT false,
+  made timestamptz DEFAULT now()
+);
+CREATE INDEX orders_customer ON orders (customer, total DESC);
+COMMENT ON TABLE orders IS 'All orders';
+COMMENT ON COLUMN orders.note IS 'Free text';
+CREATE VIEW big_orders AS SELECT id, total FROM orders WHERE total > 100;
+CREATE FUNCTION add_tax(amount numeric, rate numeric DEFAULT 0.23) RETURNS numeric LANGUAGE plpgsql IMMUTABLE AS $$
+BEGIN
+  RETURN amount * (1 + rate); -- a comment; with a semicolon
+END;
+$$;
+CREATE PROCEDURE touch(IN n integer) LANGUAGE plpgsql AS $$ BEGIN UPDATE orders SET paid = true WHERE id = n; END; $$;
+CREATE FUNCTION note_it() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN NEW.note := coalesce(NEW.note, 'auto'); RETURN NEW; END; $$;
+CREATE TRIGGER orders_note BEFORE INSERT ON orders FOR EACH ROW EXECUTE FUNCTION note_it();
+INSERT INTO customers (name, born) VALUES ('Ala', '1990-01-02'), ('Ola', NULL), ('O''Neil', '1985-05-06');
+INSERT INTO orders (customer, total, note, data) VALUES (1, 150.5, 'first', '\\x00ff'), (1, 20, NULL, NULL), (2, 300, 'big', NULL);
+";
+
+#[tokio::test]
+#[ignore = "needs the DBDock PostgreSQL database"]
+async fn browsing_and_running() {
+    let (target, mut c) = connect().await;
+    assert_eq!(c.server_info().product, Product::PostgreSql);
+    assert!(c
+        .server_info()
+        .version
+        .starts_with(|ch: char| ch.is_ascii_digit()));
+    schema(c.as_mut(), "sondasql_browse", SCHEMA).await;
+    let ns = namespace(&target.database, "sondasql_browse");
+
+    let databases = c.list_databases().await.unwrap();
+    assert!(databases.contains(&target.database));
+    let schemas = c.list_schemas(&target.database).await.unwrap();
+    assert_eq!(schemas[0].name, "public");
+    assert!(schemas.iter().any(|s| s.namespace == ns));
+
+    let objects: Vec<(String, ObjectKind)> = c
+        .list_objects(&ns)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|o| (o.name, o.kind))
+        .collect();
+    assert_eq!(
+        objects,
+        [
+            ("big_orders".into(), ObjectKind::View),
+            ("customers".into(), ObjectKind::Table),
+            ("orders".into(), ObjectKind::Table),
+            ("add_tax".into(), ObjectKind::Function),
+            ("note_it".into(), ObjectKind::Function),
+            ("touch".into(), ObjectKind::Procedure),
+            ("orders_note".into(), ObjectKind::Trigger),
+        ]
+    );
+
+    let columns = c.table_columns(&ns, "orders").await.unwrap();
+    assert_eq!(columns.len(), 7);
+    assert_eq!(columns[0].extra, "serial");
+    assert_eq!(columns[2].data_type, "numeric(10,2)");
+    assert_eq!(columns[3].comment, "Free text");
+    let customers = c.table_columns(&ns, "customers").await.unwrap();
+    assert_eq!(customers[0].extra, "GENERATED ALWAYS AS IDENTITY");
+    let indexes = c.table_indexes(&ns, "orders").await.unwrap();
+    assert!(indexes[0].primary);
+    assert_eq!(indexes[1].columns, ["customer", "total DESC"]);
+    let keys = c.table_foreign_keys(&ns, "orders").await.unwrap();
+    assert_eq!(keys[0].referenced_table, "customers");
+    assert_eq!(keys[0].referenced_database, ns);
+    assert_eq!(keys[0].on_delete, "CASCADE");
+
+    let page = c
+        .select_page(&PageQuery {
+            database: ns.clone(),
+            table: "orders".into(),
+            filter: Some("total > 10".into()),
+            order: Some(sondasql_core::SortOrder {
+                column: "total".into(),
+                descending: true,
+            }),
+            offset: 0,
+            limit: 2,
+        })
+        .await
+        .unwrap();
+    assert!(page.has_more);
+    assert_eq!(page.rows.rows[0][2], Value::Decimal("300.00".into()));
+    assert_eq!(page.rows.rows[1][4], Value::Bytes(vec![0, 255]));
+    assert_eq!(page.rows.rows[1][5], Value::Text("false".into()));
+    assert!(matches!(page.rows.rows[1][6], Value::DateTime(_)));
+    assert_eq!(page.rows.columns[2].type_name, "NUMERIC");
+    // The trigger filled the note.
+    let notes = rows(
+        c.as_mut(),
+        "SELECT note FROM sondasql_browse.orders ORDER BY id",
+    )
+    .await;
+    assert_eq!(notes[1][0], Value::Text("auto".into()));
+
+    c.use_database(&ns).await.unwrap();
+    assert_eq!(
+        rows(c.as_mut(), "SELECT add_tax(100)").await[0][0],
+        Value::Decimal("123.00".into())
+    );
+    let affected = c
+        .execute("UPDATE orders SET paid = true WHERE total > 100", 1)
+        .await
+        .unwrap();
+    assert_eq!(
+        affected,
+        [QueryOutcome::Affected {
+            rows: 2,
+            last_insert_id: None,
+            warnings: 0
+        }]
+    );
+    let truncated = c.execute("SELECT * FROM customers", 2).await.unwrap();
+    assert!(matches!(
+        &truncated[0],
+        QueryOutcome::Rows {
+            truncated: true,
+            total: 3,
+            ..
+        }
+    ));
+    let error = c
+        .execute("SELECT\n  1 +\nFROM nowhere", 1)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("at line 3"), "{error}");
+    c.execute("CALL touch(2)", 1).await.unwrap();
+
+    // Another database of the same server, and back.
+    c.use_database("postgres").await.unwrap();
+    let current = rows(c.as_mut(), "SELECT current_database()").await;
+    assert_eq!(current[0][0], Value::Text("postgres".into()));
+    c.use_database(&ns).await.unwrap();
+    assert_eq!(
+        rows(c.as_mut(), "SELECT count(*) FROM orders").await[0][0],
+        Value::Int(3)
+    );
+    let completions = c.database_columns(&ns).await.unwrap();
+    assert!(completions.contains(&("orders".into(), "total".into())));
+
+    run_script(c.as_mut(), "DROP SCHEMA sondasql_browse CASCADE").await;
+}
+
+#[tokio::test]
+#[ignore = "needs the DBDock PostgreSQL database"]
+async fn the_designer_and_the_editors() {
+    let (target, mut c) = connect().await;
+    schema(c.as_mut(), "sondasql_design", SCHEMA).await;
+    let ns = namespace(&target.database, "sondasql_design");
+    let dialect = PostgresDriver.dialect();
+
+    let create = c
+        .create_statement(&ns, "orders", ObjectKind::Table)
+        .await
+        .unwrap();
+    let original = dialect.parse_table(&create).expect("parsed");
+    assert_eq!(original.options.comment, "All orders");
+    // The table comes back the same in another schema.
+    run_script(
+        c.as_mut(),
+        "DROP SCHEMA IF EXISTS sondasql_copy CASCADE; CREATE SCHEMA sondasql_copy",
+    )
+    .await;
+    let copy_ns = namespace(&target.database, "sondasql_copy");
+    let mut customers = dialect
+        .parse_table(
+            &c.create_statement(&ns, "customers", ObjectKind::Table)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+    for s in dialect.table_statements(&copy_ns, None, &customers) {
+        c.execute(&s, 1)
+            .await
+            .unwrap_or_else(|e| panic!("{s}\n{e}"));
+    }
+    let mut copied = original.clone();
+    for key in &mut copied.foreign_keys {
+        key.ref_database.clear();
+    }
+    for s in dialect.table_statements(&copy_ns, None, &copied) {
+        c.execute(&s, 1)
+            .await
+            .unwrap_or_else(|e| panic!("{s}\n{e}"));
+    }
+    let again = dialect
+        .parse_table(
+            &c.create_statement(&copy_ns, "orders", ObjectKind::Table)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(again.columns, copied.columns);
+    assert_eq!(again.indexes.len(), copied.indexes.len());
+    assert_eq!(again.other_definitions, copied.other_definitions);
+
+    // Changes in place, all at once.
+    let mut design = original.clone();
+    design.columns[3].name = "remark".into();
+    design.columns[6].data_type = "timestamp without time zone".into();
+    design.columns[1].nullable = true;
+    design.columns.remove(5);
+    design.columns.push(sondasql_core::design::ColumnDesign {
+        name: "code".into(),
+        data_type: "character varying".into(),
+        length: "10".into(),
+        nullable: false,
+        default: sondasql_core::design::DefaultValue::Text("x".into()),
+        comment: "A code".into(),
+        ..Default::default()
+    });
+    design.indexes.retain(|i| i.name != "orders_customer");
+    design.foreign_keys[0].on_delete = "RESTRICT".into();
+    let statements = dialect.table_statements(&ns, Some(&original), &design);
+    assert_eq!(statements.len(), 1);
+    c.execute(&statements[0], 1)
+        .await
+        .unwrap_or_else(|e| panic!("{}\n{e}", statements[0]));
+    let after = dialect
+        .parse_table(
+            &c.create_statement(&ns, "orders", ObjectKind::Table)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+    let names: Vec<_> = after.columns.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["id", "customer", "total", "remark", "data", "made", "code"]
+    );
+    assert_eq!(after.columns[5].data_type, "timestamp without time zone");
+    assert!(after.columns[1].nullable);
+    assert_eq!(after.columns[6].comment, "A code");
+    assert_eq!(after.foreign_keys[0].on_delete, "RESTRICT");
+    assert_eq!(after.indexes.len(), 1);
+    // A failing change changes nothing.
+    let mut broken = after.clone();
+    broken.columns[3].data_type = "integer".into();
+    broken.columns[4].name = "bin".into();
+    let statements = dialect.table_statements(&ns, Some(&after), &broken);
+    assert!(c.execute(&statements[0], 1).await.is_err());
+    let still = c.table_columns(&ns, "orders").await.unwrap();
+    assert_eq!(still[4].name, "data");
+
+    // Views, routines and triggers.
+    let view = dialect
+        .parse_object(
+            ObjectKind::View,
+            &c.create_statement(&ns, "big_orders", ObjectKind::View)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+    let mut changed = view.clone();
+    changed.body = "SELECT id, total FROM sondasql_design.orders WHERE total > 200".into();
+    for s in dialect
+        .object_statements(&ns, Some(&view), &changed)
+        .statements
+    {
+        c.execute(&s, 1)
+            .await
+            .unwrap_or_else(|e| panic!("{s}\n{e}"));
+    }
+    assert_eq!(
+        rows(
+            c.as_mut(),
+            "SELECT count(*) FROM sondasql_design.big_orders"
+        )
+        .await[0][0],
+        Value::Int(1)
+    );
+    let function = dialect
+        .parse_object(
+            ObjectKind::Function,
+            &c.create_statement(&ns, "add_tax", ObjectKind::Function)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(function.parameters.len(), 2);
+    let mut changed = function.clone();
+    changed.returns = "double precision".into();
+    changed.body = "BEGIN\n  RETURN (amount * (1 + rate))::double precision;\nEND;".into();
+    let out = dialect.object_statements(&ns, Some(&function), &changed);
+    assert!(out.drops_first);
+    for s in out.statements {
+        c.execute(&s, 1)
+            .await
+            .unwrap_or_else(|e| panic!("{s}\n{e}"));
+    }
+    assert_eq!(
+        rows(c.as_mut(), "SELECT sondasql_design.add_tax(100)").await[0][0],
+        Value::Float(123.0)
+    );
+    let procedure = dialect
+        .parse_object(
+            ObjectKind::Procedure,
+            &c.create_statement(&ns, "touch", ObjectKind::Procedure)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+    for s in dialect
+        .object_statements(&ns, Some(&procedure), &procedure)
+        .statements
+    {
+        c.execute(&s, 1)
+            .await
+            .unwrap_or_else(|e| panic!("{s}\n{e}"));
+    }
+    let trigger = dialect
+        .parse_object(
+            ObjectKind::Trigger,
+            &c.create_statement(&ns, "orders_note", ObjectKind::Trigger)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(trigger.table, "orders");
+    let mut renamed = trigger.clone();
+    renamed.name = "orders_note2".into();
+    for s in dialect
+        .object_statements(&ns, Some(&trigger), &renamed)
+        .statements
+    {
+        c.execute(&s, 1)
+            .await
+            .unwrap_or_else(|e| panic!("{s}\n{e}"));
+    }
+    let mut fresh = dialect.new_object(ObjectKind::Function, "");
+    fresh.name = "answer".into();
+    for s in dialect.object_statements(&ns, None, &fresh).statements {
+        c.execute(&s, 1)
+            .await
+            .unwrap_or_else(|e| panic!("{s}\n{e}"));
+    }
+
+    use sondasql_core::sql::templates::Operation;
+    for operation in [
+        Operation::CopyTable {
+            database: ns.clone(),
+            table: "orders".into(),
+            name: "orders_copy".into(),
+            data: true,
+            columns: Vec::new(),
+            create: String::new(),
+        },
+        Operation::RenameTable {
+            database: ns.clone(),
+            table: "orders_copy".into(),
+            name: "orders_old".into(),
+        },
+        Operation::EmptyTable {
+            database: ns.clone(),
+            table: "orders_old".into(),
+        },
+        Operation::DropTrigger {
+            database: ns.clone(),
+            name: "orders_note2".into(),
+        },
+        Operation::DropView {
+            database: ns.clone(),
+            view: "big_orders".into(),
+        },
+        Operation::DropRoutine {
+            database: ns.clone(),
+            name: "answer".into(),
+            function: true,
+        },
+        Operation::DropTable {
+            database: ns.clone(),
+            table: "orders_old".into(),
+        },
+    ] {
+        for s in operation.statements(dialect) {
+            c.execute(&s, 1)
+                .await
+                .unwrap_or_else(|e| panic!("{s}\n{e}"));
+        }
+    }
+    let names: Vec<_> = c
+        .list_objects(&ns)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|o| o.name)
+        .collect();
+    assert_eq!(
+        names,
+        ["customers", "orders", "add_tax", "note_it", "touch"]
+    );
+    customers.name.clear();
+    run_script(
+        c.as_mut(),
+        "DROP SCHEMA sondasql_design CASCADE; DROP SCHEMA sondasql_copy CASCADE",
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "needs the DBDock PostgreSQL database"]
+async fn tools_dumps_and_imports() {
+    let (target, mut c) = connect().await;
+    schema(c.as_mut(), "sondasql_tools", SCHEMA).await;
+    let ns = namespace(&target.database, "sondasql_tools");
+    let dialect = PostgresDriver.dialect();
+
+    use sondasql_core::maintenance::{Maintenance, MaintenanceKind};
+    for kind in dialect.maintenance_kinds() {
+        for option in [None]
+            .into_iter()
+            .chain(dialect.maintenance_options(*kind).iter().map(|o| Some(*o)))
+        {
+            let task = Maintenance {
+                kind: *kind,
+                option: option.map(str::to_owned),
+            };
+            for s in dialect.maintenance(&ns, &["orders".into(), "customers".into()], &task) {
+                c.execute(&s, 100)
+                    .await
+                    .unwrap_or_else(|e| panic!("{s}\n{e}"));
+            }
+        }
+    }
+    assert!(!dialect
+        .maintenance_kinds()
+        .contains(&MaintenanceKind::Check));
+
+    use sondasql_core::search::{plan, SearchColumn, SearchColumns, SearchMatch, SearchOptions};
+    let listed = rows(c.as_mut(), &dialect.search_columns(&ns).unwrap()).await;
+    let columns: Vec<SearchColumn> = listed
+        .into_iter()
+        .map(|r| SearchColumn {
+            table: r[0].to_text(),
+            column: r[1].to_text(),
+            data_type: r[2].to_text(),
+        })
+        .collect();
+    for (matching, text, found) in [
+        (SearchMatch::Contains, "NEIL", 1),
+        (SearchMatch::Regex, "^o", 2),
+        (SearchMatch::Exact, "Ala", 1),
+    ] {
+        let mut total = 0;
+        for search in plan(
+            dialect,
+            &ns,
+            &columns,
+            &SearchOptions {
+                text: text.into(),
+                matching,
+                columns: SearchColumns::All,
+            },
+        )
+        .iter()
+        .filter(|s| s.table == "customers")
+        {
+            total += int(&rows(c.as_mut(), &search.statement).await[0][0]);
+        }
+        assert_eq!(total, found, "{matching:?}");
+    }
+
+    // A dump of the schema comes back after the schema is gone.
+    use sondasql_core::dump::{self, DumpOptions, ExportJob};
+    use sondasql_core::import::{self, ImportOptions};
+    let checksum =
+        "SELECT count(*), sum(total), string_agg(note, ',' ORDER BY id) FROM sondasql_tools.orders";
+    let before = rows(c.as_mut(), checksum).await;
+    let mut out = Vec::new();
+    dump::run(
+        c.as_mut(),
+        dialect,
+        &ExportJob::Sql {
+            database: ns.clone(),
+            options: DumpOptions::default(),
+        },
+        &mut out,
+        &mut |_| {},
+        &AtomicBool::new(false),
+    )
+    .await
+    .expect("export");
+    let script = String::from_utf8(out).unwrap();
+    run_script(
+        c.as_mut(),
+        "DROP SCHEMA sondasql_tools CASCADE; CREATE SCHEMA sondasql_tools",
+    )
+    .await;
+    let summary = import::run(
+        c.as_mut(),
+        import::Source::new(
+            std::io::Cursor::new(script.clone().into_bytes()),
+            script.len() as u64,
+        ),
+        &ImportOptions {
+            database: Some(ns.clone()),
+            stop_on_error: true,
+            syntax: SqlSyntax::Postgres,
+        },
+        &mut |_| {},
+        &AtomicBool::new(false),
+    )
+    .await
+    .unwrap_or_else(|e| panic!("import: {e:?}\n{script}"));
+    assert_eq!(summary.errors, 0);
+    assert_eq!(rows(c.as_mut(), checksum).await, before);
+    // The counters go on after the imported rows.
+    c.execute("INSERT INTO sondasql_tools.orders (customer) VALUES (3)", 1)
+        .await
+        .unwrap();
+    c.execute(
+        "INSERT INTO sondasql_tools.customers (name) VALUES ('New')",
+        1,
+    )
+    .await
+    .unwrap();
+
+    use sondasql_core::csv_import::{self, CsvFormat, CsvImport, Encoding, InsertMode};
+    let csv = b"name;born\r\n\"Kowalski; Jan\";1970-01-01\r\nAla;\r\n".to_vec();
+    let total = csv.len() as u64;
+    let summary = csv_import::run(
+        c.as_mut(),
+        dialect,
+        import::Source::new(std::io::Cursor::new(csv), total),
+        &CsvImport {
+            format: CsvFormat {
+                delimiter: ';',
+                quote: Some('"'),
+                header: true,
+                encoding: Encoding::Utf8,
+            },
+            database: ns.clone(),
+            table: "customers".into(),
+            columns: vec![Some("name".into()), Some("born".into())],
+            empty_as_null: true,
+            null_text: String::new(),
+            mode: InsertMode::Ignore,
+            stop_on_error: true,
+        },
+        &mut |_| {},
+        &AtomicBool::new(false),
+    )
+    .await
+    .unwrap();
+    assert_eq!(summary.rows, 2);
+    assert_eq!(
+        rows(c.as_mut(), "SELECT count(*) FROM sondasql_tools.customers").await[0][0],
+        Value::Int(5)
+    );
+
+    let processes = rows(c.as_mut(), dialect.process_list().unwrap()).await;
+    assert!(!processes.is_empty());
+    let (variables, status) = dialect.server_variables().unwrap();
+    assert!(rows(c.as_mut(), variables).await.len() > 100);
+    assert!(rows(c.as_mut(), status).await.len() > 5);
+    run_script(c.as_mut(), "DROP SCHEMA sondasql_tools CASCADE").await;
+}
+
+#[tokio::test]
+#[ignore = "needs the DBDock PostgreSQL database"]
+async fn statements_can_be_cancelled_and_sessions_read_only() {
+    let target = target();
+    let mut c = PostgresDriver.connect(&params(&target)).await.unwrap();
+    let id = c.connection_id();
+    let p = params(&target);
+    let stop = tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        PostgresDriver.cancel(&p, id).await.unwrap();
+    });
+    let started = std::time::Instant::now();
+    let error = c.execute("SELECT pg_sleep(30)", 1).await.unwrap_err();
+    stop.await.unwrap();
+    assert!(error.to_string().contains("cancel"), "{error}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    assert_eq!(rows(c.as_mut(), "SELECT 1").await[0][0], Value::Int(1));
+
+    let mut reader = PostgresDriver
+        .connect(&ConnectParams {
+            read_only: true,
+            ..params(&target)
+        })
+        .await
+        .unwrap();
+    let error = reader
+        .execute("CREATE TABLE sondasql_nope (x int)", 1)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("read-only"), "{error}");
+
+    let mut wrong = params(&target);
+    wrong.password.push_str("-wrong");
+    let error = PostgresDriver.connect(&wrong).await.err().expect("refused");
+    assert!(error.to_string().contains("password"), "{error}");
+}
+
+#[tokio::test]
+#[ignore = "needs the DBDock PostgreSQL database"]
+async fn roles_and_their_privileges() {
+    use sondasql_core::users::{statements, GrantScope};
+
+    let target = target();
+    let Some(password) = target.admin_password.clone() else {
+        eprintln!("no admin password in DBDock, skipped");
+        return;
+    };
+    let admin = ConnectParams {
+        user: std::env::var("SONDASQL_TEST_ADMIN_USER").unwrap_or_else(|_| "postgres".into()),
+        password,
+        ..params(&target)
+    };
+    let mut c = PostgresDriver
+        .connect(&admin)
+        .await
+        .expect("connect as postgres");
+    let users = PostgresDriver.dialect().users().unwrap();
+    run_script(c.as_mut(), "DROP SCHEMA IF EXISTS sondasql_roles CASCADE; \
+         DO $$ DECLARE r text; BEGIN FOREACH r IN ARRAY ARRAY['sondasql_role', 'sondasql_role2'] LOOP \
+         IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = r) THEN EXECUTE format('DROP OWNED BY %I; DROP ROLE %I', r, r); END IF; \
+         END LOOP; END $$; \
+         CREATE SCHEMA sondasql_roles; CREATE TABLE sondasql_roles.t (x int)").await;
+    let ns = namespace(&target.database, "sondasql_roles");
+    let account = sondasql_core::users::Account {
+        user: "sondasql_role".into(),
+        host: String::new(),
+    };
+    let mut design = sondasql_core::users::UserDesign {
+        user: account.user.clone(),
+        password: Some("it's Pa55!".into()),
+        grants: vec![
+            sondasql_core::users::Grant {
+                scope: GrantScope::Global,
+                privileges: vec!["LOGIN".into(), "CREATEDB".into()],
+                grant_option: false,
+                kept: Vec::new(),
+            },
+            sondasql_core::users::Grant {
+                scope: GrantScope::Database {
+                    database: target.database.clone(),
+                },
+                privileges: vec!["CONNECT".into()],
+                grant_option: false,
+                kept: Vec::new(),
+            },
+            sondasql_core::users::Grant {
+                scope: GrantScope::Database {
+                    database: ns.clone(),
+                },
+                privileges: vec!["USAGE".into()],
+                grant_option: true,
+                kept: Vec::new(),
+            },
+            sondasql_core::users::Grant {
+                scope: GrantScope::Table {
+                    database: ns.clone(),
+                    table: "t".into(),
+                },
+                privileges: vec!["SELECT".into(), "INSERT".into()],
+                grant_option: false,
+                kept: Vec::new(),
+            },
+        ],
+        ..Default::default()
+    };
+    for s in statements(users, None, &design) {
+        c.execute(&s.run, 1)
+            .await
+            .unwrap_or_else(|e| panic!("{}\n{e}", s.shown));
+    }
+    let lines: Vec<String> = rows(c.as_mut(), &users.show_grants(&account))
+        .await
+        .into_iter()
+        .map(|r| r[0].to_text())
+        .collect();
+    let read = users.parse_grants(&account, &lines);
+    let find = |scope: &GrantScope| {
+        read.grants
+            .iter()
+            .find(|g| &g.scope == scope)
+            .cloned()
+            .unwrap()
+    };
+    assert_eq!(
+        find(&GrantScope::Global).privileges,
+        ["LOGIN", "CREATEDB", "INHERIT"]
+    );
+    assert!(
+        find(&GrantScope::Database {
+            database: ns.clone()
+        })
+        .grant_option
+    );
+    assert_eq!(
+        find(&GrantScope::Table {
+            database: ns.clone(),
+            table: "t".into()
+        })
+        .privileges,
+        ["INSERT", "SELECT"]
+    );
+    // The role logs in with its password.
+    PostgresDriver
+        .connect(&ConnectParams {
+            user: account.user.clone(),
+            password: "it's Pa55!".into(),
+            ..params(&target)
+        })
+        .await
+        .expect("the new role logs in")
+        .close()
+        .await
+        .unwrap();
+
+    design = read.clone();
+    design.user = "sondasql_role2".into();
+    design
+        .grants
+        .retain(|g| !matches!(g.scope, GrantScope::Table { .. }));
+    for grant in &mut design.grants {
+        if grant.scope == GrantScope::Global {
+            grant.privileges.retain(|p| p != "CREATEDB");
+        } else if let GrantScope::Database { database } = &grant.scope {
+            if database == &ns {
+                grant.grant_option = false;
+            }
+        }
+    }
+    for s in statements(users, Some(&read), &design) {
+        c.execute(&s.run, 1)
+            .await
+            .unwrap_or_else(|e| panic!("{}\n{e}", s.shown));
+    }
+    let renamed = sondasql_core::users::Account {
+        user: "sondasql_role2".into(),
+        host: String::new(),
+    };
+    let lines: Vec<String> = rows(c.as_mut(), &users.show_grants(&renamed))
+        .await
+        .into_iter()
+        .map(|r| r[0].to_text())
+        .collect();
+    let read = users.parse_grants(&renamed, &lines);
+    assert!(!read
+        .grants
+        .iter()
+        .any(|g| matches!(g.scope, GrantScope::Table { .. })));
+    assert!(!read.grants.iter().any(|g| g.grant_option));
+    assert!(!read.grants[0].privileges.contains(&"CREATEDB".to_owned()));
+    run_script(c.as_mut(), "DROP SCHEMA sondasql_roles CASCADE").await;
+    c.execute(&users.drop_user(&renamed), 1).await.unwrap();
+}
+
+/// Columns, indexes and tables of PostGIS, pgvector and TimescaleDB, on a
+/// server that has them: SONDASQL_TEST_EXTENSION names the extension.
+#[tokio::test]
+#[ignore = "needs a PostgreSQL server with PostGIS, pgvector or TimescaleDB"]
+async fn extensions() {
+    let Ok(extension) = std::env::var("SONDASQL_TEST_EXTENSION") else {
+        eprintln!("SONDASQL_TEST_EXTENSION is not set, skipped");
+        return;
+    };
+    let (target, mut c) = connect().await;
+    let ns = namespace(&target.database, "sondasql_ext");
+    let dialect = PostgresDriver.dialect();
+    let (setup, column_type, value) = match extension.as_str() {
+        "postgis" => (
+            "CREATE EXTENSION IF NOT EXISTS postgis SCHEMA public;
+             CREATE TABLE places (id serial PRIMARY KEY, name text, at geometry(Point,4326));
+             CREATE INDEX places_at ON places USING gist (at);
+             INSERT INTO places (name, at) VALUES ('Warszawa', ST_SetSRID(ST_MakePoint(21.01, 52.23), 4326));",
+            "geometry(Point,4326)",
+            "0101000020E6100000",
+        ),
+        "vector" => (
+            "CREATE EXTENSION IF NOT EXISTS vector SCHEMA public;
+             CREATE TABLE places (id serial PRIMARY KEY, name text, at vector(3));
+             CREATE INDEX places_at ON places USING hnsw (at vector_l2_ops);
+             INSERT INTO places (name, at) VALUES ('Warszawa', '[1,2,3]');",
+            "vector(3)",
+            "[1,2,3]",
+        ),
+        "timescaledb" => (
+            "CREATE EXTENSION IF NOT EXISTS timescaledb;
+             CREATE TABLE places (id serial, name text, at timestamptz NOT NULL, PRIMARY KEY (id, at));
+             SELECT create_hypertable('places', 'at');
+             INSERT INTO places (name, at) VALUES ('Warszawa', '2026-01-01 10:00+00');",
+            "timestamp with time zone",
+            "2026-01-01",
+        ),
+        other => panic!("unknown extension {other}"),
+    };
+    schema(c.as_mut(), "sondasql_ext", setup).await;
+
+    let columns = c.table_columns(&ns, "places").await.unwrap();
+    assert_eq!(columns[2].data_type, column_type);
+    let page = c
+        .select_page(&PageQuery {
+            database: ns.clone(),
+            table: "places".into(),
+            filter: None,
+            order: None,
+            offset: 0,
+            limit: 10,
+        })
+        .await
+        .unwrap();
+    let shown = page.rows.rows[0][2].to_text();
+    assert!(shown.starts_with(value), "{shown}");
+    // Schemas of the extension stay out of the tree.
+    let schemas: Vec<String> = c
+        .list_schemas(&target.database)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|s| s.name)
+        .collect();
+    assert!(
+        !schemas
+            .iter()
+            .any(|s| s.starts_with("_timescaledb") || s.starts_with("timescaledb_")),
+        "{schemas:?}"
+    );
+    // Functions of the extension stay out of the tree.
+    let routines = c
+        .list_objects(&namespace(&target.database, "public"))
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|o| o.kind == ObjectKind::Function)
+        .count();
+    assert!(routines < 5, "{routines} functions of the extension shown");
+
+    // The designer reads the table and makes it again in another schema.
+    let create = c
+        .create_statement(&ns, "places", ObjectKind::Table)
+        .await
+        .unwrap();
+    let design = dialect.parse_table(&create).expect("parsed");
+    run_script(
+        c.as_mut(),
+        "DROP SCHEMA IF EXISTS sondasql_ext2 CASCADE; CREATE SCHEMA sondasql_ext2",
+    )
+    .await;
+    for s in dialect.table_statements(&namespace(&target.database, "sondasql_ext2"), None, &design)
+    {
+        c.execute(&s, 1)
+            .await
+            .unwrap_or_else(|e| panic!("{s}\n{e}"));
+    }
+    let copied = c
+        .table_columns(&namespace(&target.database, "sondasql_ext2"), "places")
+        .await
+        .unwrap();
+    assert_eq!(copied[2].data_type, column_type);
+    // A change in place.
+    let mut changed = design.clone();
+    changed.columns[1].nullable = false;
+    for s in dialect.table_statements(&ns, Some(&design), &changed) {
+        c.execute(&s, 1)
+            .await
+            .unwrap_or_else(|e| panic!("{s}\n{e}"));
+    }
+
+    // A dump comes back.
+    use sondasql_core::dump::{self, DumpOptions, ExportJob};
+    use sondasql_core::import::{self, ImportOptions};
+    let mut out = Vec::new();
+    dump::run(
+        c.as_mut(),
+        dialect,
+        &ExportJob::Sql {
+            database: ns.clone(),
+            options: DumpOptions::default(),
+        },
+        &mut out,
+        &mut |_| {},
+        &AtomicBool::new(false),
+    )
+    .await
+    .expect("export");
+    let script = String::from_utf8(out).unwrap();
+    let before = rows(
+        c.as_mut(),
+        "SELECT count(*), max(name) FROM sondasql_ext.places",
+    )
+    .await;
+    run_script(
+        c.as_mut(),
+        "DROP SCHEMA sondasql_ext CASCADE; CREATE SCHEMA sondasql_ext",
+    )
+    .await;
+    import::run(
+        c.as_mut(),
+        import::Source::new(
+            std::io::Cursor::new(script.clone().into_bytes()),
+            script.len() as u64,
+        ),
+        &ImportOptions {
+            database: Some(ns.clone()),
+            stop_on_error: true,
+            syntax: SqlSyntax::Postgres,
+        },
+        &mut |_| {},
+        &AtomicBool::new(false),
+    )
+    .await
+    .unwrap_or_else(|e| panic!("import: {e:?}\n{script}"));
+    assert_eq!(
+        rows(
+            c.as_mut(),
+            "SELECT count(*), max(name) FROM sondasql_ext.places"
+        )
+        .await,
+        before
+    );
+    run_script(
+        c.as_mut(),
+        "DROP SCHEMA sondasql_ext CASCADE; DROP SCHEMA sondasql_ext2 CASCADE",
+    )
+    .await;
+}

@@ -192,6 +192,10 @@ pub enum Operation {
         /// if empty.
         #[serde(default)]
         columns: Vec<String>,
+        /// The `CREATE` statement of `table`, for databases that copy a
+        /// table by it (SQLite); empty if not known.
+        #[serde(default)]
+        create: String,
     },
     DropRoutine {
         database: String,
@@ -212,13 +216,11 @@ impl Operation {
     /// The statements that do it.
     pub fn statements(&self, dialect: &dyn Dialect) -> Vec<String> {
         let q = |name: &str| dialect.quote_identifier(name);
-        let qualified = |database: &str, name: &str| format!("{}.{}", q(database), q(name));
+        let qualified = |database: &str, name: &str| dialect.qualify(database, name);
         match self {
             Self::CreateDatabase { database } => vec![format!("CREATE DATABASE {}", q(database))],
             Self::DropDatabase { database } => vec![format!("DROP DATABASE {}", q(database))],
-            Self::EmptyTable { database, table } => {
-                vec![format!("TRUNCATE TABLE {}", qualified(database, table))]
-            }
+            Self::EmptyTable { database, table } => vec![dialect.empty_table(database, table)],
             Self::DropTable { database, table } => {
                 vec![format!("DROP TABLE {}", qualified(database, table))]
             }
@@ -236,20 +238,31 @@ impl Operation {
                 name,
                 data,
                 columns,
-            } => dialect.copy_table(database, table, name, *data, columns),
+                create,
+            } => {
+                if create.is_empty() {
+                    dialect.copy_table(database, table, name, *data, columns)
+                } else {
+                    dialect.copy_table_like(database, table, name, *data, columns, create)
+                }
+            }
             Self::DropRoutine {
                 database,
                 name,
                 function,
             } => {
-                let word = if *function { "FUNCTION" } else { "PROCEDURE" };
-                vec![format!("DROP {word} {}", qualified(database, name))]
+                let kind = if *function {
+                    crate::ObjectKind::Function
+                } else {
+                    crate::ObjectKind::Procedure
+                };
+                vec![dialect.drop_object(kind, database, name)]
             }
             Self::DropTrigger { database, name } => {
-                vec![format!("DROP TRIGGER {}", qualified(database, name))]
+                vec![dialect.drop_object(crate::ObjectKind::Trigger, database, name)]
             }
             Self::DropEvent { database, name } => {
-                vec![format!("DROP EVENT {}", qualified(database, name))]
+                vec![dialect.drop_object(crate::ObjectKind::Event, database, name)]
             }
         }
     }
@@ -381,6 +394,7 @@ mod tests {
             name: "items_copy".into(),
             data: false,
             columns: Vec::new(),
+            create: String::new(),
         };
         assert_eq!(
             copy.statements(&Plain),

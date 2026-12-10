@@ -1,8 +1,10 @@
 //! Splits a script into statements, the way the `mysql` client does: at
 //! the delimiter (`;` unless a `DELIMITER` line changes it), but not inside
-//! strings, quoted names or comments.
+//! strings, quoted names or comments. PostgreSQL bodies in `$$` and the
+//! `BEGIN … END` of SQLite triggers stay whole too.
 
-use super::tokens::{tokenize, TokenKind};
+use super::tokens::{tokenize_with, TokenKind};
+use super::SqlSyntax;
 
 /// One statement of a script.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -17,8 +19,14 @@ pub struct Statement {
     pub line: usize,
 }
 
+/// The statements of a MySQL script.
 pub fn split(script: &str) -> Vec<Statement> {
-    let mut part = split_part(script, ";");
+    split_with(script, SqlSyntax::MySql)
+}
+
+/// The statements of a script in `syntax`.
+pub fn split_with(script: &str, syntax: SqlSyntax) -> Vec<Statement> {
+    let mut part = split_part(script, ";", syntax);
     if let Some(begin) = part.tail {
         let line = part.tail_line;
         part.statements.push(Statement {
@@ -42,8 +50,46 @@ struct Part {
     delimiter: String,
 }
 
-fn split_part(script: &str, delimiter: &str) -> Part {
-    let tokens = tokenize(script);
+/// Words a statement starts with, to know a SQLite trigger, whose body
+/// has semicolons inside `BEGIN … END`.
+#[derive(Default)]
+struct Block {
+    words: Vec<String>,
+    depth: usize,
+}
+
+impl Block {
+    fn word(&mut self, word: &str) {
+        let word = word.to_ascii_uppercase();
+        if self.words.len() < 4 {
+            self.words.push(word.clone());
+        }
+        if self.is_trigger() {
+            match word.as_str() {
+                "BEGIN" | "CASE" => self.depth += 1,
+                "END" => self.depth = self.depth.saturating_sub(1),
+                _ => {}
+            }
+        }
+    }
+
+    fn is_trigger(&self) -> bool {
+        let w = &self.words;
+        w.first().is_some_and(|w| w == "CREATE")
+            && (w.get(1).is_some_and(|w| w == "TRIGGER")
+                || (w.get(1).is_some_and(|w| w == "TEMP" || w == "TEMPORARY")
+                    && w.get(2).is_some_and(|w| w == "TRIGGER")))
+    }
+
+    /// Inside a block a delimiter does not end the statement.
+    fn open(&self) -> bool {
+        self.depth > 0
+    }
+}
+
+fn split_part(script: &str, delimiter: &str, syntax: SqlSyntax) -> Part {
+    let tokens = tokenize_with(script, syntax);
+    let mut block = Block::default();
     let mut statements = Vec::new();
     let mut delimiter = delimiter.to_owned();
     let mut lines = LineCounter::default();
@@ -65,7 +111,21 @@ fn split_part(script: &str, delimiter: &str) -> Part {
                 start.get_or_insert(token.start);
                 significant = true;
             }
-            _ if !significant && text.eq_ignore_ascii_case("DELIMITER") => {
+            TokenKind::Keyword | TokenKind::Identifier
+                if syntax == SqlSyntax::Sqlite && (block.open() || !text.contains(';')) =>
+            {
+                block.word(text);
+                start.get_or_insert(token.start);
+                significant = true;
+            }
+            TokenKind::Operator if block.open() => {
+                start.get_or_insert(token.start);
+                significant = true;
+            }
+            _ if syntax == SqlSyntax::MySql
+                && !significant
+                && text.eq_ignore_ascii_case("DELIMITER") =>
+            {
                 // `DELIMITER $$` is a client command: it ends at the line end.
                 let line_end = script[token.end..]
                     .find('\n')
@@ -99,6 +159,7 @@ fn split_part(script: &str, delimiter: &str) -> Part {
                         }
                     }
                     significant = false;
+                    block = Block::default();
                     while i + 1 < tokens.len() && tokens[i + 1].start < end {
                         i += 1;
                     }
@@ -155,19 +216,25 @@ pub struct Splitter {
     delimiter: String,
     /// Line of the start of `buffer`.
     line: usize,
+    syntax: SqlSyntax,
 }
 
 impl Default for Splitter {
     fn default() -> Self {
-        Self {
-            buffer: String::new(),
-            delimiter: ";".into(),
-            line: 0,
-        }
+        Self::new(SqlSyntax::MySql)
     }
 }
 
 impl Splitter {
+    pub fn new(syntax: SqlSyntax) -> Self {
+        Self {
+            buffer: String::new(),
+            delimiter: ";".into(),
+            line: 0,
+            syntax,
+        }
+    }
+
     /// Adds text and returns the statements it completes.
     pub fn push(&mut self, text: &str) -> Vec<Statement> {
         self.buffer.push_str(text);
@@ -182,7 +249,7 @@ impl Splitter {
     pub fn finish(&mut self) -> Vec<Statement> {
         let mut statements = self.take(self.buffer.len());
         // What is left is one statement without its delimiter.
-        let last = split_part(&self.buffer, &self.delimiter);
+        let last = split_part(&self.buffer, &self.delimiter, self.syntax);
         if let Some(begin) = last.tail {
             statements.push(Statement {
                 text: self.buffer[begin..].trim_end().to_owned(),
@@ -197,7 +264,7 @@ impl Splitter {
 
     /// Splits `buffer[..upto]` and keeps an unfinished statement.
     fn take(&mut self, upto: usize) -> Vec<Statement> {
-        let part = split_part(&self.buffer[..upto], &self.delimiter);
+        let part = split_part(&self.buffer[..upto], &self.delimiter, self.syntax);
         let consumed = part.tail.unwrap_or(upto);
         let line = self.line;
         self.line += self.buffer.as_bytes()[..consumed]
@@ -252,6 +319,57 @@ pub fn error_line(message: &str) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn texts_in(script: &str, syntax: SqlSyntax) -> Vec<String> {
+        split_with(script, syntax)
+            .into_iter()
+            .map(|s| s.text)
+            .collect()
+    }
+
+    #[test]
+    fn postgres_bodies_and_strings_stay_whole() {
+        let script = "CREATE FUNCTION f() RETURNS int AS $$ SELECT 1; $$ LANGUAGE sql;
+            SELECT 'it''s; here', E'a\\'; b', \"semi;colon\" FROM t; -- note;
+            DO $body$ BEGIN RAISE NOTICE 'x;'; END $body$; SELECT $1 # 2";
+        assert_eq!(
+            texts_in(script, SqlSyntax::Postgres),
+            [
+                "CREATE FUNCTION f() RETURNS int AS $$ SELECT 1; $$ LANGUAGE sql",
+                "SELECT 'it''s; here', E'a\\'; b', \"semi;colon\" FROM t",
+                "DO $body$ BEGIN RAISE NOTICE 'x;'; END $body$",
+                "SELECT $1 # 2",
+            ]
+        );
+        // A backslash ends nothing in a plain string.
+        assert_eq!(
+            texts_in("SELECT 'C:\\'; SELECT 2", SqlSyntax::Postgres).len(),
+            2
+        );
+        assert_eq!(
+            texts_in("SELECT 'C:\\'; SELECT 2", SqlSyntax::MySql).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn sqlite_triggers_keep_their_body() {
+        let script = "CREATE TRIGGER t AFTER INSERT ON a BEGIN\n  UPDATE b SET n = CASE WHEN 1 THEN 2 END;\n  DELETE FROM c;\nEND;\nSELECT [odd;name] FROM a;\nBEGIN; COMMIT;";
+        assert_eq!(
+            texts_in(script, SqlSyntax::Sqlite),
+            [
+                "CREATE TRIGGER t AFTER INSERT ON a BEGIN\n  UPDATE b SET n = CASE WHEN 1 THEN 2 END;\n  DELETE FROM c;\nEND",
+                "SELECT [odd;name] FROM a",
+                "BEGIN",
+                "COMMIT",
+            ]
+        );
+        let mut splitter = Splitter::new(SqlSyntax::Sqlite);
+        let mut all = splitter.push(&script[..40]);
+        all.extend(splitter.push(&script[40..]));
+        all.extend(splitter.finish());
+        assert_eq!(all.len(), 4);
+    }
 
     fn texts(script: &str) -> Vec<String> {
         split(script).into_iter().map(|s| s.text).collect()

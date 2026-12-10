@@ -16,6 +16,7 @@ pub mod edit;
 pub mod editors;
 pub mod export;
 pub mod favorites;
+pub mod heidisql;
 pub mod history;
 pub mod i18n;
 pub mod import;
@@ -147,6 +148,8 @@ impl fmt::Debug for ConnectParams {
 pub enum Product {
     MariaDb,
     MySql,
+    PostgreSql,
+    Sqlite,
 }
 
 impl Product {
@@ -154,8 +157,30 @@ impl Product {
         match self {
             Product::MariaDb => "MariaDB",
             Product::MySql => "MySQL",
+            Product::PostgreSql => "PostgreSQL",
+            Product::Sqlite => "SQLite",
         }
     }
+}
+
+/// Where a driver's database lives.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DriverKind {
+    /// A server reached by host and port, with a user and a password.
+    #[default]
+    Server,
+    /// A file on this computer (SQLite); the session's host is its path.
+    File,
+}
+
+/// A schema inside a database, for drivers whose databases have them
+/// (PostgreSQL). `namespace` names it wherever a database is asked for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Schema {
+    pub name: String,
+    pub namespace: String,
 }
 
 /// What the server told about itself.
@@ -552,6 +577,15 @@ pub trait Connection: Send {
         kind: ObjectKind,
     ) -> BoxFuture<'a, Result<String, Error>>;
 
+    /// Schemas of `database`, for drivers whose databases have them; see
+    /// [`Driver::schemas`].
+    fn list_schemas<'a>(
+        &'a mut self,
+        _database: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<Schema>, Error>> {
+        Box::pin(async { Err(Error::Other("this database type has no schemas".into())) })
+    }
+
     /// Closes the connection politely.
     fn close(self: Box<Self>) -> BoxFuture<'static, Result<(), Error>>;
 }
@@ -566,6 +600,35 @@ pub trait Driver: Send + Sync {
 
     /// Port the server usually listens on.
     fn default_port(&self) -> u16;
+
+    /// A server, or a file on this computer.
+    fn kind(&self) -> DriverKind {
+        DriverKind::Server
+    }
+
+    /// The tree shows schemas between databases and objects, and objects
+    /// are named by the [`Schema::namespace`] where a database is asked
+    /// for.
+    fn schemas(&self) -> bool {
+        false
+    }
+
+    /// The kinds of objects the database has.
+    fn object_kinds(&self) -> &'static [ObjectKind] {
+        &[
+            ObjectKind::Table,
+            ObjectKind::View,
+            ObjectKind::Procedure,
+            ObjectKind::Function,
+            ObjectKind::Trigger,
+            ObjectKind::Event,
+        ]
+    }
+
+    /// Databases can be made and dropped from the tree.
+    fn creates_databases(&self) -> bool {
+        true
+    }
 
     fn connect<'a>(
         &'a self,

@@ -72,11 +72,7 @@ pub fn inserts(
     rows_per_statement: usize,
 ) -> String {
     let target = match database {
-        Some(database) => format!(
-            "{}.{}",
-            dialect.quote_identifier(database),
-            dialect.quote_identifier(table)
-        ),
+        Some(database) => dialect.qualify(database, table),
         None => dialect.quote_identifier(table),
     };
     let columns: Vec<String> = result
@@ -94,8 +90,9 @@ pub fn inserts(
             })
             .collect();
         text.push_str(&format!(
-            "INSERT INTO {target} ({}) VALUES\n  {};\n",
+            "INSERT INTO {target} ({}){} VALUES\n  {};\n",
             columns.join(", "),
+            dialect.insert_overriding(),
             rows.join(",\n  ")
         ));
     }

@@ -26,7 +26,7 @@ use crate::secrets::SecretStore;
 use crate::ssh::{HostKey, Tunnel};
 use crate::{
     BoxFuture, ConnectParams, Connection, DbObject, ObjectKind, Page, PageQuery, QueryOutcome,
-    ServerInfo, TableStructure,
+    Schema, ServerInfo, TableStructure,
 };
 
 /// Identifies a request so its answer can be matched, and an answer to an
@@ -82,6 +82,12 @@ pub enum Command {
         request: RequestId,
     },
     ListObjects {
+        conn: ConnId,
+        request: RequestId,
+        database: String,
+    },
+    /// Schemas of `database`, for drivers whose databases have them.
+    ListSchemas {
         conn: ConnId,
         request: RequestId,
         database: String,
@@ -202,6 +208,12 @@ pub enum Event {
         database: String,
         result: Result<Vec<DbObject>, String>,
     },
+    Schemas {
+        conn: ConnId,
+        request: RequestId,
+        database: String,
+        result: Result<Vec<Schema>, String>,
+    },
     Page {
         conn: ConnId,
         request: RequestId,
@@ -292,6 +304,10 @@ enum ConnCommand {
         request: RequestId,
         database: String,
     },
+    ListSchemas {
+        request: RequestId,
+        database: String,
+    },
     SelectPage {
         request: RequestId,
         query: PageQuery,
@@ -324,6 +340,7 @@ impl ConnCommand {
         match self {
             Self::ListDatabases { .. } => "list databases",
             Self::ListObjects { .. } => "list objects",
+            Self::ListSchemas { .. } => "list schemas",
             Self::SelectPage { .. } => "select page",
             Self::LoadStructure { .. } => "load structure",
             Self::LoadCompletions { .. } => "load completions",
@@ -339,6 +356,7 @@ impl ConnCommand {
         match self {
             Self::ListDatabases { .. }
             | Self::ListObjects { .. }
+            | Self::ListSchemas { .. }
             | Self::LoadStructure { .. }
             | Self::LoadCompletions { .. } => Some(METADATA_LIMIT),
             Self::SelectPage { .. } | Self::ApplyEdits { .. } | Self::Execute { .. } => None,
@@ -353,6 +371,12 @@ impl ConnCommand {
             Self::ListDatabases { request } => vec![Event::Databases {
                 conn,
                 request: *request,
+                result: Err(error),
+            }],
+            Self::ListSchemas { request, database } => vec![Event::Schemas {
+                conn,
+                request: *request,
+                database: database.clone(),
                 result: Err(error),
             }],
             Self::ListObjects { request, database } => vec![Event::Objects {
@@ -614,6 +638,24 @@ async fn dispatch(
                     emitter.emit(Event::Databases {
                         conn,
                         request,
+                        result: Err(NOT_CONNECTED.into()),
+                    });
+                }
+            }
+            Command::ListSchemas {
+                conn,
+                request,
+                database,
+            } => {
+                let work = ConnCommand::ListSchemas {
+                    request,
+                    database: database.clone(),
+                };
+                if !queue(&connections, conn, work) {
+                    emitter.emit(Event::Schemas {
+                        conn,
+                        request,
+                        database,
                         result: Err(NOT_CONNECTED.into()),
                     });
                 }
@@ -1057,6 +1099,18 @@ async fn perform(
             request: *request,
             result: connection.list_databases().await.map_err(|e| e.to_string()),
         }),
+        ConnCommand::ListSchemas { request, database } => {
+            let result = connection
+                .list_schemas(database)
+                .await
+                .map_err(|e| e.to_string());
+            emitter.emit(Event::Schemas {
+                conn,
+                request: *request,
+                database: database.clone(),
+                result,
+            });
+        }
         ConnCommand::ListObjects { request, database } => {
             let result = connection
                 .list_objects(database)
@@ -1149,7 +1203,7 @@ async fn apply_edits(
     statements: &[String],
 ) -> Result<usize, EditError> {
     connection
-        .execute("START TRANSACTION", 0)
+        .execute("BEGIN", 0)
         .await
         .map_err(|e| EditError::Other(e.to_string()))?;
     for (index, sql) in statements.iter().enumerate() {
@@ -1308,6 +1362,7 @@ async fn handle(
         | Command::Shutdown
         | Command::ListDatabases { .. }
         | Command::ListObjects { .. }
+        | Command::ListSchemas { .. }
         | Command::SelectPage { .. }
         | Command::Execute { .. }
         | Command::LoadStructure { .. }
@@ -1543,10 +1598,16 @@ async fn import_file(
         let mut progress = |progress| emitter.emit(Event::ImportProgress { request, progress });
         let result = match &job {
             ImportJob::Sql(options) => {
+                let options = ImportOptions {
+                    syntax: drivers
+                        .find(&running.driver)
+                        .map_or_else(Default::default, |driver| driver.dialect().syntax()),
+                    ..options.clone()
+                };
                 import::run(
                     connection.as_mut(),
                     source,
-                    options,
+                    &options,
                     &mut progress,
                     &running.cancelled,
                 )
@@ -2281,6 +2342,7 @@ mod tests {
                 options: ImportOptions {
                     database: Some("shop".into()),
                     stop_on_error,
+                    ..ImportOptions::default()
                 },
             });
             imported(&worker, request)
