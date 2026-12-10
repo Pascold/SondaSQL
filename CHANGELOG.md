@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-10
+
+SondaSQL works with PostgreSQL and SQLite next to MariaDB and MySQL,
+imports sessions from HeidiSQL and can open the tabs of a session again.
+It is tested against MariaDB 10.6, 10.11, 11.4 and 11.8, MySQL 8.0, 8.4
+and 9, and PostgreSQL 13 to 19, also with PostGIS, pgvector and
+TimescaleDB.
+
 ### Added
 
 - **PostgreSQL**: the tree shows the databases of the server, their
@@ -432,7 +440,8 @@ Everything SondaSQL could do before is still there.
 - Release builds for Windows x86_64, Linux x86_64 and macOS (x86_64,
   aarch64) with SHA-256 checksums and build provenance attestations.
 
-[Unreleased]: https://github.com/Pascold/SondaSQL/compare/v0.2.7...HEAD
+[Unreleased]: https://github.com/Pascold/SondaSQL/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/Pascold/SondaSQL/compare/v0.2.7...v0.3.0
 [0.2.7]: https://github.com/Pascold/SondaSQL/compare/v0.2.6...v0.2.7
 [0.2.6]: https://github.com/Pascold/SondaSQL/compare/v0.2.5...v0.2.6
 [0.2.5]: https://github.com/Pascold/SondaSQL/compare/v0.2.4...v0.2.5
