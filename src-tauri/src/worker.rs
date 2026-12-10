@@ -49,3 +49,102 @@ impl WorkerState {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use sondasql_core::secrets::MemoryStore;
+    use sondasql_core::worker::Event;
+    use sondasql_core::ConnectParams;
+
+    use super::*;
+
+    fn next(worker: &Worker, what: &str) -> Event {
+        let started = std::time::Instant::now();
+        loop {
+            if let Some(event) = worker.events().next() {
+                return event;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(15),
+                "no event: {what}"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// A SQLite connection leaves the worker free for the next ones.
+    #[test]
+    fn connections_after_sqlite() {
+        let worker = Worker::start_polled(
+            crate::drivers::registry().clone(),
+            Arc::new(MemoryStore::default()),
+            || {},
+        )
+        .unwrap();
+        let dir = std::env::temp_dir().join(format!("sondasql-worker-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for conn in 1..=3u64 {
+            let params = ConnectParams {
+                host: dir.join(format!("{conn}.db")).display().to_string(),
+                ..ConnectParams::default()
+            };
+            worker.send(Command::Connect {
+                conn,
+                driver: "sqlite".into(),
+                params,
+            });
+            let event = next(&worker, "connected");
+            assert!(
+                matches!(&event, Event::Connected { result: Ok(_), .. }),
+                "{event:?}"
+            );
+            worker.send(Command::ListDatabases {
+                conn,
+                request: conn,
+            });
+            let event = next(&worker, "databases");
+            assert!(
+                matches!(&event, Event::Databases { result: Ok(_), .. }),
+                "{event:?}"
+            );
+            worker.send(Command::ListObjects {
+                conn,
+                request: conn,
+                database: "main".into(),
+            });
+            let event = next(&worker, "objects");
+            assert!(
+                matches!(&event, Event::Objects { result: Ok(_), .. }),
+                "{event:?}"
+            );
+            worker.send(Command::LoadCompletions {
+                conn,
+                request: conn,
+                database: "main".into(),
+            });
+            let event = next(&worker, "completions");
+            assert!(
+                matches!(&event, Event::Completions { result: Ok(_), .. }),
+                "{event:?}"
+            );
+        }
+        worker.send(Command::Disconnect { conn: 1 });
+        worker.send(Command::TestConnection {
+            request: 9,
+            driver: "sqlite".into(),
+            params: ConnectParams {
+                host: dir.join("t.db").display().to_string(),
+                ..ConnectParams::default()
+            },
+        });
+        let event = next(&worker, "tested");
+        assert!(
+            matches!(&event, Event::ConnectionTested { result: Ok(_), .. }),
+            "{event:?}"
+        );
+        drop(worker);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

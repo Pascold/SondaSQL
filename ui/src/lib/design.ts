@@ -88,6 +88,10 @@ export interface DesignChoices {
   types: string[];
   engines: string | null;
   collations: string | null;
+  /** Engines, character sets and unsigned numbers. */
+  tableOptions: boolean;
+  /** Columns and tables keep a comment. */
+  comments: boolean;
 }
 
 export const designApi = {

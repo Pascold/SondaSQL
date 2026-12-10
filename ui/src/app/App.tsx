@@ -39,6 +39,7 @@ import { Sidebar } from "@/components/shell/Sidebar";
 import { StatusBar } from "@/components/shell/StatusBar";
 import { TabBar, type TabInfo } from "@/components/shell/TabBar";
 import { ErrorBoundary } from "@/components/shell/ErrorBoundary";
+import { SyntaxOf } from "@/components/query/syntax";
 import { closeTab, disconnect as disconnectGuarded, guardWindowClose, UnsavedDialogs } from "@/components/shell/UnsavedDialogs";
 import { Welcome } from "@/components/shell/Welcome";
 import { InfoView } from "@/components/tabs/InfoView";
@@ -65,7 +66,8 @@ import { loadRecentFiles, openFile, restoreEditors, saveFile, watchEditors } fro
 import { formatQuery } from "@/stores/tools";
 import { isModified, useQueries } from "@/stores/query";
 import { useStructure } from "@/stores/structure";
-import { useTabs, type Tab } from "@/stores/tabs";
+import { tabConn, useTabs, type Tab } from "@/stores/tabs";
+import { useDrivers } from "@/stores/drivers";
 
 const SIDEBAR_KEY = "sondasql.sidebar";
 
@@ -133,6 +135,9 @@ function Shell({ startup }: { startup: Startup }) {
   // Query editors are kept for the next connect.
   useEffect(() => watchEditors(), []);
   useEffect(() => loadRecentFiles(), []);
+  useEffect(() => {
+    useDrivers.getState().load();
+  }, []);
 
   // The window starts hidden and is shown with the right theme, so it never
   // flashes white.
@@ -417,14 +422,18 @@ function Shell({ startup }: { startup: Startup }) {
                     tab.kind === "query" && (
                       <div key={tab.id} className={tab.id === active ? "h-full" : "hidden"}>
                         <ErrorBoundary>
-                          <QueryTab id={tab.id} />
+                          <SyntaxOf conn={tab.conn}>
+                            <QueryTab id={tab.id} />
+                          </SyntaxOf>
                         </ErrorBoundary>
                       </div>
                     ),
                 )}
                 {activeTab?.kind === "query" ? null : activeTab ? (
                   <ErrorBoundary key={activeTab.id}>
-                    <TabContent tab={activeTab} name={app.name} version={app.version} />
+                    <SyntaxOf conn={tabConn(activeTab)}>
+                      <TabContent tab={activeTab} name={app.name} version={app.version} />
+                    </SyntaxOf>
                   </ErrorBoundary>
                 ) : (
                   <div className="grid h-full place-items-center text-muted-foreground">

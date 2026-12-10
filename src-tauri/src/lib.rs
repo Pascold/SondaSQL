@@ -6,6 +6,7 @@ mod commands;
 mod drivers;
 mod exports;
 mod files;
+mod heidisql;
 mod imports;
 mod queries;
 mod results;
@@ -65,6 +66,10 @@ pub fn run() {
             sessions::ssh_host_key,
             sessions::trust_ssh_key,
             sessions::pick_ssh_key,
+            sessions::pick_database_file,
+            heidisql::heidisql_sessions,
+            heidisql::pick_heidisql_file,
+            heidisql::import_heidisql,
             sessions::test_session,
             sessions::connect_session,
             sessions::worker_send,

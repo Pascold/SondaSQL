@@ -27,6 +27,8 @@ export function OptionsSection(props: { tab: string; draft: TableDesign; choices
         ))}
       </datalist>
 
+      {choices.tableOptions && (
+      <>
       <Label htmlFor={`${tab}-engine`}>{t("design.engine")}</Label>
       <Input
         id={`${tab}-engine`}
@@ -54,7 +56,11 @@ export function OptionsSection(props: { tab: string; draft: TableDesign; choices
         />
         {options.charset && <span className="font-mono text-xs text-muted-foreground">{options.charset}</span>}
       </div>
+      </>
+      )}
 
+      {choices.comments && (
+      <>
       <Label htmlFor={`${tab}-comment`} className="self-start pt-2">
         {t("design.comment")}
       </Label>
@@ -65,6 +71,8 @@ export function OptionsSection(props: { tab: string; draft: TableDesign; choices
         disabled={readOnly}
         onChange={(e) => set({ comment: e.target.value })}
       />
+      </>
+      )}
 
       {options.other && (
         <>

@@ -42,7 +42,7 @@ import { execute } from "@/lib/tools";
 import { cn } from "@/lib/utils";
 import { connectionOf, useConnections } from "@/stores/connections";
 
-const accountName = (a: Account) => `${a.user || "''"}@${a.host}`;
+const accountName = (a: Account) => (a.host ? `${a.user || "''"}@${a.host}` : a.user || "''");
 const sameDesign = (a: UserDesign | null, b: UserDesign | null) => JSON.stringify(a) === JSON.stringify(b);
 
 /** The accounts of a server and their privileges: add, change, rename and
@@ -120,7 +120,7 @@ export function UsersTab({ conn }: { conn: number }) {
     setOriginal(null);
     setError(null);
     setSaveError(null);
-    setDraft({ original: null, user: "", host: "%", password: null, grants: [], other: [] });
+    setDraft({ original: null, user: "", host: tools?.hosts === false ? "" : "%", password: null, grants: [], other: [] });
   };
 
   const dirty = draft !== null && (original === null || !sameDesign(original, draft));
@@ -260,7 +260,9 @@ export function UsersTab({ conn }: { conn: number }) {
                 >
                   <UserRound className="size-3.5 shrink-0 text-muted-foreground" />
                   <span className="truncate">{account.user || "''"}</span>
-                  <span className="ml-auto truncate pl-2 text-[11px] text-muted-foreground">@{account.host}</span>
+                  {(tools?.hosts ?? true) && (
+                    <span className="ml-auto truncate pl-2 text-[11px] text-muted-foreground">@{account.host}</span>
+                  )}
                 </button>
               );
             })
@@ -331,7 +333,7 @@ export function UsersTab({ conn }: { conn: number }) {
             )}
 
             <div className="min-h-0 flex-1 overflow-auto">
-              <AccountFields draft={draft} isNew={original === null} disabled={disabled} edit={edit} />
+              <AccountFields draft={draft} isNew={original === null} disabled={disabled} edit={edit} hosts={tools?.hosts ?? true} />
               <div className="space-y-3 px-4 pb-6">
                 <div className="flex items-center gap-2 pt-2">
                   <h3 className="text-sm font-medium">{t("users.privileges")}</h3>
@@ -342,7 +344,13 @@ export function UsersTab({ conn }: { conn: number }) {
                   <GrantCard
                     key={scopeLabel(grant.scope) + grant.scope.level}
                     grant={grant}
-                    known={tools ? tools[grant.scope.level] : []}
+                    known={
+                      !tools
+                        ? []
+                        : grant.scope.level === "database" && grant.scope.database.includes(".")
+                          ? tools.schema
+                          : tools[grant.scope.level]
+                    }
                     disabled={disabled}
                     onChange={(change) => setGrant(k, change)}
                     onRemove={() => edit({ grants: draft.grants.filter((_, i) => i !== k) })}
@@ -429,8 +437,10 @@ function AccountFields(props: {
   isNew: boolean;
   disabled: boolean;
   edit: (change: Partial<UserDesign>) => void;
+  /** Accounts have a host. */
+  hosts: boolean;
 }) {
-  const { draft, isNew, disabled, edit } = props;
+  const { draft, isNew, disabled, edit, hosts } = props;
   const { t } = useI18n();
   const [visible, setVisible] = useState(false);
   return (
@@ -453,6 +463,8 @@ function AccountFields(props: {
         autoComplete="off"
         onChange={(e) => edit({ user: e.target.value })}
       />
+      {hosts && (
+      <>
       <label className="text-xs text-muted-foreground" htmlFor="users-host">
         {t("users.host")}
       </label>
@@ -469,6 +481,8 @@ function AccountFields(props: {
         />
         <span className="text-xs text-muted-foreground">{t("users.host_hint")}</span>
       </div>
+      </>
+      )}
       <label className="text-xs text-muted-foreground" htmlFor="users-password">
         {t("users.password")}
       </label>

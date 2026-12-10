@@ -10,6 +10,7 @@ import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { useApp } from "@/stores/app";
 import { connectionOf, useConnections } from "@/stores/connections";
+import { useDriver } from "@/stores/drivers";
 
 /** The server's answer: its columns and rows. */
 interface Answer {
@@ -34,12 +35,17 @@ export function MaintenanceDialog() {
   const [kind, setKind] = useState<MaintenanceKind>("check");
   const [option, setOption] = useState<string | null>(null);
   const [options, setOptions] = useState<Partial<Record<MaintenanceKind, string[]>>>({});
-  const [sql, setSql] = useState<string | null>(null);
+  const [sql, setSql] = useState<string[] | null>(null);
   const [running, setRunning] = useState(false);
   const [answer, setAnswer] = useState<Answer | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const driver = connection?.session.driver;
+  const driverInfo = useDriver(target?.conn);
+  // A database without CHECK starts on the first task it has.
+  useEffect(() => {
+    if (driverInfo && !driverInfo.maintenance.includes(kind) && driverInfo.maintenance[0]) setKind(driverInfo.maintenance[0]);
+  }, [driverInfo, kind]);
   useEffect(() => {
     if (!target) return;
     setChosen(new Set(target.tables));
@@ -63,7 +69,9 @@ export function MaintenanceDialog() {
       setSql(null);
       return;
     }
-    adminApi.maintenance(driver, target.database, list, { kind, option }).then(setSql, (e) => setError(String(e)));
+    adminApi
+      .maintenance(driver, target.database, list, { kind, option })
+      .then((statements) => setSql(statements.length > 0 ? statements : null), (e) => setError(String(e)));
     // `key` stands for the choices.
   }, [key, driver, target]);
 
@@ -83,7 +91,17 @@ export function MaintenanceDialog() {
     setError(null);
     setAnswer(null);
     try {
-      setAnswer(await readRows(target.conn, null, sql));
+      // One statement per table where the database needs it; statements
+      // without an answer of their own say OK.
+      let merged: Answer | null = null;
+      for (const statement of sql) {
+        const read = await readRows(target.conn, target.database, statement);
+        const part: Answer =
+          read.columns.length > 0 ? read : { columns: ["statement", "msg_text"], rows: [[statement, "OK"]] };
+        if (merged && merged.columns.join() === part.columns.join()) merged.rows.push(...part.rows);
+        else merged = merged ? { columns: ["statement", "msg_text"], rows: [...merged.rows, ...part.rows.map((r) => [statement, r.join(" ")])] } : part;
+      }
+      setAnswer(merged);
     } catch (e) {
       setError(String(e));
     } finally {
@@ -131,7 +149,7 @@ export function MaintenanceDialog() {
           <div className="flex min-w-0 flex-1 flex-col gap-3">
             <div className="flex flex-wrap items-center gap-2">
               <div className="flex rounded-md border p-0.5 text-xs">
-                {MAINTENANCE_KINDS.map((value) => (
+                {MAINTENANCE_KINDS.filter((value) => !driverInfo || driverInfo.maintenance.includes(value)).map((value) => (
                   <button
                     key={value}
                     type="button"
@@ -168,7 +186,7 @@ export function MaintenanceDialog() {
             </div>
 
             <div className="h-16 shrink-0 overflow-hidden rounded-md border">
-              {sql ? <SqlViewer text={sql} /> : <p className="p-2 text-xs text-muted-foreground">{t("maintenance.pick")}</p>}
+              {sql ? <SqlViewer text={sql.map((s) => `${s};`).join("\n")} /> : <p className="p-2 text-xs text-muted-foreground">{t("maintenance.pick")}</p>}
             </div>
 
             {error && (

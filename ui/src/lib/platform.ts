@@ -10,3 +10,8 @@ export function shortcutLabel(shortcut: string): string {
 export function hasCommandKey(event: KeyboardEvent): boolean {
   return isMac ? event.metaKey : event.ctrlKey;
 }
+
+/** HeidiSQL keeps its sessions in the registry of Windows. */
+export function isWindows(): boolean {
+  return /windows/i.test(navigator.userAgent);
+}

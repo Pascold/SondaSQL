@@ -66,6 +66,8 @@ export interface ObjectDesign {
   preserve: boolean;
   status: string;
   body: string;
+  /** PostgreSQL routines: the language of the body. */
+  language: string;
 }
 
 export interface ObjectPlan {
@@ -118,7 +120,11 @@ export interface UserTools {
   listAccounts: string;
   global: string[];
   database: string[];
+  /** Privileges on a schema (a namespace `database.schema`). */
+  schema: string[];
   table: string[];
+  /** Accounts have a host. */
+  hosts: boolean;
 }
 
 export interface Favorite {
@@ -129,7 +135,7 @@ export interface Favorite {
 
 export const adminApi = {
   maintenance: (driver: string, database: string, tables: string[], task: Maintenance) =>
-    invoke<string | null>("maintenance_statement", { driver, database, tables, task }),
+    invoke<string[]>("maintenance_statement", { driver, database, tables, task }),
   maintenanceOptions: (driver: string) =>
     invoke<Partial<Record<MaintenanceKind, string[]>>>("maintenance_options", { driver }),
   searchColumns: (driver: string, database: string) =>
@@ -138,7 +144,8 @@ export const adminApi = {
     invoke<TableSearch[]>("search_plan", { driver, database, columns, options }),
   objectDesign: (driver: string, kind: ObjectKind, create: string) =>
     invoke<ObjectDesign | null>("object_design", { driver, kind, create }),
-  newObject: (kind: ObjectKind, table: string) => invoke<ObjectDesign>("new_object", { kind, table }),
+  newObject: (driver: string | null, kind: ObjectKind, table: string) =>
+    invoke<ObjectDesign>("new_object", { driver, kind, table }),
   objectStatements: (driver: string, database: string, original: ObjectDesign | null, design: ObjectDesign) =>
     invoke<ObjectPlan>("object_statements", { driver, database, original, design }),
   userTools: (driver: string) => invoke<UserTools | null>("user_tools", { driver }),

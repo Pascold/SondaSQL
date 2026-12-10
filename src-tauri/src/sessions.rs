@@ -5,7 +5,7 @@
 use serde::{Deserialize, Serialize};
 use sondasql_core::config::{self, ssh_secret_id, PasswordAction, Session, SessionProblem};
 use sondasql_core::worker::{Command, ConnId, RequestId};
-use sondasql_core::TlsMode;
+use sondasql_core::{DriverKind, ObjectKind, TlsMode};
 use tauri::State;
 
 use crate::commands::{text_with, AppState};
@@ -17,6 +17,30 @@ pub struct DriverInfo {
     id: &'static str,
     name: &'static str,
     default_port: u16,
+    /// A server, or a file (the session's host is its path).
+    kind: DriverKind,
+    /// The tree shows schemas inside databases.
+    schemas: bool,
+    /// The kinds of objects the database has.
+    object_kinds: &'static [ObjectKind],
+    creates_databases: bool,
+    /// How the editor colors SQL.
+    syntax: sondasql_core::sql::SqlSyntax,
+    /// A user manager, and whether accounts have hosts.
+    users: bool,
+    hosts: bool,
+    processes: bool,
+    variables: bool,
+    maintenance: Vec<sondasql_core::maintenance::MaintenanceKind>,
+    /// Engines, character sets and unsigned numbers (MariaDB, MySQL).
+    table_options: bool,
+}
+
+/// Whether sessions of `driver` reach a server or open a file.
+fn driver_kind(driver: &str) -> DriverKind {
+    crate::drivers::registry()
+        .find(driver)
+        .map_or(DriverKind::Server, |d| d.kind())
 }
 
 /// The database types SondaSQL can connect to; the first is the default.
@@ -25,10 +49,24 @@ pub fn drivers() -> Vec<DriverInfo> {
     crate::drivers::registry()
         .all()
         .iter()
-        .map(|driver| DriverInfo {
-            id: driver.id(),
-            name: driver.name(),
-            default_port: driver.default_port(),
+        .map(|driver| {
+            let dialect = driver.dialect();
+            DriverInfo {
+                id: driver.id(),
+                name: driver.name(),
+                default_port: driver.default_port(),
+                kind: driver.kind(),
+                schemas: driver.schemas(),
+                object_kinds: driver.object_kinds(),
+                creates_databases: driver.creates_databases(),
+                syntax: dialect.syntax(),
+                users: dialect.users().is_some(),
+                hosts: dialect.users().is_some_and(|u| u.hosts()),
+                processes: dialect.process_list().is_some(),
+                variables: dialect.server_variables().is_some(),
+                maintenance: dialect.maintenance_kinds().to_vec(),
+                table_options: dialect.table_option_lists().is_some(),
+            }
         })
         .collect()
 }
@@ -94,7 +132,9 @@ fn problems(problems: Vec<SessionProblem>) -> FormError {
 /// The session as it would be saved, or the text keys of the wrong fields.
 #[tauri::command]
 pub fn check_session(session: Session, port: String) -> Result<Session, FormError> {
-    session.checked(&port).map_err(problems)
+    session
+        .checked_for(&port, driver_kind(&session.driver))
+        .map_err(problems)
 }
 
 /// Saves the session to `config.toml` and its password to the password
@@ -109,7 +149,10 @@ pub fn save_session(
 }
 
 fn save(state: &AppState, worker: &WorkerState, form: SessionForm) -> Result<Session, FormError> {
-    let session = form.session.checked(&form.port).map_err(problems)?;
+    let session = form
+        .session
+        .checked_for(&form.port, driver_kind(&form.session.driver))
+        .map_err(problems)?;
     let mut config = state.config();
     let before = config.session(&session.id);
     let actions = [
@@ -230,6 +273,31 @@ pub async fn pick_ssh_key(app: tauri::AppHandle) -> Result<Option<String>, Strin
     Ok(Some(path.display().to_string()))
 }
 
+/// Asks for a database file: one that exists, or with `create` a new
+/// one; `None` when the user cancelled.
+#[tauri::command]
+pub async fn pick_database_file(
+    app: tauri::AppHandle,
+    create: bool,
+) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let dialog = app
+        .dialog()
+        .file()
+        .add_filter("SQLite", &["db", "sqlite", "sqlite3", "db3"])
+        .add_filter("*", &["*"]);
+    let path = if create {
+        dialog.set_file_name("database.db").blocking_save_file()
+    } else {
+        dialog.blocking_pick_file()
+    };
+    let Some(path) = path else {
+        return Ok(None);
+    };
+    let path = path.into_path().map_err(|e| e.to_string())?;
+    Ok(Some(path.display().to_string()))
+}
+
 /// Saves that the user trusts the SSH server key `host_key` of the saved
 /// session `id`; the rest of the session stays as saved. Nothing happens
 /// for a session that is not saved yet.
@@ -256,7 +324,10 @@ pub fn test_session(
     request: RequestId,
     form: SessionForm,
 ) -> Result<(), FormError> {
-    let session = form.session.checked(&form.port).map_err(problems)?;
+    let session = form
+        .session
+        .checked_for(&form.port, driver_kind(&form.session.driver))
+        .map_err(problems)?;
     let command = Command::TestConnection {
         request,
         driver: session.driver.clone(),
@@ -295,6 +366,8 @@ pub fn connect_session(
     let description = ConnectionDescription {
         address: match &params.ssh {
             Some(ssh) => format!("{} (SSH {})", params.address(), ssh.address()),
+            // A file has its path, not a host and port.
+            None if driver_kind(&session.driver) == DriverKind::File => params.host.clone(),
             None => params.address(),
         },
         tls: params.tls,

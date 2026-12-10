@@ -85,7 +85,7 @@ export const useObjectEditor = create<ObjectEditorStore>((set, get) => {
     const driver = view && driverOf(view.conn);
     if (!view || !driver) return;
     if (view.name === null) {
-      const draft = await adminApi.newObject(view.kind, table);
+      const draft = await adminApi.newObject(driver, view.kind, table);
       firstDrafts[tab] = draft;
       patch(tab, { loading: false, original: null, draft });
       plan(tab);

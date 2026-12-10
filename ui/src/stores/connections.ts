@@ -16,6 +16,7 @@ import {
 } from "@/lib/worker";
 
 import { showError, useApp } from "./app";
+import { driverInfo, useDrivers } from "./drivers";
 
 export type Loadable<T> =
   | { state: "idle" }
@@ -24,8 +25,19 @@ export type Loadable<T> =
   | { state: "failed"; error: string };
 
 export interface DatabaseNode {
+  /** The database, or the namespace of a schema. */
   name: string;
   objects: Loadable<DbObject[]>;
+  /** A schema: the database it is in, and its own name. */
+  parent?: string;
+  label?: string;
+  /** A database with schemas: whether they are loaded. */
+  schemas?: Loadable<null>;
+}
+
+/** The database of a connection whose type shows schemas. */
+export function hasSchemas(connection: Connection | undefined): boolean {
+  return !!driverInfo(useDrivers.getState().list, connection?.session.driver)?.schemas;
 }
 
 export interface Connection {
@@ -57,8 +69,14 @@ export function nodeKey(node: Node): string {
 
 interface Pending {
   id: ConnId;
-  description: Omit<Connection, "info" | "databases" | "id">;
+  /** `null` until the connect command has answered. */
+  description: Omit<Connection, "info" | "databases" | "id"> | null;
 }
+
+/** A `connected` event that came before its connect command answered: a
+ *  local file (SQLite) opens at once. It is handled once the answer is
+ *  there. */
+let early: Extract<WorkerEvent, { type: "connected" }> | null = null;
 
 interface ConnectionsStore {
   list: Connection[];
@@ -73,6 +91,7 @@ interface ConnectionsStore {
   toggle: (node: Node, open?: boolean) => void;
   loadDatabases: (conn: ConnId) => void;
   loadObjects: (conn: ConnId, database: string) => void;
+  loadSchemas: (conn: ConnId, database: string) => void;
   /** F5: reloads the children of `node` (its database for an object). */
   refresh: (node: Node) => void;
   handle: (event: WorkerEvent) => void;
@@ -107,12 +126,21 @@ export const useConnections = create<ConnectionsStore>((set, get) => {
     async connect(session, password, sshSecret) {
       if (get().connecting) return;
       const id = nextConn++;
-      set({ connectError: null });
+      early = null;
+      // Waiting from the start, so the answer of the worker can never come
+      // before it and leave the connect waiting for good.
+      set({ connectError: null, connecting: { id, description: null } });
       try {
         const description = await sessionsApi.connect(id, session.id, password, sshSecret);
+        if (get().connecting?.id !== id) return;
         set({ connecting: { id, description } });
+        const answer = early as Extract<WorkerEvent, { type: "connected" }> | null;
+        if (answer && answer.conn === id) {
+          early = null;
+          get().handle(answer);
+        }
       } catch (error) {
-        set({ connectError: String(error) });
+        set({ connecting: null, connectError: String(error) });
       }
     },
 
@@ -145,7 +173,9 @@ export const useConnections = create<ConnectionsStore>((set, get) => {
         get().loadDatabases(node.conn);
       } else if (node.kind === "database" && connection.databases.state === "loaded") {
         const db = connection.databases.value.find((d) => d.name === node.database);
-        if (db?.objects.state === "idle") get().loadObjects(node.conn, node.database);
+        if (db && hasSchemas(connection) && !db.parent) {
+          if (!db.schemas || db.schemas.state === "idle") get().loadSchemas(node.conn, node.database);
+        } else if (db?.objects.state === "idle") get().loadObjects(node.conn, node.database);
       }
     },
 
@@ -161,8 +191,23 @@ export const useConnections = create<ConnectionsStore>((set, get) => {
       sendToWorker({ type: "listObjects", conn, request, database }).catch(showError);
     },
 
+    loadSchemas(conn, database) {
+      const request = requestId();
+      updateDatabase(conn, database, (d) => ({ ...d, schemas: { state: "loading", request } }));
+      sendToWorker({ type: "listSchemas", conn, request, database }).catch(showError);
+    },
+
     refresh(node) {
-      if (node.kind === "server") get().loadDatabases(node.conn);
+      if (node.kind === "server") {
+        get().loadDatabases(node.conn);
+        return;
+      }
+      const connection = connectionOf(get().list, node.conn);
+      const db =
+        connection?.databases.state === "loaded"
+          ? connection.databases.value.find((d) => d.name === node.database)
+          : undefined;
+      if (db && hasSchemas(connection) && !db.parent) get().loadSchemas(node.conn, node.database);
       else get().loadObjects(node.conn, node.database);
     },
 
@@ -171,6 +216,11 @@ export const useConnections = create<ConnectionsStore>((set, get) => {
         case "connected": {
           const pending = get().connecting;
           if (pending?.id !== event.conn) return;
+          if (!pending.description) {
+            early = event;
+            return;
+          }
+          const description = pending.description;
           if ("Err" in event.result) {
             set({ connecting: null, connectError: event.result.Err });
             sendToWorker({ type: "disconnect", conn: event.conn }).catch(() => {});
@@ -181,7 +231,7 @@ export const useConnections = create<ConnectionsStore>((set, get) => {
           }
           const connection: Connection = {
             id: event.conn,
-            ...pending.description,
+            ...description,
             info: event.result.Ok,
             databases: { state: "idle" },
           };
@@ -197,6 +247,36 @@ export const useConnections = create<ConnectionsStore>((set, get) => {
             if (c.databases.state !== "loading" || c.databases.request !== event.request) return c;
             if ("Err" in event.result) return { ...c, databases: { state: "failed", error: event.result.Err } };
             const value = event.result.Ok.map((name) => ({ name, objects: { state: "idle" } as const }));
+            return { ...c, databases: { state: "loaded", value } };
+          });
+          return;
+        }
+        case "schemas": {
+          update(event.conn, (c) => {
+            if (c.databases.state !== "loaded") return c;
+            const db = c.databases.value.find((d) => d.name === event.database);
+            if (!db || db.schemas?.state !== "loading" || db.schemas.request !== event.request) return c;
+            if ("Err" in event.result) {
+              const failed = { ...db, schemas: { state: "failed" as const, error: event.result.Err } };
+              return { ...c, databases: { state: "loaded", value: c.databases.value.map((d) => (d === db ? failed : d)) } };
+            }
+            // The schemas follow their database in the list, as nodes of
+            // their own named by their namespace.
+            const old = new Map(
+              c.databases.value.filter((d) => d.parent === event.database).map((d) => [d.name, d] as const),
+            );
+            const schemas: DatabaseNode[] = event.result.Ok.map((s) => ({
+              name: s.namespace,
+              label: s.name,
+              parent: event.database,
+              objects: old.get(s.namespace)?.objects.state === "loaded" ? old.get(s.namespace)!.objects : { state: "idle" },
+            }));
+            const value: DatabaseNode[] = [];
+            for (const d of c.databases.value) {
+              if (d.parent === event.database) continue;
+              if (d.name === event.database) value.push({ ...d, schemas: { state: "loaded", value: null }}, ...schemas);
+              else value.push(d);
+            }
             return { ...c, databases: { state: "loaded", value } };
           });
           return;

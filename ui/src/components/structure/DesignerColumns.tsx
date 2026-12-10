@@ -160,9 +160,11 @@ export function ColumnsSection({ tab, draft, original, choices, readOnly }: Prop
             <th className="min-w-36 border-b px-1 py-1 font-medium">{t("design.col_name")}</th>
             <th className="w-32 border-b px-1 py-1 font-medium">{t("design.col_type")}</th>
             <th className="w-28 border-b px-1 py-1 font-medium">{t("design.col_length")}</th>
-            <th className="w-16 border-b px-1 py-1 text-center font-medium" title={t("design.col_unsigned_hint")}>
-              {t("design.col_unsigned")}
-            </th>
+            {choices.tableOptions && (
+              <th className="w-16 border-b px-1 py-1 text-center font-medium" title={t("design.col_unsigned_hint")}>
+                {t("design.col_unsigned")}
+              </th>
+            )}
             <th className="w-12 border-b px-1 py-1 text-center font-medium" title={t("design.col_null_hint")}>
               NULL
             </th>
@@ -171,7 +173,7 @@ export function ColumnsSection({ tab, draft, original, choices, readOnly }: Prop
             </th>
             <th className="min-w-56 border-b px-1 py-1 font-medium">{t("design.col_default")}</th>
             <th className="w-44 border-b px-1 py-1 font-medium">{t("design.col_collation")}</th>
-            <th className="min-w-40 border-b px-1 py-1 font-medium">{t("design.col_comment")}</th>
+            {choices.comments && <th className="min-w-40 border-b px-1 py-1 font-medium">{t("design.col_comment")}</th>}
           </tr>
         </thead>
         <tbody>
@@ -225,13 +227,15 @@ export function ColumnsSection({ tab, draft, original, choices, readOnly }: Prop
                     onChange={(e) => setColumn(index, { length: e.target.value })}
                   />
                 </td>
-                <td className="text-center">
-                  <Checkbox
-                    checked={column.unsigned}
-                    disabled={readOnly || (!numeric && !column.unsigned)}
-                    onCheckedChange={(v) => setColumn(index, { unsigned: v === true })}
-                  />
-                </td>
+                {choices.tableOptions && (
+                  <td className="text-center">
+                    <Checkbox
+                      checked={column.unsigned}
+                      disabled={readOnly || (!numeric && !column.unsigned)}
+                      onCheckedChange={(v) => setColumn(index, { unsigned: v === true })}
+                    />
+                  </td>
+                )}
                 <td className="text-center">
                   <Checkbox
                     checked={column.nullable}
@@ -266,14 +270,16 @@ export function ColumnsSection({ tab, draft, original, choices, readOnly }: Prop
                     }}
                   />
                 </td>
-                <td className="px-0.5">
-                  <Input
-                    className={cell}
-                    value={column.comment}
-                    disabled={readOnly}
-                    onChange={(e) => setColumn(index, { comment: e.target.value })}
-                  />
-                </td>
+                {choices.comments && (
+                  <td className="px-0.5">
+                    <Input
+                      className={cell}
+                      value={column.comment}
+                      disabled={readOnly}
+                      onChange={(e) => setColumn(index, { comment: e.target.value })}
+                    />
+                  </td>
+                )}
               </tr>
             );
           })}

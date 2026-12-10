@@ -9,6 +9,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **PostgreSQL**: the tree shows the databases of the server, their
+  schemas and the objects in them, from one session. Data, structure, the
+  table designer (changes run as `ALTER TABLE` in one transaction),
+  editors for views (also materialized), functions, procedures and
+  triggers, roles and their privileges in the user manager, processes,
+  settings, maintenance (`ANALYZE`, `VACUUM`, `REINDEX`), searching,
+  dumps and imports, CSV import and cancelling a running statement.
+- **SQLite**: a session opens a database file, or makes a new one;
+  SQLite is built into SondaSQL. Attached databases show next to `main`.
+  The table designer changes tables in place where SQLite can and
+  rebuilds them otherwise, keeping their rows; views and triggers have
+  their editors, and maintenance runs `ANALYZE`, `integrity_check`,
+  `VACUUM` and `REINDEX`.
+- **Import sessions from HeidiSQL** in the session manager: from the
+  registry or a portable copy's `portable_settings.txt`, with folders,
+  TLS and SSH tunnel, and optionally the passwords, which go to the system
+  password store.
+- The SQL editor colors, splits and formats the SQL of each database:
+  `$$` bodies of PostgreSQL, `BEGIN … END` of SQLite triggers.
+
 - **Open tabs again** in the settings, off by default: a session opens the
   tabs it had the last time, not only its query editors, in the same order
   and with the same tab active. Each session keeps its own tabs.

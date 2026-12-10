@@ -82,6 +82,8 @@ export function OperationDialog() {
   const [name, setName] = useState("");
   const [withData, setWithData] = useState(true);
   const [copyColumns, setCopyColumns] = useState<string[]>([]);
+  // SQLite copies a table by its CREATE statement.
+  const [copyCreate, setCopyCreate] = useState("");
   const [typed, setTyped] = useState("");
   const [plan, setPlan] = useState<OperationPlan | null>(null);
   const [running, setRunning] = useState(false);
@@ -93,13 +95,16 @@ export function OperationDialog() {
   let operation: Operation | null = pending?.operation ?? null;
   if (operation?.kind === "createDatabase") operation = { ...operation, database: name.trim() };
   if (operation?.kind === "renameTable") operation = { ...operation, name: name.trim() };
-  if (operation?.kind === "copyTable") operation = { ...operation, name: name.trim(), data: withData, columns: copyColumns };
+  if (operation?.kind === "copyTable") {
+    operation = { ...operation, name: name.trim(), data: withData, columns: copyColumns, create: copyCreate };
+  }
 
   useEffect(() => {
     const start = pending?.operation;
     setName(start?.kind === "renameTable" ? start.table : start?.kind === "copyTable" ? `${start.table}_copy` : "");
     setWithData(true);
     setCopyColumns([]);
+    setCopyCreate("");
     setTyped("");
     setPlan(null);
     setError(null);
@@ -107,10 +112,10 @@ export function OperationDialog() {
     // The values of generated columns cannot be copied.
     if (pending && start?.kind === "copyTable") {
       loadStructure(pending.conn, start.database, start.table, "table").then(
-        (info) =>
-          setCopyColumns(
-            info.structure.columns.filter((c) => !/generated/i.test(c.extra)).map((c) => c.name),
-          ),
+        (info) => {
+          setCopyColumns(info.structure.columns.filter((c) => !/generated/i.test(c.extra)).map((c) => c.name));
+          setCopyCreate(info.structure.createStatement);
+        },
         () => {},
       );
     }

@@ -91,7 +91,22 @@ pub fn run_query(
 ) -> Result<RunPlan, String> {
     let start = run::byte_offset(&script, from);
     let end = run::byte_offset(&script, to);
-    let statements = run::statements(&script, mode, start, end);
+    let dialect = state
+        .config()
+        .session(&session)
+        .and_then(|s| crate::drivers::registry().find(&s.driver))
+        .map(|driver| driver.dialect());
+    let statements = match dialect {
+        Some(dialect) => run::statements_in(
+            &script,
+            mode,
+            start,
+            end,
+            dialect.syntax(),
+            dialect.explain(),
+        ),
+        None => run::statements(&script, mode, start, end),
+    };
     let mut plan = RunPlan {
         changes_names: statements.iter().any(|s| run::changes_names(&s.text)),
         history_error: None,

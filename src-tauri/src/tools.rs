@@ -33,10 +33,13 @@ fn dialect(state: &AppState, driver: &str) -> Result<&'static dyn Dialect, Strin
         })
 }
 
-/// `text` formatted for reading.
+/// `text` formatted for reading, in the SQL of `driver`.
 #[tauri::command]
-pub fn format_sql(text: String) -> String {
-    format::format(&text)
+pub fn format_sql(state: State<'_, AppState>, text: String, driver: Option<String>) -> String {
+    let syntax = driver
+        .and_then(|driver| dialect(&state, &driver).ok())
+        .map_or_else(Default::default, |dialect| dialect.syntax());
+    format::format_with(&text, syntax)
 }
 
 /// A ready `SELECT`, `INSERT`, `UPDATE` or `DELETE` on a table.
@@ -174,6 +177,10 @@ pub struct DesignChoices {
     types: &'static [&'static str],
     engines: Option<&'static str>,
     collations: Option<&'static str>,
+    /// Engines, character sets and unsigned numbers (MariaDB, MySQL).
+    table_options: bool,
+    /// Columns and tables keep a comment.
+    comments: bool,
 }
 
 #[tauri::command]
@@ -181,13 +188,15 @@ pub fn design_choices(state: State<'_, AppState>, driver: String) -> Result<Desi
     let dialect = dialect(&state, &driver)?;
     let lists = dialect.table_option_lists();
     Ok(DesignChoices {
+        table_options: lists.is_some(),
+        comments: dialect.comments(),
         types: dialect.data_types(),
         engines: lists.map(|l| l.0),
         collations: lists.map(|l| l.1),
     })
 }
 
-/// The statement of a maintenance task on `tables`; `None` where the
+/// The statements of a maintenance task on `tables`; empty where the
 /// database has none.
 #[tauri::command]
 pub fn maintenance_statement(
@@ -196,7 +205,7 @@ pub fn maintenance_statement(
     database: String,
     tables: Vec<String>,
     task: Maintenance,
-) -> Result<Option<String>, String> {
+) -> Result<Vec<String>, String> {
     Ok(dialect(&state, &driver)?.maintenance(&database, &tables, &task))
 }
 
@@ -207,9 +216,10 @@ pub fn maintenance_options(
     driver: String,
 ) -> Result<BTreeMap<MaintenanceKind, &'static [&'static str]>, String> {
     let dialect = dialect(&state, &driver)?;
-    Ok(MaintenanceKind::ALL
-        .into_iter()
-        .map(|kind| (kind, dialect.maintenance_options(kind)))
+    Ok(dialect
+        .maintenance_kinds()
+        .iter()
+        .map(|kind| (*kind, dialect.maintenance_options(*kind)))
         .collect())
 }
 
@@ -250,20 +260,28 @@ pub fn object_design(
     kind: ObjectKind,
     create: String,
 ) -> Result<Option<ObjectDesign>, String> {
-    Ok(dialect(&state, &driver)?
-        .parse_object(kind, &create)
-        .map(|mut design| {
-            if design.kind == ObjectKind::View {
-                design.body = format::format(&design.body);
-            }
-            design
-        }))
+    let dialect = dialect(&state, &driver)?;
+    Ok(dialect.parse_object(kind, &create).map(|mut design| {
+        if design.kind == ObjectKind::View {
+            design.body = format::format_with(&design.body, dialect.syntax());
+        }
+        design
+    }))
 }
 
-/// A new view, routine or trigger (on `table`) to fill in.
+/// A new view, routine or trigger (on `table`) to fill in, in the SQL of
+/// `driver`.
 #[tauri::command]
-pub fn new_object(kind: ObjectKind, table: String) -> ObjectDesign {
-    objects::new_object(kind, &table)
+pub fn new_object(
+    state: State<'_, AppState>,
+    driver: Option<String>,
+    kind: ObjectKind,
+    table: String,
+) -> Result<ObjectDesign, String> {
+    Ok(match driver {
+        Some(driver) => dialect(&state, &driver)?.new_object(kind, &table),
+        None => objects::new_object(kind, &table),
+    })
 }
 
 /// What saving an object runs, or why it cannot be saved yet.
@@ -310,7 +328,11 @@ pub struct UserTools {
     list_accounts: &'static str,
     global: &'static [&'static str],
     database: &'static [&'static str],
+    /// Privileges on a schema (a namespace), where databases have them.
+    schema: &'static [&'static str],
     table: &'static [&'static str],
+    /// Accounts have a host.
+    hosts: bool,
 }
 
 #[tauri::command]
@@ -323,11 +345,16 @@ pub fn user_tools(state: State<'_, AppState>, driver: String) -> Result<Option<U
             database: String::new(),
             table: String::new(),
         };
+        let schema = GrantScope::Database {
+            database: "database.schema".into(),
+        };
         UserTools {
             list_accounts: users.list_accounts(),
             global: users.privileges(&GrantScope::Global),
             database: users.privileges(&database),
+            schema: users.privileges(&schema),
             table: users.privileges(&table),
+            hosts: users.hosts(),
         }
     }))
 }
@@ -368,9 +395,10 @@ pub fn user_statements(
     original: Option<UserDesign>,
     design: UserDesign,
 ) -> Result<UserPlan, String> {
-    let problems = users::problems(&design);
+    let dialect = users(&state, &driver)?;
+    let problems = users::problems_with(&design, dialect.hosts());
     let statements = if problems.is_empty() {
-        users::statements(users(&state, &driver)?, original.as_ref(), &design)
+        users::statements(dialect, original.as_ref(), &design)
     } else {
         Vec::new()
     };

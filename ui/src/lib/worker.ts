@@ -13,7 +13,7 @@ export type RequestId = number;
 /** A Rust `Result` as serde writes it. */
 export type Result<T> = { Ok: T } | { Err: string };
 
-export type Product = "mariadb" | "mysql";
+export type Product = "mariadb" | "mysql" | "postgresql" | "sqlite";
 export type ObjectKind = "table" | "view" | "procedure" | "function" | "trigger" | "event";
 export type TlsMode = "disabled" | "unverified" | "verified";
 
@@ -29,6 +29,12 @@ export interface DbObject {
   kind: ObjectKind;
 }
 
+/** A schema of a database; `namespace` names it where a database is asked for. */
+export interface SchemaInfo {
+  name: string;
+  namespace: string;
+}
+
 export type WorkerEvent =
   | { type: "connectionTested"; request: RequestId; result: Result<ServerInfo> }
   | { type: "passwordLoaded"; session: string; result: Result<string | null> }
@@ -37,6 +43,7 @@ export type WorkerEvent =
   | { type: "connected"; conn: ConnId; result: Result<ServerInfo> }
   | { type: "databases"; conn: ConnId; request: RequestId; result: Result<string[]> }
   | { type: "objects"; conn: ConnId; request: RequestId; database: string; result: Result<DbObject[]> }
+  | { type: "schemas"; conn: ConnId; request: RequestId; database: string; result: Result<SchemaInfo[]> }
   | { type: "page"; conn: ConnId; request: RequestId; result: Result<PageInfo> }
   | { type: "structure"; conn: ConnId; request: RequestId; result: Result<StructureInfo> }
   | { type: "editsApplied"; conn: ConnId; request: RequestId; result: { Ok: number } | { Err: EditError } }
@@ -116,6 +123,7 @@ export type WorkerCommand =
   | { type: "disconnect"; conn: ConnId }
   | { type: "listDatabases"; conn: ConnId; request: RequestId }
   | { type: "listObjects"; conn: ConnId; request: RequestId; database: string }
+  | { type: "listSchemas"; conn: ConnId; request: RequestId; database: string }
   | { type: "selectPage"; conn: ConnId; request: RequestId; query: PageQuery }
   | { type: "loadStructure"; conn: ConnId; request: RequestId; database: string; name: string; kind: ObjectKind }
   | { type: "applyEdits"; conn: ConnId; request: RequestId; statements: string[] }
@@ -129,7 +137,12 @@ export function sendToWorker(command: WorkerCommand): Promise<void> {
   return invoke("worker_send", { command });
 }
 
-const PRODUCT_NAMES: Record<Product, string> = { mariadb: "MariaDB", mysql: "MySQL" };
+const PRODUCT_NAMES: Record<Product, string> = {
+  mariadb: "MariaDB",
+  mysql: "MySQL",
+  postgresql: "PostgreSQL",
+  sqlite: "SQLite",
+};
 
 /** "MariaDB 11.4.4". */
 export function serverLabel(info: ServerInfo): string {

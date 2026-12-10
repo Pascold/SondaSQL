@@ -8,7 +8,13 @@ use sondasql_core::drivers::Drivers;
 /// All drivers, in the order they are offered.
 pub fn registry() -> &'static Drivers {
     static DRIVERS: OnceLock<Drivers> = OnceLock::new();
-    DRIVERS.get_or_init(|| Drivers::new(vec![Arc::new(sondasql_mysql::MySqlDriver)]))
+    DRIVERS.get_or_init(|| {
+        Drivers::new(vec![
+            Arc::new(sondasql_mysql::MySqlDriver),
+            Arc::new(sondasql_postgres::PostgresDriver),
+            Arc::new(sondasql_sqlite::SqliteDriver),
+        ])
+    })
 }
 
 #[cfg(test)]

@@ -4,7 +4,7 @@
 
 # SondaSQL
 
-**A lightweight, fast database client for MariaDB and MySQL.**
+**A lightweight, fast database client for MariaDB, MySQL, PostgreSQL and SQLite.**
 
 English | [Polski](README.pl.md)
 
@@ -34,6 +34,10 @@ and run it.
   (Windows Credential Manager, macOS Keychain, Secret Service on Linux),
   never to a file. **Test connection** checks a session before you save it.
   Sessions can be put in folders, such as Production and Tests.
+- **Import from HeidiSQL**: the sessions of HeidiSQL (from the registry
+  or a portable copy's `portable_settings.txt`) come with their folders,
+  TLS and SSH tunnel; their passwords too if you choose, into the system
+  password store.
 - **SSH tunnel**: a session can reach its database through an SSH server,
   logging in with a password, a private key (with or without a
   passphrase) or an SSH agent (ssh-agent, the OpenSSH agent of Windows,
@@ -154,16 +158,25 @@ and run it.
 
 | Database | Versions | Status |
 |---|---|---|
-| MariaDB | 10.6 and newer | Supported |
-| MySQL | 8.0 and newer | Supported |
-| PostgreSQL | — | Planned |
-| SQLite | — | Planned |
+| MariaDB | 10.6, 10.11, 11.4, 11.8 | Supported |
+| MySQL | 8.0, 8.4, 9 | Supported |
+| PostgreSQL | 13 to 19, with PostGIS, pgvector and TimescaleDB | Supported |
+| SQLite | 3 (built in) | Supported |
 | MS SQL Server | — | Planned |
 | Firebird / InterBase | — | Planned |
 
 SondaSQL tells MariaDB and MySQL apart by the server version and uses the
 right statements for each. TLS connections use rustls, so no OpenSSL is
 needed.
+
+The integration tests run against each of these versions. PostgreSQL
+shows databases, their schemas and the objects in them; one
+session reaches every database of the server. Views (also materialized),
+functions, procedures and triggers have their editors, roles their user
+manager. SQLite opens a database file (or makes a new one); SQLite itself
+is built into SondaSQL. As SQLite changes little of a table in place, the
+table designer rebuilds the table for other changes, in one transaction,
+keeping its rows.
 
 ## Requirements
 
@@ -358,6 +371,8 @@ The workspace has these crates:
 |---|---|
 | `sondasql-core` | Everything that is not user interface: the `Driver` interface, settings, sessions, passwords, history, export, texts and the background worker |
 | `sondasql-mysql` | MariaDB and MySQL driver |
+| `sondasql-postgres` | PostgreSQL driver |
+| `sondasql-sqlite` | SQLite driver, with SQLite built in |
 | `sondasql` | The desktop application (`src-tauri/`): a thin layer of [Tauri 2](https://tauri.app) commands over `sondasql-core`; its user interface is in `ui/` (React, TypeScript, Tailwind CSS) |
 
 The application only knows `sondasql-core`. A new database is a new crate
@@ -366,17 +381,21 @@ The application only knows `sondasql-core`. A new database is a new crate
 ## Development
 
 Test databases come from [DBDock](https://github.com/Pascold/DBDock), which
-starts MariaDB and MySQL in Docker with one click. With its default settings:
+starts MariaDB, MySQL and PostgreSQL in Docker with one click. With its
+default settings:
 
 | Database | Port | Database | User / password |
 |---|---|---|---|
 | MariaDB | 3306 | `testdb` | `tester` / `tester123` |
 | MySQL | 3307 | `testdb` | `tester` / `tester123` |
+| PostgreSQL | 5432 | `testdb` | `tester` / `tester123` |
 
 Unit tests run without a database: `npm run build`, then
 `cargo test --workspace`. The integration tests of
 `sondasql-mysql` need both DBDock databases running and are started with
-`cargo test -p sondasql-mysql -- --ignored`. They read the ports and the
+`cargo test -p sondasql-mysql -- --ignored`, those of `sondasql-postgres`
+with `cargo test -p sondasql-postgres -- --ignored`. The SQLite tests need
+no server. They read the ports and the
 credentials from DBDock's `config.toml`, so changed DBDock settings work
 too. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
@@ -399,9 +418,10 @@ too. See [CONTRIBUTING.md](CONTRIBUTING.md).
 - [x] Table designer, editors for views, routines and triggers
 - [x] Users and privileges, table maintenance, finding text
 - [x] SSH tunnel, import of CSV files
+- [x] PostgreSQL and SQLite, import of HeidiSQL sessions
 
 
-Later: PostgreSQL, SQLite, MS SQL Server, Firebird / InterBase, MongoDB,
+Later: MS SQL Server, Firebird / InterBase, MongoDB,
 Redis.
 
 ## Contributing

@@ -8,6 +8,7 @@ import {
   Download,
   Eraser,
   Eye,
+  FolderTree,
   FunctionSquare,
   Gauge,
   Loader2,
@@ -28,6 +29,7 @@ import {
   Zap,
 } from "lucide-react";
 import { useEffect, type ReactNode } from "react";
+import { useShallow } from "zustand/react/shallow";
 
 import {
   ContextMenu,
@@ -48,6 +50,7 @@ import { connectionOf, nodeKey, useConnections, type Connection, type DatabaseNo
 import { SessionMark } from "@/components/shell/SessionMark";
 import { disconnect } from "@/components/shell/UnsavedDialogs";
 import { useApp } from "@/stores/app";
+import { useDriver } from "@/stores/drivers";
 import { useTabs } from "@/stores/tabs";
 import { openQueryTemplate } from "@/stores/tools";
 
@@ -87,6 +90,7 @@ function ConnectionNode({ connection }: { connection: Connection }) {
   const node: Node = { kind: "server", conn: connection.id };
   const state = useNode(node);
   const refresh = useConnections((s) => s.refresh);
+  const driver = useDriver(connection.id);
   return (
     <>
       <ContextMenu>
@@ -115,28 +119,38 @@ function ConnectionNode({ connection }: { connection: Connection }) {
             <Upload />
             {t("import.menu")}
           </ContextMenuItem>
-          <ContextMenuItem onSelect={() => useTabs.getState().openProcesses(connection.id)}>
-            <Activity />
-            {t("processes.menu")}
-          </ContextMenuItem>
-          <ContextMenuItem onSelect={() => useTabs.getState().openVariables(connection.id)}>
-            <Gauge />
-            {t("variables.menu")}
-          </ContextMenuItem>
-          <ContextMenuItem onSelect={() => useTabs.getState().openUsers(connection.id)}>
-            <UsersRound />
-            {t("users.menu")}
-          </ContextMenuItem>
-          <ContextMenuSeparator />
-          <ContextMenuItem
-            disabled={readOnly}
-            onSelect={() =>
-              useApp.setState({ operation: { conn: connection.id, operation: { kind: "createDatabase", database: "" } } })
-            }
-          >
-            <DatabaseZap />
-            {t("operation.menu_createDatabase")}
-          </ContextMenuItem>
+          {(!driver || driver.processes) && (
+            <ContextMenuItem onSelect={() => useTabs.getState().openProcesses(connection.id)}>
+              <Activity />
+              {t("processes.menu")}
+            </ContextMenuItem>
+          )}
+          {(!driver || driver.variables) && (
+            <ContextMenuItem onSelect={() => useTabs.getState().openVariables(connection.id)}>
+              <Gauge />
+              {t("variables.menu")}
+            </ContextMenuItem>
+          )}
+          {(!driver || driver.users) && (
+            <ContextMenuItem onSelect={() => useTabs.getState().openUsers(connection.id)}>
+              <UsersRound />
+              {t("users.menu")}
+            </ContextMenuItem>
+          )}
+          {(!driver || driver.createsDatabases) && (
+            <>
+              <ContextMenuSeparator />
+              <ContextMenuItem
+                disabled={readOnly}
+                onSelect={() =>
+                  useApp.setState({ operation: { conn: connection.id, operation: { kind: "createDatabase", database: "" } } })
+                }
+              >
+                <DatabaseZap />
+                {t("operation.menu_createDatabase")}
+              </ContextMenuItem>
+            </>
+          )}
           <ContextMenuSeparator />
           <ContextMenuItem onSelect={() => disconnect(connection.id)}>
             <Unplug />
@@ -147,9 +161,9 @@ function ConnectionNode({ connection }: { connection: Connection }) {
       {state.expanded && (
         <Children loadable={connection.databases} depth={1}>
           {(databases) =>
-            databases.map((database) => (
-              <DatabaseRow key={database.name} conn={connection.id} database={database} />
-            ))
+            databases
+              .filter((database) => !database.parent)
+              .map((database) => <DatabaseRow key={database.name} conn={connection.id} database={database} />)
           }
         </Children>
       )}
@@ -157,22 +171,50 @@ function ConnectionNode({ connection }: { connection: Connection }) {
   );
 }
 
-function DatabaseRow({ conn, database }: { conn: number; database: DatabaseNode }) {
+function DatabaseRow({ conn, database, depth = 1 }: { conn: number; database: DatabaseNode; depth?: number }) {
   const { t } = useI18n();
   const readOnly = useConnections((s) => connectionOf(s.list, conn)?.session.read_only ?? false);
+  const driver = useDriver(conn);
   const node: Node = { kind: "database", conn, database: database.name };
   const state = useNode(node);
   const refresh = useConnections((s) => s.refresh);
+  // A database of PostgreSQL holds schemas, which hold the objects.
+  const withSchemas = !!driver?.schemas && !database.parent;
+  const children = useConnections(
+    useShallow((s) => {
+      const c = connectionOf(s.list, conn);
+      return withSchemas && c?.databases.state === "loaded"
+        ? c.databases.value.filter((d) => d.parent === database.name)
+        : [];
+    }),
+  );
   // An open database whose list was dropped (F5 on the server) loads it again.
-  const reload = state.expanded && database.objects.state === "idle";
+  const reload = state.expanded && (withSchemas ? !database.schemas || database.schemas.state === "idle" : database.objects.state === "idle");
   useEffect(() => {
-    if (reload) useConnections.getState().loadObjects(conn, database.name);
-  }, [reload, conn, database.name]);
+    if (!reload) return;
+    if (withSchemas) useConnections.getState().loadSchemas(conn, database.name);
+    else useConnections.getState().loadObjects(conn, database.name);
+  }, [reload, withSchemas, conn, database.name]);
+  const kinds = (driver?.objectKinds ?? ["view", "procedure", "function", "trigger", "event"]).filter((k) => k !== "table");
+  const maintenance = driver ? driver.maintenance.length > 0 : true;
+  const createsDatabases = driver?.createsDatabases ?? true;
+  const label = database.label ?? database.name;
   return (
     <>
       <ContextMenu>
         <ContextMenuTrigger asChild>
-          <Row depth={1} {...state} icon={<Database className="size-3.5 text-muted-foreground" />} label={database.name} />
+          <Row
+            depth={depth}
+            {...state}
+            icon={
+              database.parent ? (
+                <FolderTree className="size-3.5 text-muted-foreground" />
+              ) : (
+                <Database className="size-3.5 text-muted-foreground" />
+              )
+            }
+            label={label}
+          />
         </ContextMenuTrigger>
         <ContextMenuContent>
           <ContextMenuItem onSelect={() => refresh(node)}>
@@ -180,69 +222,86 @@ function DatabaseRow({ conn, database }: { conn: number; database: DatabaseNode 
             {t("menu.refresh")}
             <ContextMenuShortcut>F5</ContextMenuShortcut>
           </ContextMenuItem>
-          <ContextMenuSeparator />
-          <ContextMenuItem onSelect={() => useApp.setState({ objectExport: { conn, database: database.name } })}>
-            <Download />
-            {t("dump.menu_database")}
-          </ContextMenuItem>
-          <ContextMenuItem disabled={readOnly} onSelect={() => useApp.setState({ importTarget: { conn, database: database.name } })}>
-            <Upload />
-            {t("import.menu")}
-          </ContextMenuItem>
-          <ContextMenuItem onSelect={() => useTabs.getState().openSearch(conn, database.name)}>
-            <Search />
-            {t("search.menu")}
-          </ContextMenuItem>
-          <ContextMenuItem
-            disabled={readOnly}
-            onSelect={() => useApp.setState({ maintenance: { conn, database: database.name, tables: [] } })}
-          >
-            <Wrench />
-            {t("maintenance.menu")}
-          </ContextMenuItem>
-          <ContextMenuSeparator />
-          <ContextMenuSub>
-            <ContextMenuSubTrigger disabled={readOnly}>
-              <Plus />
-              {t("objects.menu_new")}
-            </ContextMenuSubTrigger>
-            <ContextMenuSubContent>
-              <ContextMenuItem onSelect={() => useTabs.getState().openNewTable(conn, database.name)}>
-                <TableProperties />
-                {t("design.menu_new_table")}
+          {!withSchemas && (
+            <>
+              <ContextMenuSeparator />
+              <ContextMenuItem onSelect={() => useApp.setState({ objectExport: { conn, database: database.name } })}>
+                <Download />
+                {t("dump.menu_database")}
               </ContextMenuItem>
-              {(["view", "procedure", "function", "trigger", "event"] as const).map((kind) => (
-                <ContextMenuItem key={kind} onSelect={() => useTabs.getState().openNewObject(conn, database.name, kind)}>
-                  {OBJECT_ICONS[kind]}
-                  {t(`objects.menu_new_${kind}`)}
+              <ContextMenuItem disabled={readOnly} onSelect={() => useApp.setState({ importTarget: { conn, database: database.name } })}>
+                <Upload />
+                {t("import.menu")}
+              </ContextMenuItem>
+              <ContextMenuItem onSelect={() => useTabs.getState().openSearch(conn, database.name)}>
+                <Search />
+                {t("search.menu")}
+              </ContextMenuItem>
+              {maintenance && (
+                <ContextMenuItem
+                  disabled={readOnly}
+                  onSelect={() => useApp.setState({ maintenance: { conn, database: database.name, tables: [] } })}
+                >
+                  <Wrench />
+                  {t("maintenance.menu")}
                 </ContextMenuItem>
-              ))}
-            </ContextMenuSubContent>
-          </ContextMenuSub>
-          <ContextMenuItem
-            disabled={readOnly}
-            onSelect={() => useApp.setState({ operation: { conn, operation: { kind: "createDatabase", database: "" } } })}
-          >
-            <DatabaseZap />
-            {t("operation.menu_createDatabase")}
-          </ContextMenuItem>
-          <ContextMenuItem
-            variant="destructive"
-            disabled={readOnly}
-            onSelect={() =>
-              useApp.setState({ operation: { conn, operation: { kind: "dropDatabase", database: database.name } } })
-            }
-          >
-            <Trash2 />
-            {t("operation.menu_dropDatabase")}
-          </ContextMenuItem>
+              )}
+              <ContextMenuSeparator />
+              <ContextMenuSub>
+                <ContextMenuSubTrigger disabled={readOnly}>
+                  <Plus />
+                  {t("objects.menu_new")}
+                </ContextMenuSubTrigger>
+                <ContextMenuSubContent>
+                  <ContextMenuItem onSelect={() => useTabs.getState().openNewTable(conn, database.name)}>
+                    <TableProperties />
+                    {t("design.menu_new_table")}
+                  </ContextMenuItem>
+                  {kinds.map((kind) => (
+                    <ContextMenuItem key={kind} onSelect={() => useTabs.getState().openNewObject(conn, database.name, kind)}>
+                      {OBJECT_ICONS[kind]}
+                      {t(`objects.menu_new_${kind}`)}
+                    </ContextMenuItem>
+                  ))}
+                </ContextMenuSubContent>
+              </ContextMenuSub>
+            </>
+          )}
+          {createsDatabases && !database.parent && (
+            <>
+              <ContextMenuItem
+                disabled={readOnly}
+                onSelect={() => useApp.setState({ operation: { conn, operation: { kind: "createDatabase", database: "" } } })}
+              >
+                <DatabaseZap />
+                {t("operation.menu_createDatabase")}
+              </ContextMenuItem>
+              <ContextMenuItem
+                variant="destructive"
+                disabled={readOnly}
+                onSelect={() =>
+                  useApp.setState({ operation: { conn, operation: { kind: "dropDatabase", database: database.name } } })
+                }
+              >
+                <Trash2 />
+                {t("operation.menu_dropDatabase")}
+              </ContextMenuItem>
+            </>
+          )}
         </ContextMenuContent>
       </ContextMenu>
-      {state.expanded && (
-        <Children loadable={database.objects} depth={2}>
+      {state.expanded && withSchemas && (
+        <Children loadable={database.schemas ?? { state: "idle" }} depth={depth + 1}>
+          {() =>
+            children.map((schema) => <DatabaseRow key={schema.name} conn={conn} database={schema} depth={depth + 1} />)
+          }
+        </Children>
+      )}
+      {state.expanded && !withSchemas && (
+        <Children loadable={database.objects} depth={depth + 1}>
           {(objects) =>
             objects.length === 0 ? (
-              <p className="py-0.5 italic text-muted-foreground" style={{ paddingLeft: indent(2) + 18 }}>
+              <p className="py-0.5 italic text-muted-foreground" style={{ paddingLeft: indent(depth + 1) + 18 }}>
                 {t("tree.empty")}
               </p>
             ) : (
@@ -250,6 +309,7 @@ function DatabaseRow({ conn, database }: { conn: number; database: DatabaseNode 
                 <ObjectRow
                   key={`${object.kind}/${object.name}`}
                   node={{ kind: "object", conn, database: database.name, object }}
+                  depth={depth + 1}
                 />
               ))
             )
@@ -279,14 +339,15 @@ export const KIND_KEYS: Record<ObjectKind, string> = {
   event: "tree.event",
 };
 
-function ObjectRow({ node }: { node: Extract<Node, { kind: "object" }> }) {
+function ObjectRow({ node, depth = 2 }: { node: Extract<Node, { kind: "object" }>; depth?: number }) {
   const { t } = useI18n();
   const readOnly = useConnections((s) => connectionOf(s.list, node.conn)?.session.read_only ?? false);
+  const driver = useDriver(node.conn);
   const state = useNode(node);
   const kind = node.object.kind;
   const row = (
     <Row
-      depth={2}
+      depth={depth}
       {...state}
       leaf
       icon={OBJECT_ICONS[kind]}
@@ -371,17 +432,21 @@ function ObjectRow({ node }: { node: Extract<Node, { kind: "object" }> }) {
               <Upload />
               {t("csv.menu")}
             </ContextMenuItem>
-            <ContextMenuItem
-              disabled={readOnly}
-              onSelect={() => useApp.setState({ maintenance: { conn, database, tables: [name] } })}
-            >
-              <Wrench />
-              {t("maintenance.menu")}
-            </ContextMenuItem>
-            <ContextMenuItem disabled={readOnly} onSelect={() => useTabs.getState().openNewObject(conn, database, "trigger", name)}>
-              <Zap />
-              {t("objects.menu_new_trigger")}
-            </ContextMenuItem>
+            {(!driver || driver.maintenance.length > 0) && (
+              <ContextMenuItem
+                disabled={readOnly}
+                onSelect={() => useApp.setState({ maintenance: { conn, database, tables: [name] } })}
+              >
+                <Wrench />
+                {t("maintenance.menu")}
+              </ContextMenuItem>
+            )}
+            {(!driver || driver.objectKinds.includes("trigger")) && (
+              <ContextMenuItem disabled={readOnly} onSelect={() => useTabs.getState().openNewObject(conn, database, "trigger", name)}>
+                <Zap />
+                {t("objects.menu_new_trigger")}
+              </ContextMenuItem>
+            )}
             <ContextMenuSeparator />
             <ContextMenuItem
               variant="destructive"

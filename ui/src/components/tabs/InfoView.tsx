@@ -5,6 +5,7 @@ import { KIND_KEYS } from "@/components/tree/ObjectTree";
 import { useI18n } from "@/lib/i18n";
 import { serverLabel, type DbObject, type ObjectKind, type TlsMode } from "@/lib/worker";
 import { connectionOf, useConnections, type Connection, type Node } from "@/stores/connections";
+import { useDriver } from "@/stores/drivers";
 
 const TLS_KEYS: Record<TlsMode, string> = {
   disabled: "tree.tls_off",
@@ -29,15 +30,27 @@ export function InfoView({ node }: { node: Node }) {
 function ServerInfo({ connection }: { connection: Connection }) {
   const { t } = useI18n();
   const { session, info, databases } = connection;
+  // A file (SQLite) has no address, user or encryption.
+  const file = useDriver(connection.id)?.kind === "file";
   const count =
-    databases.state === "loaded" ? String(databases.value.length) : databases.state === "failed" ? "–" : "…";
+    databases.state === "loaded"
+      ? String(databases.value.filter((d) => !d.parent).length)
+      : databases.state === "failed"
+        ? "–"
+        : "…";
   return (
     <Page icon={<Server className="size-5 text-primary" />} title={session.name}>
       <Detail label={t("tree.server")}>{serverLabel(info)}</Detail>
       <Detail label={t("tree.version_string")}>{info.versionString}</Detail>
-      <Detail label={t("tree.address")}>{connection.address}</Detail>
-      <Detail label={t("tree.user")}>{session.user}</Detail>
-      <Detail label={t("tree.tls")}>{t(TLS_KEYS[connection.tls])}</Detail>
+      {file ? (
+        <Detail label={t("tree.file")}>{session.host}</Detail>
+      ) : (
+        <>
+          <Detail label={t("tree.address")}>{connection.address}</Detail>
+          <Detail label={t("tree.user")}>{session.user}</Detail>
+          <Detail label={t("tree.tls")}>{t(TLS_KEYS[connection.tls])}</Detail>
+        </>
+      )}
       <Detail label={t("tree.databases")}>{count}</Detail>
     </Page>
   );

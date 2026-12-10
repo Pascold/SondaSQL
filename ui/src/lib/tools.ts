@@ -16,7 +16,7 @@ export type Operation =
   | { kind: "dropView"; database: string; view: string }
   | { kind: "renameTable"; database: string; table: string; name: string }
   /** A copy of `table`; `columns` are the ones whose values are copied. */
-  | { kind: "copyTable"; database: string; table: string; name: string; data: boolean; columns: string[] }
+  | { kind: "copyTable"; database: string; table: string; name: string; data: boolean; columns: string[]; create?: string }
   | { kind: "dropRoutine"; database: string; name: string; function: boolean }
   | { kind: "dropTrigger"; database: string; name: string }
   | { kind: "dropEvent"; database: string; name: string };
@@ -28,7 +28,7 @@ export interface OperationPlan {
 }
 
 export const toolsApi = {
-  format: (text: string) => invoke<string>("format_sql", { text }),
+  format: (text: string, driver: string | null) => invoke<string>("format_sql", { text, driver }),
   queryTemplate: (driver: string, table: string, columns: ColumnInfo[], primaryKey: string[] | null, kind: QueryKind) =>
     invoke<string>("query_template", { driver, table, columns, primaryKey, kind }),
   operation: (driver: string, operation: Operation) => invoke<OperationPlan>("operation_statement", { driver, operation }),

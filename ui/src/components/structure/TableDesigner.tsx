@@ -21,6 +21,9 @@ import { OptionsSection } from "./DesignerOptions";
 /** Data types, engines and collations offered by the designer. */
 export interface Choices {
   types: string[];
+  /** Engines, character sets and unsigned numbers (MariaDB, MySQL). */
+  tableOptions: boolean;
+  comments: boolean;
   engines: string[];
   /** Collation → its character set. */
   collations: Map<string, string>;
@@ -50,6 +53,8 @@ function loadChoices(conn: number, driver: string): Promise<Choices> {
       const [engines, collations] = await Promise.all([read(lists.engines), read(lists.collations)]);
       return {
         types: lists.types,
+        tableOptions: lists.tableOptions,
+        comments: lists.comments,
         engines: engines.filter((e) => (e.support ?? "").toUpperCase() !== "NO").map((e) => e.engine).sort(),
         collations: new Map(collations.map((c): [string, string] => [c.collation, c.charset]).sort()),
       };
@@ -79,7 +84,7 @@ export function TableDesigner({ tab, conn, database, table, onSaved }: Props) {
   const connection = useConnections((s) => connectionOf(s.list, conn));
   const readOnly = connection?.session.read_only ?? false;
   const driver = connection?.session.driver;
-  const [choices, setChoices] = useState<Choices>({ types: [], engines: [], collations: new Map() });
+  const [choices, setChoices] = useState<Choices>({ types: [], tableOptions: false, comments: true, engines: [], collations: new Map() });
 
   useEffect(() => {
     useDesigner.getState().open(tab, conn, database, table);

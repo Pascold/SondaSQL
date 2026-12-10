@@ -1,7 +1,7 @@
 // The session commands of the Rust side.
 import { invoke } from "@tauri-apps/api/core";
 
-import type { ConnId, RequestId, TlsMode } from "./worker";
+import type { ConnId, ObjectKind, RequestId, TlsMode } from "./worker";
 
 /** A saved connection; the names follow `config.toml`. */
 export interface Session {
@@ -41,16 +41,49 @@ export interface SshSession {
 
 export const NO_SSH: SshSession = { enabled: false, host: "", port: 22, user: "", auth: "password", key_file: "", host_key: "" };
 
+/** Where HeidiSQL keeps its sessions. */
+export type HeidiSource = { kind: "registry" } | { kind: "file"; path: string };
+
+/** A session of HeidiSQL; without `session` its database type is not one
+ *  SondaSQL has (named in `kind`). */
+export interface HeidiFound {
+  index: number;
+  name: string;
+  folder: string;
+  session: Session | null;
+  kind: string;
+  hasPassword: boolean;
+}
+
 /** The key an SSH server shows. */
 export interface HostKey {
   algorithm: string;
   fingerprint: string;
 }
 
+export type SqlSyntax = "mySql" | "postgres" | "sqlite";
+export type MaintenanceKindName = "analyze" | "check" | "optimize" | "repair";
+
+/** A database type and what it offers. */
 export interface DriverInfo {
   id: string;
   name: string;
   defaultPort: number;
+  /** A server, or a file whose path is the session's host. */
+  kind: "server" | "file";
+  /** Databases have schemas, shown between them and their objects. */
+  schemas: boolean;
+  objectKinds: ObjectKind[];
+  createsDatabases: boolean;
+  syntax: SqlSyntax;
+  users: boolean;
+  /** Accounts have a host. */
+  hosts: boolean;
+  processes: boolean;
+  variables: boolean;
+  maintenance: MaintenanceKindName[];
+  /** Engines, character sets and unsigned numbers. */
+  tableOptions: boolean;
 }
 
 /** The session form: the port as typed. */
@@ -86,6 +119,12 @@ export const sessionsApi = {
   sshHostKey: (request: RequestId, host: string, port: number) => invoke<void>("ssh_host_key", { request, host, port }),
   trustSshKey: (id: string, hostKey: string) => invoke<void>("trust_ssh_key", { id, hostKey }),
   pickSshKey: () => invoke<string | null>("pick_ssh_key"),
+  heidisqlSessions: (source: HeidiSource) => invoke<HeidiFound[]>("heidisql_sessions", { source }),
+  pickHeidisqlFile: () => invoke<string | null>("pick_heidisql_file"),
+  importHeidisql: (source: HeidiSource, picks: number[], passwords: boolean) =>
+    invoke<Session[]>("import_heidisql", { source, picks, passwords }),
+  /** An existing database file, or with `create` a new one. */
+  pickDatabaseFile: (create: boolean) => invoke<string | null>("pick_database_file", { create }),
   test: (request: RequestId, form: SessionForm) => invoke<void>("test_session", { request, form }),
   connect: (conn: ConnId, id: string, password: string, sshSecret: string) =>
     invoke<ConnectionDescription>("connect_session", { conn, id, password, sshSecret }),

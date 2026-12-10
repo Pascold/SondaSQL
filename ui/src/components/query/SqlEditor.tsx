@@ -6,7 +6,7 @@ import {
   type CompletionResult,
 } from "@codemirror/autocomplete";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
-import { MySQL, sql } from "@codemirror/lang-sql";
+import { sql } from "@codemirror/lang-sql";
 import { bracketMatching, HighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { highlightSelectionMatches, searchKeymap } from "@codemirror/search";
 import { Compartment, EditorState, Prec, StateEffect, StateField } from "@codemirror/state";
@@ -25,6 +25,7 @@ import { tags } from "@lezer/highlight";
 import { useEffect, useRef } from "react";
 
 import type { RunMode } from "@/lib/queries";
+import { useDialect } from "./syntax";
 
 export interface SqlEditorProps {
   value: string;
@@ -143,6 +144,9 @@ const errorLineField = StateField.define<DecorationSet>({
  *  completion of names. */
 export function SqlEditor(props: SqlEditorProps) {
   const host = useRef<HTMLDivElement>(null);
+  const dialect = useDialect();
+  const dialectRef = useRef(dialect);
+  dialectRef.current = dialect;
   const language = useRef(new Compartment());
   const view = useRef<EditorView | null>(null);
   // The handlers change with every render; the editor calls the latest.
@@ -179,7 +183,7 @@ export function SqlEditor(props: SqlEditorProps) {
         drawSelection(),
         bracketMatching(),
         highlightSelectionMatches(),
-        sql({ dialect: MySQL }),
+        sql({ dialect: dialectRef.current }),
         syntaxHighlighting(highlight),
         autocompletion({ override: [source], icons: false }),
         keymap.of([...completionKeymap, ...searchKeymap, ...historyKeymap, ...defaultKeymap, indentWithTab]),

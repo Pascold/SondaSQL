@@ -66,7 +66,8 @@ export async function formatQuery(id: string) {
   const whole = from === to;
   const part = whole ? tab.text : tab.text.slice(from, to);
   try {
-    const formatted = await toolsApi.format(part);
+    const driver = connectionOf(useConnections.getState().list, tab.conn)?.session.driver ?? null;
+    const formatted = await toolsApi.format(part, driver);
     const now = useQueries.getState().tabs[id];
     // Typed while formatting: the newer text stays.
     if (!now || now.text !== tab.text || formatted === part) return;

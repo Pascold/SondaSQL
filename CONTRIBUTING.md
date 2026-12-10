@@ -52,12 +52,14 @@ exists.
 
 The integration tests and manual testing use databases started by
 [DBDock](https://github.com/Pascold/DBDock). Start its **MariaDB** (port
-3306) and **MySQL** (port 3307) databases with the default settings
-(database `testdb`, user `tester`, password `tester123`), then:
+3306), **MySQL** (port 3307) and **PostgreSQL** (port 5432) databases with
+the default settings (database `testdb`, user `tester`, password
+`tester123`), then:
 
 ```sh
 cargo test --workspace                       # unit tests, no database needed
 cargo test -p sondasql-mysql -- --ignored    # integration tests against DBDock
+cargo test -p sondasql-postgres -- --ignored # the same for PostgreSQL
 ```
 
 The integration tests read the ports and credentials from DBDock's

@@ -12,6 +12,7 @@ import { exportsApi, type DumpContent, type ExportJob } from "@/lib/results";
 import { cn } from "@/lib/utils";
 import { onWorkerEvent, requestId, type ExportProgress } from "@/lib/worker";
 import { useApp } from "@/stores/app";
+import { useDriver } from "@/stores/drivers";
 import { connectionOf, useConnections } from "@/stores/connections";
 
 type Running = { request: number; path: string; progress: ExportProgress | null };
@@ -36,6 +37,9 @@ export function ObjectExportDialog() {
   const [routines, setRoutines] = useState(true);
   const [dropObjects, setDropObjects] = useState(true);
   const [createDatabase, setCreateDatabase] = useState(false);
+  // Only databases a script can make and switch to (not PostgreSQL schemas
+  // or SQLite files).
+  const driverInfo = useDriver(target?.conn);
   const [rowsPerInsert, setRowsPerInsert] = useState(100);
   const [running, setRunning] = useState<Running | null>(null);
   const [outcome, setOutcome] = useState<Outcome | null>(null);
@@ -212,7 +216,9 @@ export function ObjectExportDialog() {
                   <Check checked={routines} onChange={setRoutines} disabled={content === "data"} label={t("dump.routines")} />
                 )}
                 <Check checked={dropObjects} onChange={setDropObjects} disabled={content === "data"} label={t("dump.drop")} />
-                <Check checked={createDatabase} onChange={setCreateDatabase} label={t("dump.create_database")} />
+                {(!driverInfo || (driverInfo.createsDatabases && !driverInfo.schemas)) && (
+                  <Check checked={createDatabase} onChange={setCreateDatabase} label={t("dump.create_database")} />
+                )}
               </div>
 
               <Label htmlFor="dump-rows">{t("export.rows_per_insert")}</Label>

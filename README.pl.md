@@ -4,7 +4,7 @@
 
 # SondaSQL
 
-**Lekki, szybki klient baz danych MariaDB i MySQL.**
+**Lekki, szybki klient baz danych MariaDB, MySQL, PostgreSQL i SQLite.**
 
 [English](README.md) | Polski
 
@@ -34,6 +34,9 @@ oglądasz jej dane albo piszesz SQL i go uruchamiasz.
   (Menedżer poświadczeń Windows, pęk kluczy macOS, Secret Service na
   Linuksie), nigdy do pliku. **Testuj połączenie** sprawdza sesję przed
   zapisaniem. Sesje można układać w foldery, np. Produkcja i Testy.
+- **Import z HeidiSQL**: sesje HeidiSQL (z rejestru albo z pliku
+  `portable_settings.txt` wersji przenośnej) przychodzą z folderami, TLS
+  i tunelem SSH; na życzenie także hasła, do systemowego magazynu haseł.
 - **Tunel SSH**: sesja może łączyć się z bazą przez serwer SSH, logując
   się hasłem, kluczem prywatnym (z hasłem klucza albo bez) albo agentem
   SSH (ssh-agent, agent OpenSSH w Windows, Pageant). Pierwsze połączenie
@@ -158,16 +161,25 @@ oglądasz jej dane albo piszesz SQL i go uruchamiasz.
 
 | Baza | Wersje | Status |
 |---|---|---|
-| MariaDB | 10.6 i nowsze | Obsługiwana |
-| MySQL | 8.0 i nowsze | Obsługiwana |
-| PostgreSQL | — | Planowana |
-| SQLite | — | Planowana |
+| MariaDB | 10.6, 10.11, 11.4, 11.8 | Obsługiwana |
+| MySQL | 8.0, 8.4, 9 | Obsługiwana |
+| PostgreSQL | 13–19, z PostGIS, pgvector i TimescaleDB | Obsługiwana |
+| SQLite | 3 (wbudowana) | Obsługiwana |
 | MS SQL Server | — | Planowana |
 | Firebird / InterBase | — | Planowana |
 
 SondaSQL rozróżnia MariaDB i MySQL po wersji serwera i używa właściwych
 poleceń dla każdej z nich. Połączenia TLS korzystają z rustls, więc OpenSSL
 nie jest potrzebny.
+
+Testy integracyjne przechodzą na każdej z tych wersji. PostgreSQL
+pokazuje bazy, ich schematy i obiekty w nich; jedna sesja
+sięga do wszystkich baz serwera. Widoki (także zmaterializowane), funkcje,
+procedury i wyzwalacze mają swoje edytory, a role menedżer użytkowników.
+SQLite otwiera plik bazy (albo tworzy nowy); samo SQLite jest wbudowane w
+SondaSQL. Ponieważ SQLite zmienia w tabeli niewiele na miejscu, projektant
+przy innych zmianach przebudowuje tabelę w jednej transakcji, zachowując
+jej wiersze.
 
 ## Wymagania
 
@@ -367,6 +379,8 @@ Workspace ma takie crate'y:
 |---|---|
 | `sondasql-core` | Wszystko poza interfejsem: interfejs `Driver`, ustawienia, sesje, hasła, historia, eksport, teksty i worker działający w tle |
 | `sondasql-mysql` | Sterownik MariaDB i MySQL |
+| `sondasql-postgres` | Sterownik PostgreSQL |
+| `sondasql-sqlite` | Sterownik SQLite z wbudowanym SQLite |
 | `sondasql` | Aplikacja desktopowa (`src-tauri/`): cienka warstwa komend [Tauri 2](https://tauri.app) nad `sondasql-core`; jej interfejs jest w `ui/` (React, TypeScript, Tailwind CSS) |
 
 Aplikacja zna tylko `sondasql-core`. Nowa baza to nowy crate
@@ -375,18 +389,21 @@ Aplikacja zna tylko `sondasql-core`. Nowa baza to nowy crate
 ## Rozwój
 
 Bazy testowe pochodzą z [DBDock](https://github.com/Pascold/DBDock), który
-uruchamia MariaDB i MySQL w Dockerze jednym kliknięciem. Przy jego
-domyślnych ustawieniach:
+uruchamia MariaDB, MySQL i PostgreSQL w Dockerze jednym kliknięciem. Przy
+jego domyślnych ustawieniach:
 
 | Baza | Port | Baza danych | Użytkownik / hasło |
 |---|---|---|---|
 | MariaDB | 3306 | `testdb` | `tester` / `tester123` |
 | MySQL | 3307 | `testdb` | `tester` / `tester123` |
+| PostgreSQL | 5432 | `testdb` | `tester` / `tester123` |
 
 Testy jednostkowe działają bez bazy: `npm run build`, potem
 `cargo test --workspace`. Testy integracyjne `sondasql-mysql` potrzebują
 obu działających baz DBDock i uruchamia się je przez
-`cargo test -p sondasql-mysql -- --ignored`. Odczytują porty i dane
+`cargo test -p sondasql-mysql -- --ignored`, a testy `sondasql-postgres`
+przez `cargo test -p sondasql-postgres -- --ignored`. Testy SQLite nie
+potrzebują serwera. Odczytują porty i dane
 logowania z `config.toml` DBDock, więc zmienione ustawienia DBDock też
 działają. Zobacz [CONTRIBUTING.md](CONTRIBUTING.md).
 
@@ -409,8 +426,9 @@ działają. Zobacz [CONTRIBUTING.md](CONTRIBUTING.md).
 - [x] Projektant tabel, edytory widoków, procedur i wyzwalaczy
 - [x] Użytkownicy i uprawnienia, konserwacja tabel, szukanie tekstu
 - [x] Tunel SSH, import plików CSV
+- [x] PostgreSQL i SQLite, import sesji z HeidiSQL
 
-Później: PostgreSQL, SQLite, MS SQL Server, Firebird / InterBase, MongoDB,
+Później: MS SQL Server, Firebird / InterBase, MongoDB,
 Redis.
 
 ## Współtworzenie

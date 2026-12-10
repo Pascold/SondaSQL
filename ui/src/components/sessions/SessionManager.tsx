@@ -7,6 +7,7 @@ import {
   EyeOff,
   Folder,
   FolderOpen,
+  Import,
   KeyRound,
   Loader2,
   Plug,
@@ -56,6 +57,7 @@ import {
 } from "@/lib/sessions";
 import { cn } from "@/lib/utils";
 import { SessionMark } from "@/components/shell/SessionMark";
+import { HeidiImportDialog } from "@/components/sessions/HeidiImportDialog";
 import { onWorkerEvent, requestId, serverLabel, type RequestId, type Result, type ServerInfo } from "@/lib/worker";
 import { showError, useApp } from "@/stores/app";
 import { useConnections } from "@/stores/connections";
@@ -168,6 +170,7 @@ export function SessionManager() {
   const [test, setTest] = useState<TestState>({ state: "idle" });
   const [showPassword, setShowPassword] = useState(false);
   const [showSshSecret, setShowSshSecret] = useState(false);
+  const [heidiOpen, setHeidiOpen] = useState(false);
   const [page, setPage] = useState<"general" | "ssh">("general");
   const [hostKeyQuestion, setHostKeyQuestion] = useState<HostKeyQuestion | null>(null);
   /** Requests for SSH server keys and who waits for the answer. */
@@ -423,6 +426,8 @@ export function SessionManager() {
     draft.passwordState.state !== "loading" &&
     draft.sshSecretState.state !== "loading";
   const ssh = { ...NO_SSH, ...draft?.session.ssh };
+  const driverOfDraft = drivers.find((d) => d.id === draft?.session.driver);
+  const fileBased = driverOfDraft?.kind === "file";
   const pageProblems = problems.filter((key) => isSshProblem(key) === (page === "ssh"));
 
   // Sessions by folder: those without one first, then the folders by name.
@@ -475,6 +480,15 @@ export function SessionManager() {
                   <Plus className="size-3.5" />
                   {t("sessions.new")}
                 </Button>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Button size="icon" variant="ghost" className="size-7" onClick={() => setHeidiOpen(true)}>
+                      <Import className="size-3.5" />
+                      <span className="sr-only">{t("heidisql.menu")}</span>
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent>{t("heidisql.menu")}</TooltipContent>
+                </Tooltip>
                 <Tooltip>
                   <TooltipTrigger asChild>
                     <span>
@@ -578,7 +592,7 @@ export function SessionManager() {
                 }}
               >
                 <div className="flex gap-1 border-b px-5 pt-2" role="tablist">
-                  {(["general", "ssh"] as const).map((id) => (
+                  {(fileBased ? (["general"] as const) : (["general", "ssh"] as const)).map((id) => (
                     <button
                       key={id}
                       type="button"
@@ -600,7 +614,7 @@ export function SessionManager() {
                   ))}
                 </div>
                 <div className="grid flex-1 grid-cols-[8.5rem_1fr] content-start items-center gap-x-4 gap-y-2.5 overflow-y-auto p-5">
-                  {page === "general" ? (
+                  {page === "general" || fileBased ? (
                   <>
                   <Field id="s-name" label={t("sessions.name")}>
                     <Input id="s-name" value={draft.session.name} onChange={(e) => edit({ name: e.target.value })} />
@@ -640,6 +654,35 @@ export function SessionManager() {
                       </SelectContent>
                     </Select>
                   </Field>
+                  {fileBased ? (
+                    <Field id="s-host" label={t("sessions.file")}>
+                      <div className="flex gap-2">
+                        <Input
+                          id="s-host"
+                          className="flex-1 font-mono text-xs"
+                          placeholder={t("sessions.file_hint")}
+                          value={draft.session.host}
+                          onChange={(e) => edit({ host: e.target.value })}
+                        />
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => sessionsApi.pickDatabaseFile(false).then((path) => path && edit({ host: path }), showError)}
+                        >
+                          {t("sessions.file_open")}
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => sessionsApi.pickDatabaseFile(true).then((path) => path && edit({ host: path }), showError)}
+                        >
+                          {t("sessions.file_new")}
+                        </Button>
+                      </div>
+                    </Field>
+                  ) : (
                   <Field id="s-host" label={t("sessions.host")}>
                     <div className="flex gap-2">
                       <Input
@@ -660,6 +703,9 @@ export function SessionManager() {
                       />
                     </div>
                   </Field>
+                  )}
+                  {!fileBased && (
+                  <>
                   <Field id="s-user" label={t("sessions.user")}>
                     <Input id="s-user" value={draft.session.user} onChange={(e) => edit({ user: e.target.value })} />
                   </Field>
@@ -698,7 +744,7 @@ export function SessionManager() {
                   <Field id="s-database" label={t("sessions.database")}>
                     <Input
                       id="s-database"
-                      placeholder={t("sessions.database_hint")}
+                      placeholder={t(driverOfDraft?.schemas ? "sessions.database_hint_schemas" : "sessions.database_hint")}
                       value={draft.session.database}
                       onChange={(e) => edit({ database: e.target.value })}
                     />
@@ -720,6 +766,8 @@ export function SessionManager() {
                       hint={t("sessions.tls_verify_hint")}
                     />
                   </div>
+                  </>
+                  )}
                   <Label>{t("sessions.color")}</Label>
                   <div className="flex items-center gap-1.5" role="radiogroup" aria-label={t("sessions.color")}>
                     {["", ...SESSION_COLORS].map((color) => {
@@ -964,6 +1012,20 @@ export function SessionManager() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      <HeidiImportDialog
+        open={heidiOpen}
+        onOpenChange={setHeidiOpen}
+        sessions={sessions}
+        onImported={async (made) => {
+          const list = await sessionsApi.list();
+          setSessions(list);
+          if (made[0] && !dirty) {
+            const first = list.find((s) => s.id === made[0].id);
+            if (first) selectSession(first);
+          }
+        }}
+      />
 
       {/* Trusting the key of an SSH server. */}
       <AlertDialog open={hostKeyQuestion !== null} onOpenChange={(value) => !value && hostKeyQuestion?.answer(false)}>
