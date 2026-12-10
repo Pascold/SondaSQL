@@ -164,12 +164,12 @@ pub fn import_heidisql(
     Ok(made)
 }
 
-#[cfg(test)]
+/// HeidiSQL keeps its sessions in the registry only on Windows.
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
 
     /// Reads the HeidiSQL of this computer, if there is one.
-    #[cfg(windows)]
     #[test]
     #[ignore = "needs HeidiSQL on this computer"]
     fn the_registry_is_read() {
