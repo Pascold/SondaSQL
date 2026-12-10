@@ -43,10 +43,17 @@ and run it.
   passphrase) or an SSH agent (ssh-agent, the OpenSSH agent of Windows,
   Pageant). The first connection shows the server's key fingerprint to
   trust; a server that later shows another key is refused.
-- **Object tree**: server, databases, tables, views, procedures,
-  functions, triggers and events, loaded when a node is opened. **F5** refreshes the selected
-  node. Several connections can be open at once. The server version and
-  variant (MariaDB or MySQL) are shown on connect. A click shows a node in
+- **PostgreSQL and SQLite** next to MariaDB and MySQL. PostgreSQL shows
+  the databases of a server with their schemas, from one session; SQLite
+  opens a database file or makes a new one. Menus offer only what a
+  database has (no user manager for SQLite, no events in PostgreSQL), and
+  the editor colors, splits and formats each database's SQL, such as
+  `$$` bodies of PostgreSQL functions.
+- **Object tree**: server, databases (and schemas in PostgreSQL), tables,
+  views, procedures, functions, triggers and events, loaded when a node is
+  opened. **F5** refreshes the selected node. Several connections can be
+  open at once. The server and its version (MariaDB, MySQL, PostgreSQL or
+  SQLite) are shown on connect. A click shows a node in
   a preview tab that the next click replaces; a double click keeps it.
 - **Data tab**: browse a table or view page by page (1000 rows by default,
   changeable in the settings), sort by clicking a column header, filter with
@@ -185,7 +192,8 @@ keeping its rows.
 - macOS 10.15 or newer, on Apple Silicon or Intel.
 - Linux with WebKitGTK 4.1 (`libwebkit2gtk-4.1-0` on Debian and Ubuntu,
   `webkit2gtk4.1` on Fedora).
-- A MariaDB or MySQL server you can reach over the network.
+- A MariaDB, MySQL or PostgreSQL server you can reach over the network,
+  or a SQLite database file (SQLite is built in).
 
 ## Installation
 
@@ -219,10 +227,12 @@ gh attestation verify sondasql-vX.Y.Z-windows-x86_64.exe --repo Pascold/SondaSQL
 ## Usage
 
 1. Start SondaSQL. The session manager opens.
-2. Click **New**, enter host, port, user and password, then **Test
-   connection**. Save the session.
+2. Click **New**, choose the database type and enter host, port, user and
+   password (for SQLite: the database file, or **New…** for a new one),
+   then **Test connection**. Save the session. Sessions of HeidiSQL come
+   over with the import button next to **New**.
 3. Click **Open** (or double-click the session). The tree on the left lists
-   the databases of the server; a click on a node shows its details in a
+   the databases of the server (in PostgreSQL with their schemas); a click on a node shows its details in a
    tab. **File > Disconnect** or the node's context menu closes
    the connection.
 4. Expand a database and click a table. **Data** shows its rows,

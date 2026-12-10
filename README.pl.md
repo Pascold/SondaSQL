@@ -42,11 +42,16 @@ oglądasz jej dane albo piszesz SQL i go uruchamiasz.
   SSH (ssh-agent, agent OpenSSH w Windows, Pageant). Pierwsze połączenie
   pokazuje odcisk klucza serwera do zatwierdzenia; serwer, który później
   pokaże inny klucz, zostanie odrzucony.
-- **Drzewo obiektów**: serwer, bazy, tabele, widoki, procedury, funkcje,
-  wyzwalacze i zdarzenia,
+- **PostgreSQL i SQLite** obok MariaDB i MySQL. PostgreSQL pokazuje bazy
+  serwera razem z ich schematami, w jednej sesji; SQLite otwiera plik bazy
+  albo tworzy nowy. Menu pokazują tylko to, co dana baza ma (SQLite nie ma
+  menedżera użytkowników, PostgreSQL zdarzeń), a edytor koloruje, dzieli i
+  formatuje SQL każdej bazy, np. treści `$$` funkcji PostgreSQL.
+- **Drzewo obiektów**: serwer, bazy (w PostgreSQL także schematy), tabele,
+  widoki, procedury, funkcje, wyzwalacze i zdarzenia,
   wczytywane przy otwarciu węzła. **F5** odświeża zaznaczony węzeł. Można
-  mieć otwartych kilka połączeń naraz. Po połączeniu widać wersję serwera i
-  jego wariant (MariaDB albo MySQL). Kliknięcie pokazuje węzeł w karcie
+  mieć otwartych kilka połączeń naraz. Po połączeniu widać serwer i jego
+  wersję (MariaDB, MySQL, PostgreSQL albo SQLite). Kliknięcie pokazuje węzeł w karcie
   podglądu, którą zastąpi następne kliknięcie; dwuklik ją zostawia.
 - **Karta Dane**: przeglądaj tabelę albo widok strona po stronie (domyślnie
   1000 wierszy, do zmiany w ustawieniach), sortuj kliknięciem nagłówka
@@ -188,7 +193,8 @@ jej wiersze.
 - macOS 10.15 lub nowszy, na Apple Silicon albo Intelu.
 - Linux z WebKitGTK 4.1 (`libwebkit2gtk-4.1-0` na Debianie i Ubuntu,
   `webkit2gtk4.1` na Fedorze).
-- Serwer MariaDB albo MySQL dostępny przez sieć.
+- Serwer MariaDB, MySQL albo PostgreSQL dostępny przez sieć, albo plik
+  bazy SQLite (SQLite jest wbudowane).
 
 ## Instalacja
 
@@ -224,10 +230,12 @@ gh attestation verify sondasql-vX.Y.Z-windows-x86_64.exe --repo Pascold/SondaSQL
 ## Użycie
 
 1. Uruchom SondaSQL. Otworzy się menedżer sesji.
-2. Kliknij **Nowa**, wpisz host, port, użytkownika i hasło, potem **Testuj
-   połączenie**. Zapisz sesję.
+2. Kliknij **Nowa**, wybierz typ bazy i wpisz host, port, użytkownika i
+   hasło (dla SQLite: plik bazy albo **Nowy…** dla nowego), potem **Testuj
+   połączenie**. Zapisz sesję. Sesje z HeidiSQL przeniesiesz przyciskiem
+   importu obok **Nowa**.
 3. Kliknij **Otwórz** (albo kliknij sesję dwukrotnie). Drzewo po lewej
-   pokazuje bazy serwera; kliknięcie węzła pokazuje jego szczegóły w karcie.
+   pokazuje bazy serwera (w PostgreSQL z ich schematami); kliknięcie węzła pokazuje jego szczegóły w karcie.
    **Plik > Rozłącz** albo menu kontekstowe węzła zamyka połączenie.
 4. Rozwiń bazę i kliknij tabelę. **Dane** pokazuje jej wiersze,
    **Struktura** jej kolumny, indeksy i klucze obce.
