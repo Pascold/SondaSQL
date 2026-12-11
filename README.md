@@ -50,10 +50,11 @@ and run it.
   the editor colors, splits and formats each database's SQL, such as
   `$$` bodies of PostgreSQL functions.
 - **Object tree**: server, databases (and schemas in PostgreSQL), tables,
-  views, procedures, functions, triggers and events, loaded when a node is
-  opened. **F5** refreshes the selected node. Several connections can be
-  open at once. The server and its version (MariaDB, MySQL, PostgreSQL or
-  SQLite) are shown on connect. A click shows a node in
+  views, procedures, functions, triggers and events, and in PostgreSQL
+  sequences, types and extensions, loaded when a node is opened. **F5**
+  refreshes the selected node. Several connections can be open at once,
+  each marked with the icon of its database type. The server and its
+  version (MariaDB, MySQL, PostgreSQL or SQLite) are shown on connect. A click shows a node in
   a preview tab that the next click replaces; a double click keeps it.
 - **Data tab**: browse a table or view page by page (1000 rows by default,
   changeable in the settings), sort by clicking a column header, filter with

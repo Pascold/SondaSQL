@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **PostgreSQL**: sequences, types (enums, domains, composite types and
+  ranges) and extensions in the tree, with their `CREATE` statement in
+  the Structure tab and Drop in the right-click menu. Materialized views
+  have **Refresh**.
+- Sessions show the icon of their database type in the session manager
+  and the tree; MariaDB and MySQL after the first connection.
+
+### Changed
+
+- A dump of a PostgreSQL schema starts with `CREATE EXTENSION IF NOT
+  EXISTS` for the extensions its tables use, such as PostGIS or pgvector,
+  writes its types and sequences before the tables and makes hypertables
+  of TimescaleDB again, so it goes into an empty database without steps
+  by hand.
+
+### Fixed
+
+- SQLite: a change in the table designer that rebuilds the table, such as
+  a new column type, dropped the triggers of the table. They are made
+  again in the same transaction. Such a change of a table that a view
+  reads failed.
+- PostgreSQL: dropping a function or procedure that has versions with
+  other arguments failed; Drop removes every version.
+- PostgreSQL: a foreign key to a table in another schema showed no
+  columns of that table in the table designer, and the list offered only
+  the tables of the own schema.
+- PostgreSQL: dropping a materialized view from the tree failed.
+
 ## [0.3.0] - 2026-12-10
 
 SondaSQL works with PostgreSQL and SQLite next to MariaDB and MySQL,
