@@ -72,6 +72,8 @@ export interface TableDesign {
   foreignKeys: ForeignKeyDesign[];
   options: TableOptions;
   otherDefinitions: string[];
+  /** The triggers of the table, which a rebuild makes again (SQLite). */
+  triggers?: string[];
 }
 
 export interface DesignProblem {

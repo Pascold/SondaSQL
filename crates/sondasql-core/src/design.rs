@@ -19,6 +19,10 @@ pub struct TableDesign {
     /// Parts of the table the designer does not edit, such as `CHECK`
     /// constraints, as the server wrote them; a new table keeps them.
     pub other_definitions: Vec<String>,
+    /// The statements that make the triggers of the table, where a change
+    /// that rebuilds it makes them again (SQLite).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub triggers: Vec<String>,
 }
 
 /// Options after the column list.

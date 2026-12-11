@@ -299,6 +299,69 @@ async fn the_designer_changes_tables() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn a_rebuilt_table_keeps_its_triggers() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = open(&dir).await;
+    run_script(c.as_mut(), SCHEMA).await;
+    let dialect = SqliteDriver.dialect();
+    let triggers = c.table_triggers("main", "orders").await.unwrap();
+    assert_eq!(triggers.len(), 1, "{triggers:?}");
+    assert!(triggers[0].starts_with("CREATE TRIGGER orders_note"));
+
+    // A changed type rebuilds the table, and a new name follows it.
+    let create = c
+        .create_statement("main", "orders", ObjectKind::Table)
+        .await
+        .unwrap();
+    let mut original = dialect.parse_table(&create).unwrap();
+    original.triggers = triggers;
+    for (name, data_type) in [("orders", "numeric"), ("sales", "real")] {
+        let mut design = original.clone();
+        design.name = name.into();
+        design.columns[2].data_type = data_type.into();
+        let statements = dialect.table_statements("main", Some(&original), &design);
+        assert_eq!(statements.len(), 1, "{statements:?}");
+        assert!(statements[0].contains("CREATE TRIGGER orders_note"));
+        c.execute(&statements[0], 1)
+            .await
+            .unwrap_or_else(|e| panic!("{}\n{e}", statements[0]));
+        let kept = rows(
+            c.as_mut(),
+            "SELECT name, tbl_name FROM sqlite_schema WHERE type = 'trigger'",
+        )
+        .await;
+        assert_eq!(
+            kept,
+            [[Value::Text("orders_note".into()), Value::Text(name.into())]]
+        );
+        let columns = c.table_columns("main", name).await.unwrap();
+        assert_eq!(columns[2].data_type, data_type.to_uppercase());
+        // The trigger still works.
+        run_script(
+            c.as_mut(),
+            &format!("INSERT INTO {name} (customer, total) VALUES (3, 5)"),
+        )
+        .await;
+        let note = rows(
+            c.as_mut(),
+            &format!("SELECT note FROM {name} ORDER BY id DESC LIMIT 1"),
+        )
+        .await;
+        assert_eq!(note[0][0], Value::Text("none; yet".into()));
+        if name == "orders" {
+            original = dialect
+                .parse_table(
+                    &c.create_statement("main", "orders", ObjectKind::Table)
+                        .await
+                        .unwrap(),
+                )
+                .unwrap();
+            original.triggers = c.table_triggers("main", "orders").await.unwrap();
+        }
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn views_triggers_and_operations() {
     let dir = tempfile::tempdir().unwrap();
     let mut c = open(&dir).await;

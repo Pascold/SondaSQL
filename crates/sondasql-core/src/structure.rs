@@ -201,6 +201,7 @@ mod tests {
                 on_delete: "RESTRICT".into(),
             }],
             create_statement: String::new(),
+            triggers: Vec::new(),
         }
     }
 

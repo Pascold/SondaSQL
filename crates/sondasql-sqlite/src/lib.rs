@@ -604,6 +604,27 @@ impl Connection for SqliteConnection {
         })
     }
 
+    fn table_triggers<'a>(
+        &'a mut self,
+        database: &'a str,
+        table: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<String>, Error>> {
+        let (database, table) = (database_or_main(database), table.to_owned());
+        self.with(move |conn| {
+            let rows = strings(
+                conn,
+                &format!(
+                    "SELECT sql FROM {}.sqlite_schema WHERE type = 'trigger' AND tbl_name = ?1 \
+                     AND sql IS NOT NULL ORDER BY name",
+                    schema(&database)
+                ),
+                &[&table],
+                1,
+            )?;
+            Ok(rows.into_iter().filter_map(|mut r| r.remove(0)).collect())
+        })
+    }
+
     fn table_foreign_keys<'a>(
         &'a mut self,
         database: &'a str,

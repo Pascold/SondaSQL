@@ -99,7 +99,8 @@ export const useDesigner = create<DesignerStore>((set, get) => {
         patch(tab, { loading: false, unsupported: true, createStatement: info.structure.createStatement });
         return;
       }
-      const original = withUids(parsed);
+      // A rebuild of the table makes its triggers again.
+      const original = withUids({ ...parsed, triggers: info.structure.triggers ?? [] });
       patch(tab, {
         loading: false,
         createStatement: info.structure.createStatement,

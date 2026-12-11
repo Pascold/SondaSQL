@@ -464,6 +464,10 @@ pub struct TableStructure {
     pub foreign_keys: Vec<ForeignKeyInfo>,
     /// The `CREATE` statement the server shows for the object.
     pub create_statement: String,
+    /// The statements that make the triggers of a table, for databases
+    /// whose table designer rebuilds tables (SQLite); empty otherwise.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub triggers: Vec<String>,
 }
 
 /// What one result of a statement was.
@@ -584,6 +588,16 @@ pub trait Connection: Send {
         _database: &'a str,
     ) -> BoxFuture<'a, Result<Vec<Schema>, Error>> {
         Box::pin(async { Err(Error::Other("this database type has no schemas".into())) })
+    }
+
+    /// The statements that make the triggers of a table, for databases
+    /// whose table designer rebuilds tables and so drops them (SQLite).
+    fn table_triggers<'a>(
+        &'a mut self,
+        _database: &'a str,
+        _table: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<String>, Error>> {
+        Box::pin(async { Ok(Vec::new()) })
     }
 
     /// Closes the connection politely.
@@ -880,6 +894,7 @@ mod tests {
             }],
             foreign_keys: vec![],
             create_statement: "CREATE TABLE t (id int)".into(),
+            triggers: vec!["CREATE TRIGGER x AFTER INSERT ON t BEGIN SELECT 1; END".into()],
         };
         assert_eq!(round_trip(&structure), structure);
         let objects = vec![DbObject {

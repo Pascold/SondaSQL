@@ -903,7 +903,9 @@ pub(crate) fn statements(
     }
 
     // Rebuilt: a new table, the rows copied, the old one dropped and the new
-    // one renamed, then the indexes made again; all or nothing.
+    // one renamed, then the indexes and triggers (dropped with the old
+    // table) made again; all or nothing. A new name comes last, so SQLite
+    // changes the triggers and the keys of other tables with it.
     let temporary = format!("sondasql_new_{name}");
     let staging = format!("{}.{}", quote_ident(database), quote_ident(&temporary));
     let mut script = vec![
@@ -930,11 +932,34 @@ pub(crate) fn statements(
         quote_ident(database),
         quote_ident(&original.name)
     ));
+    // Views on the table name it while it is gone; the legacy rename does
+    // not check them.
+    script.push("PRAGMA legacy_alter_table = ON".to_owned());
     script.push(format!(
         "ALTER TABLE {staging} RENAME TO {}",
-        quote_ident(name)
+        quote_ident(&original.name)
     ));
-    script.extend(new_indexes.iter().map(|i| create_index(database, name, i)));
+    script.push("PRAGMA legacy_alter_table = OFF".to_owned());
+    script.extend(
+        new_indexes
+            .iter()
+            .map(|i| create_index(database, &original.name, i)),
+    );
+    script.extend(
+        original
+            .triggers
+            .iter()
+            .map(|t| t.trim().trim_end_matches(';').to_owned())
+            .filter(|t| !t.is_empty()),
+    );
+    if original.name != name {
+        script.push(format!(
+            "ALTER TABLE {}.{} RENAME TO {}",
+            quote_ident(database),
+            quote_ident(&original.name),
+            quote_ident(name)
+        ));
+    }
     script.push("COMMIT".to_owned());
     script.push("PRAGMA foreign_keys = ON".to_owned());
     let _ = target;
@@ -1035,7 +1060,7 @@ mod tests {
         let script = &out[0];
         assert!(script.starts_with("PRAGMA foreign_keys = OFF;\nBEGIN;\nCREATE TABLE \"main\".\"sondasql_new_orders\" (\n  \"id\" INTEGER PRIMARY KEY AUTOINCREMENT,\n  \"customer\" INTEGER REFERENCES") || script.contains("\"customer\" INTEGER,"), "{script}");
         assert!(script.contains("INSERT INTO \"main\".\"sondasql_new_orders\" (\"id\", \"customer\", \"code\", \"total\", \"note\") SELECT \"id\", \"customer\", \"code\", \"total\", \"note\" FROM \"main\".\"orders\""), "{script}");
-        assert!(script.contains("DROP TABLE \"main\".\"orders\";\nALTER TABLE \"main\".\"sondasql_new_orders\" RENAME TO \"orders\""));
+        assert!(script.contains("DROP TABLE \"main\".\"orders\";\nPRAGMA legacy_alter_table = ON;\nALTER TABLE \"main\".\"sondasql_new_orders\" RENAME TO \"orders\""));
         assert!(script.ends_with("COMMIT;\nPRAGMA foreign_keys = ON;"));
         // The new table reads back as the design.
         let made = script

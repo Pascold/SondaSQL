@@ -1249,6 +1249,7 @@ async fn load_structure(
     if kind == ObjectKind::Table {
         structure.indexes = connection.table_indexes(database, name).await?;
         structure.foreign_keys = connection.table_foreign_keys(database, name).await?;
+        structure.triggers = connection.table_triggers(database, name).await?;
     }
     structure.create_statement = connection.create_statement(database, name, kind).await?;
     Ok(structure)

@@ -80,6 +80,8 @@ export interface TableStructure {
   indexes: IndexInfo[];
   foreignKeys: ForeignKeyInfo[];
   createStatement: string;
+  /** The triggers of a table, where the designer rebuilds tables (SQLite). */
+  triggers?: string[];
 }
 
 export interface StructureInfo {
