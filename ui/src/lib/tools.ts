@@ -4,7 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 
 import type { StatementInfo } from "./queries";
 import { resultsApi, type ColumnInfo } from "./results";
-import { externalRequests, onWorkerEvent, requestId, sendToWorker, type ConnId } from "./worker";
+import { externalRequests, onWorkerEvent, requestId, sendToWorker, type ConnId, type ObjectKind } from "./worker";
 
 export type QueryKind = "select" | "insert" | "update" | "delete";
 
@@ -19,7 +19,10 @@ export type Operation =
   | { kind: "copyTable"; database: string; table: string; name: string; data: boolean; columns: string[]; create?: string }
   | { kind: "dropRoutine"; database: string; name: string; function: boolean }
   | { kind: "dropTrigger"; database: string; name: string }
-  | { kind: "dropEvent"; database: string; name: string };
+  | { kind: "dropEvent"; database: string; name: string }
+  /** Drops a sequence, a type or an extension. */
+  | { kind: "dropObject"; database: string; name: string; object: ObjectKind }
+  | { kind: "refreshView"; database: string; view: string };
 
 export interface OperationPlan {
   statements: string[];

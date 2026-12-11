@@ -14,7 +14,16 @@ export type RequestId = number;
 export type Result<T> = { Ok: T } | { Err: string };
 
 export type Product = "mariadb" | "mysql" | "postgresql" | "sqlite";
-export type ObjectKind = "table" | "view" | "procedure" | "function" | "trigger" | "event";
+export type ObjectKind =
+  | "table"
+  | "view"
+  | "procedure"
+  | "function"
+  | "trigger"
+  | "event"
+  | "sequence"
+  | "type"
+  | "extension";
 export type TlsMode = "disabled" | "unverified" | "verified";
 
 export interface ServerInfo {
@@ -27,6 +36,9 @@ export interface ServerInfo {
 export interface DbObject {
   name: string;
   kind: ObjectKind;
+  /** `materialized` for a view; `enum`, `domain`, `composite` or `range`
+   *  for a type; the version of an extension. */
+  detail?: string;
 }
 
 /** A schema of a database; `namespace` names it where a database is asked for. */

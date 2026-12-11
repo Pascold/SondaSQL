@@ -26,10 +26,12 @@ function subject(operation: Operation): string {
     case "copyTable":
       return `${operation.database}.${operation.table}`;
     case "dropView":
+    case "refreshView":
       return `${operation.database}.${operation.view}`;
     case "dropRoutine":
     case "dropTrigger":
     case "dropEvent":
+    case "dropObject":
       return `${operation.database}.${operation.name}`;
   }
 }
@@ -45,6 +47,7 @@ function goneObject(operation: Operation): string | null {
     case "dropRoutine":
     case "dropTrigger":
     case "dropEvent":
+    case "dropObject":
       return operation.name;
     default:
       return null;

@@ -9,9 +9,12 @@ import {
   Gauge,
   Home,
   Info,
+  ListOrdered,
   PanelLeftOpen,
+  Puzzle,
   Search,
   Server,
+  Shapes,
   SquareFunction,
   SquareTerminal,
   Table2,
@@ -535,6 +538,12 @@ function objectIcon(kind: ObjectKind, className: string) {
       return <Zap className={className} />;
     case "event":
       return <CalendarClock className={className} />;
+    case "sequence":
+      return <ListOrdered className={className} />;
+    case "type":
+      return <Shapes className={className} />;
+    case "extension":
+      return <Puzzle className={className} />;
   }
 }
 

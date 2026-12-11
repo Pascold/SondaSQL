@@ -11,17 +11,21 @@ import {
   FolderTree,
   FunctionSquare,
   Gauge,
+  ListOrdered,
   Loader2,
   PenLine,
   Plus,
+  Puzzle,
   RefreshCw,
   Search,
   Server,
+  Shapes,
   SquareFunction,
   SquareTerminal,
   Table2,
   TableProperties,
   Trash2,
+  FileCode2,
   Unplug,
   Upload,
   UsersRound,
@@ -45,7 +49,7 @@ import {
 import { useI18n } from "@/lib/i18n";
 import type { Operation, QueryKind } from "@/lib/tools";
 import { cn } from "@/lib/utils";
-import { serverLabel, type ObjectKind } from "@/lib/worker";
+import { serverLabel, type DbObject, type ObjectKind } from "@/lib/worker";
 import { connectionOf, nodeKey, useConnections, type Connection, type DatabaseNode, type Loadable, type Node } from "@/stores/connections";
 import { SessionMark } from "@/components/shell/SessionMark";
 import { disconnect } from "@/components/shell/UnsavedDialogs";
@@ -195,7 +199,8 @@ function DatabaseRow({ conn, database, depth = 1 }: { conn: number; database: Da
     if (withSchemas) useConnections.getState().loadSchemas(conn, database.name);
     else useConnections.getState().loadObjects(conn, database.name);
   }, [reload, withSchemas, conn, database.name]);
-  const kinds = (driver?.objectKinds ?? ["view", "procedure", "function", "trigger", "event"]).filter((k) => k !== "table");
+  // Kinds the object editor makes.
+  const kinds = (driver?.objectKinds ?? ["view", "procedure", "function", "trigger", "event"]).filter((k) => EDITED.includes(k));
   const maintenance = driver ? driver.maintenance.length > 0 : true;
   const createsDatabases = driver?.createsDatabases ?? true;
   const label = database.label ?? database.name;
@@ -320,6 +325,12 @@ function DatabaseRow({ conn, database, depth = 1 }: { conn: number; database: Da
   );
 }
 
+/** Kinds of objects the object editor makes and changes. */
+const EDITED: ObjectKind[] = ["view", "procedure", "function", "trigger", "event"];
+
+/** Kinds of objects that are only shown and dropped. */
+const SHOWN: ObjectKind[] = ["sequence", "type", "extension"];
+
 const OBJECT_ICONS: Record<ObjectKind, ReactNode> = {
   table: <Table2 className="size-3.5 text-muted-foreground" />,
   view: <Eye className="size-3.5 text-muted-foreground" />,
@@ -327,6 +338,9 @@ const OBJECT_ICONS: Record<ObjectKind, ReactNode> = {
   function: <FunctionSquare className="size-3.5 text-muted-foreground" />,
   trigger: <Zap className="size-3.5 text-muted-foreground" />,
   event: <CalendarClock className="size-3.5 text-muted-foreground" />,
+  sequence: <ListOrdered className="size-3.5 text-muted-foreground" />,
+  type: <Shapes className="size-3.5 text-muted-foreground" />,
+  extension: <Puzzle className="size-3.5 text-muted-foreground" />,
 };
 
 /** Text key of the kind shown next to views and routines. */
@@ -337,7 +351,30 @@ export const KIND_KEYS: Record<ObjectKind, string> = {
   function: "tree.function",
   trigger: "tree.trigger",
   event: "tree.event",
+  sequence: "tree.sequence",
+  type: "tree.type",
+  extension: "tree.extension",
 };
+
+/** Details of types the tree names. */
+const TYPE_DETAILS = ["enum", "domain", "composite", "range"];
+
+/** What the tree shows right of an object: its kind, or more. */
+function objectDetail(object: DbObject, t: (key: string) => string): string | undefined {
+  const detail = object.detail ?? "";
+  switch (object.kind) {
+    case "table":
+      return undefined;
+    case "view":
+      return detail === "materialized" ? t("tree.materialized_view") : t(KIND_KEYS.view);
+    case "type":
+      return TYPE_DETAILS.includes(detail) ? t(`tree.type_${detail}`) : t(KIND_KEYS.type);
+    case "extension":
+      return detail ? `${t(KIND_KEYS.extension)} ${detail}` : t(KIND_KEYS.extension);
+    default:
+      return t(KIND_KEYS[object.kind]);
+  }
+}
 
 function ObjectRow({ node, depth = 2 }: { node: Extract<Node, { kind: "object" }>; depth?: number }) {
   const { t } = useI18n();
@@ -352,7 +389,7 @@ function ObjectRow({ node, depth = 2 }: { node: Extract<Node, { kind: "object" }
       leaf
       icon={OBJECT_ICONS[kind]}
       label={node.object.name}
-      detail={kind === "table" ? undefined : t(KIND_KEYS[kind])}
+      detail={objectDetail(node.object, t)}
     />
   );
   const { conn, database } = node;
@@ -363,6 +400,30 @@ function ObjectRow({ node, depth = 2 }: { node: Extract<Node, { kind: "object" }
     const opened = useTabs.getState().active;
     if (opened) useTabs.getState().setView(opened, "structure");
   };
+
+  // Sequences, types and extensions show their CREATE statement.
+  if (SHOWN.includes(kind)) {
+    return (
+      <ContextMenu>
+        <ContextMenuTrigger asChild>{row}</ContextMenuTrigger>
+        <ContextMenuContent>
+          <ContextMenuItem onSelect={edit}>
+            <FileCode2 />
+            {t("objects.menu_show_create")}
+          </ContextMenuItem>
+          <ContextMenuSeparator />
+          <ContextMenuItem
+            variant="destructive"
+            disabled={readOnly}
+            onSelect={() => operate({ kind: "dropObject", database, name, object: kind })}
+          >
+            <Trash2 />
+            {t(`objects.menu_drop_${kind}`)}
+          </ContextMenuItem>
+        </ContextMenuContent>
+      </ContextMenu>
+    );
+  }
 
   // Routines, triggers and events have no rows: they are edited or dropped.
   if (kind !== "table" && kind !== "view") {
@@ -467,6 +528,12 @@ function ObjectRow({ node, depth = 2 }: { node: Extract<Node, { kind: "object" }
               <PenLine />
               {t("objects.menu_edit_view")}
             </ContextMenuItem>
+            {node.object.detail === "materialized" && (
+              <ContextMenuItem disabled={readOnly} onSelect={() => operate({ kind: "refreshView", database, view: name })}>
+                <RefreshCw />
+                {t("operation.menu_refreshView")}
+              </ContextMenuItem>
+            )}
             <ContextMenuSeparator />
             <ContextMenuItem variant="destructive" disabled={readOnly} onSelect={() => operate({ kind: "dropView", database, view: name })}>
               <Trash2 />

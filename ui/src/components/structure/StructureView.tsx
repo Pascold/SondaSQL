@@ -28,7 +28,9 @@ export function StructureView({ tab, node }: Props) {
   const unsupported = useDesigner((s) => s.views[tab]?.unsupported ?? false);
   const noEditor = useObjectEditor((s) => s.views[tab]?.unsupported ?? false);
   const kind = node.object.kind;
-  if (kind !== "table" && !noEditor) {
+  // Sequences, types and extensions only show their statement.
+  const shownOnly = kind === "sequence" || kind === "type" || kind === "extension";
+  if (kind !== "table" && !noEditor && !shownOnly) {
     return (
       <ObjectEditor
         tab={tab}
