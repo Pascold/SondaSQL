@@ -429,6 +429,7 @@ impl Connection for SqliteConnection {
                     Some(DbObject {
                         name: r[0].clone()?,
                         kind,
+                        ..DbObject::default()
                     })
                 })
                 .collect())

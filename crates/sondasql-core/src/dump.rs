@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::edit::{primary_key, Dialect};
 use crate::export::{self, CsvOptions};
-use crate::{Connection, DbObject, ObjectKind, PageQuery, SortOrder, TableStructure};
+use crate::{Connection, DbObject, DumpExtras, ObjectKind, PageQuery, SortOrder, TableStructure};
 
 /// Rows read from the server at once.
 const CHUNK: u64 = 1000;
@@ -212,6 +212,30 @@ impl Export<'_> {
         } else {
             Vec::new()
         };
+        // Types and sequences the tables may use come before them: enums
+        // and ranges before domains, which come before composite types.
+        let mut types = if options.content.structure() {
+            of_kind(ObjectKind::Type)
+        } else {
+            Vec::new()
+        };
+        let rank = |detail: &str| match detail {
+            "enum" | "range" => 0,
+            "domain" => 1,
+            _ => 2,
+        };
+        types.sort_by_key(|t| rank(&t.detail));
+        let sequences = if options.content.structure() {
+            of_kind(ObjectKind::Sequence)
+        } else {
+            Vec::new()
+        };
+        let table_names: Vec<String> = tables.iter().map(|t| t.name.clone()).collect();
+        let extras = if options.content.structure() {
+            self.connection.dump_extras(database, &table_names).await?
+        } else {
+            DumpExtras::default()
+        };
         let routines: Vec<DbObject> = if options.routines && options.content.structure() {
             objects
                 .iter()
@@ -229,7 +253,7 @@ impl Export<'_> {
         } else {
             Vec::new()
         };
-        self.total = tables.len() + views.len() + routines.len();
+        self.total = types.len() + sequences.len() + tables.len() + views.len() + routines.len();
 
         let q = |name: &str| self.dialect.quote_identifier(name);
         let content = match options.content {
@@ -250,6 +274,41 @@ impl Export<'_> {
             }
         }
 
+        if !extras.before.is_empty() {
+            writeln!(self.out, "\n-- Requirements")?;
+            for statement in &extras.before {
+                writeln!(self.out, "{statement};")?;
+            }
+        }
+        if options.drop_objects && (!types.is_empty() || !sequences.is_empty()) {
+            // Tables go first, as they may use the types and sequences, and
+            // types in the reverse order, as later ones may use earlier ones.
+            writeln!(self.out)?;
+            for table in &tables {
+                let drop = self.dialect.drop_if_exists(ObjectKind::Table, &table.name);
+                writeln!(self.out, "{drop};")?;
+            }
+            for object in sequences.iter().chain(types.iter().rev()) {
+                let drop = self.dialect.drop_if_exists(object.kind, &object.name);
+                writeln!(self.out, "{drop};")?;
+            }
+        }
+        for object in types.iter().chain(&sequences) {
+            self.report(&object.name)?;
+            let create = self
+                .connection
+                .create_statement(database, &object.name, object.kind)
+                .await?;
+            let word = if object.kind == ObjectKind::Type {
+                "Type"
+            } else {
+                "Sequence"
+            };
+            write!(self.out, "\n-- {word} {}\n", q(&object.name))?;
+            writeln!(self.out, "{create};")?;
+            self.done += 1;
+        }
+
         let mut deferred: Vec<String> = Vec::new();
         for table in &tables {
             self.report(&table.name)?;
@@ -266,6 +325,9 @@ impl Export<'_> {
                 let (now, later) = self.dialect.defer_in_dump(&create);
                 writeln!(self.out, "{now};")?;
                 deferred.extend(later);
+                for statement in extras.after_table.get(&table.name).into_iter().flatten() {
+                    writeln!(self.out, "{statement};")?;
+                }
             }
             if options.content.data() {
                 self.rows_of(database, &table.name, |export, rows| {
@@ -476,6 +538,7 @@ mod tests {
             let object = |name: &str, kind| DbObject {
                 name: name.into(),
                 kind,
+                ..DbObject::default()
             };
             Box::pin(async move {
                 Ok(vec![

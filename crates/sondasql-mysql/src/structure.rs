@@ -118,6 +118,10 @@ pub(crate) fn show_create(kind: ObjectKind, qualified_name: &str) -> (String, &'
         ObjectKind::Function => ("FUNCTION", "Create Function"),
         ObjectKind::Trigger => ("TRIGGER", "SQL Original Statement"),
         ObjectKind::Event => ("EVENT", "Create Event"),
+        // MariaDB shows a sequence like a table; MySQL has none of these.
+        ObjectKind::Sequence | ObjectKind::Type | ObjectKind::Extension => {
+            ("TABLE", "Create Table")
+        }
     };
     (format!("SHOW CREATE {what} {qualified_name}"), column)
 }

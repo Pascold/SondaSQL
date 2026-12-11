@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use futures_util::{pin_mut, TryStreamExt};
 use sondasql_core::{
-    BoxFuture, Column, ColumnInfo, ConnectParams, Connection, DbObject, Driver, Error,
+    BoxFuture, Column, ColumnInfo, ConnectParams, Connection, DbObject, Driver, DumpExtras, Error,
     ForeignKeyInfo, IndexInfo, ObjectKind, Page, PageQuery, Product, QueryOutcome, ResultSet,
     Schema, ServerInfo, TlsMode, Value,
 };
@@ -77,6 +77,9 @@ impl Driver for PostgresDriver {
             ObjectKind::Procedure,
             ObjectKind::Function,
             ObjectKind::Trigger,
+            ObjectKind::Sequence,
+            ObjectKind::Type,
+            ObjectKind::Extension,
         ]
     }
 
@@ -626,24 +629,7 @@ impl Connection for PgConnection {
         Box::pin(async move {
             let address = self.address.clone();
             let (client, schema) = self.at(database).await?;
-            let rows = texts(
-                client,
-                "SELECT c.relname::text, CASE WHEN c.relkind IN ('v', 'm') THEN 'view' ELSE 'table' END \
-                 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
-                 WHERE n.nspname = $1 AND c.relkind IN ('r', 'p', 'f', 'v', 'm') \
-                 UNION ALL \
-                 SELECT DISTINCT p.proname::text, CASE p.prokind WHEN 'p' THEN 'procedure' ELSE 'function' END \
-                 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace \
-                 LEFT JOIN pg_depend d ON d.objid = p.oid AND d.deptype = 'e' \
-                 WHERE n.nspname = $1 AND p.prokind IN ('f', 'p') AND d.objid IS NULL \
-                 UNION ALL \
-                 SELECT DISTINCT t.tgname::text, 'trigger' FROM pg_trigger t \
-                 JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace \
-                 WHERE n.nspname = $1 AND NOT t.tgisinternal",
-                &[&schema],
-                &address,
-            )
-            .await?;
+            let rows = texts(client, sql::OBJECTS_SQL, &[&schema], &address).await?;
             let mut objects: Vec<DbObject> = rows
                 .into_iter()
                 .filter_map(|r| {
@@ -652,18 +638,25 @@ impl Connection for PgConnection {
                         "view" => ObjectKind::View,
                         "procedure" => ObjectKind::Procedure,
                         "function" => ObjectKind::Function,
+                        "sequence" => ObjectKind::Sequence,
+                        "type" => ObjectKind::Type,
+                        "extension" => ObjectKind::Extension,
                         _ => ObjectKind::Trigger,
                     };
                     Some(DbObject {
                         name: r[0].clone()?,
                         kind,
+                        detail: r[2].clone().unwrap_or_default(),
                     })
                 })
                 .collect();
             let group = |kind: ObjectKind| match kind {
                 ObjectKind::Table | ObjectKind::View => 0,
                 ObjectKind::Procedure | ObjectKind::Function => 1,
-                _ => 2,
+                ObjectKind::Trigger | ObjectKind::Event => 2,
+                ObjectKind::Sequence => 3,
+                ObjectKind::Type => 4,
+                ObjectKind::Extension => 5,
             };
             objects.sort_by(|a, b| {
                 (group(a.kind), a.name.to_lowercase()).cmp(&(group(b.kind), b.name.to_lowercase()))
@@ -825,8 +818,61 @@ impl Connection for PgConnection {
                 ObjectKind::Trigger => {
                     found(texts(client, sql::TRIGGER_SQL, &[&schema, name], &address).await?)
                 }
+                ObjectKind::Sequence => {
+                    found(texts(client, sql::SEQUENCE_SQL, &[&schema, name], &address).await?)
+                }
+                ObjectKind::Type => {
+                    found(texts(client, sql::TYPE_SQL, &[&schema, name], &address).await?)
+                }
+                ObjectKind::Extension => {
+                    found(texts(client, sql::EXTENSION_SQL, &[&schema, name], &address).await?)
+                }
                 ObjectKind::Event => Err(Error::Other("PostgreSQL has no events".into())),
             }
+        })
+    }
+
+    fn dump_extras<'a>(
+        &'a mut self,
+        database: &'a str,
+        tables: &'a [String],
+    ) -> BoxFuture<'a, Result<DumpExtras, Error>> {
+        Box::pin(async move {
+            let address = self.address.clone();
+            let (client, schema) = self.at(database).await?;
+            let mut extensions: Vec<String> =
+                texts(client, sql::EXTENSIONS_USED_SQL, &[&schema], &address)
+                    .await?
+                    .into_iter()
+                    .filter_map(|mut r| r.remove(0))
+                    .collect();
+            let mut after_table = std::collections::BTreeMap::new();
+            let timescale = !texts(
+                client,
+                "SELECT 1::text FROM pg_extension WHERE extname = 'timescaledb'",
+                &[],
+                &address,
+            )
+            .await?
+            .is_empty();
+            if timescale {
+                let dimensions = texts(client, sql::HYPERTABLES_SQL, &[&schema], &address).await?;
+                for (table, statements) in sql::hypertables(&schema, &dimensions) {
+                    if tables.contains(&table) {
+                        after_table.insert(table, statements);
+                    }
+                }
+                if !after_table.is_empty() && !extensions.iter().any(|e| e == "timescaledb") {
+                    extensions.push("timescaledb".into());
+                }
+            }
+            Ok(DumpExtras {
+                before: extensions
+                    .iter()
+                    .map(|e| format!("CREATE EXTENSION IF NOT EXISTS {}", sql::quote_ident(e)))
+                    .collect(),
+                after_table,
+            })
         })
     }
 

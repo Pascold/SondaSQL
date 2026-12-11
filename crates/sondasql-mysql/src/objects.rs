@@ -32,7 +32,9 @@ pub(crate) fn parse(kind: ObjectKind, create: &str) -> Option<ObjectDesign> {
         ObjectKind::Function => "FUNCTION",
         ObjectKind::Trigger => "TRIGGER",
         ObjectKind::Event => "EVENT",
-        ObjectKind::Table => return None,
+        ObjectKind::Table | ObjectKind::Sequence | ObjectKind::Type | ObjectKind::Extension => {
+            return None
+        }
     };
     let t = Tokens::new(create);
     if t.upper(0) != "CREATE" {
@@ -255,7 +257,9 @@ pub(crate) fn parse(kind: ObjectKind, create: &str) -> Option<ObjectDesign> {
             }
             d.body = rest(create, &t, i).to_owned();
         }
-        ObjectKind::Table => return None,
+        ObjectKind::Table | ObjectKind::Sequence | ObjectKind::Type | ObjectKind::Extension => {
+            return None
+        }
     }
     Some(d)
 }
@@ -353,6 +357,8 @@ pub(crate) fn create(database: &str, d: &ObjectDesign, replace: bool) -> String 
             s.push_str(&format!(" EVENT {}", qualified(database, &d.name)));
             s.push_str(&event_clauses(d, None, false));
         }
+        // Not made by the object editor.
+        ObjectKind::Sequence | ObjectKind::Type | ObjectKind::Extension => {}
     }
     s
 }
@@ -403,6 +409,8 @@ fn drop(database: &str, d: &ObjectDesign) -> String {
         ObjectKind::Function => "FUNCTION",
         ObjectKind::Trigger => "TRIGGER",
         ObjectKind::Event => "EVENT",
+        ObjectKind::Sequence => "SEQUENCE",
+        ObjectKind::Type | ObjectKind::Extension => "TABLE",
     };
     format!("DROP {word} {}", qualified(database, &d.name))
 }

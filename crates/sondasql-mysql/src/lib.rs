@@ -235,6 +235,7 @@ fn sort_objects(objects: &mut [DbObject]) {
         ObjectKind::Procedure | ObjectKind::Function => 1,
         ObjectKind::Trigger => 2,
         ObjectKind::Event => 3,
+        ObjectKind::Sequence | ObjectKind::Type | ObjectKind::Extension => 4,
     };
     objects.sort_by(|a, b| {
         (group(a.kind), a.name.to_lowercase()).cmp(&(group(b.kind), b.name.to_lowercase()))
@@ -285,17 +286,24 @@ impl Connection for MySqlConnection {
                 .map(|(name, kind)| DbObject {
                     name,
                     kind: table_kind(&kind),
+                    ..DbObject::default()
                 })
                 .chain(routines.into_iter().filter_map(|(name, kind)| {
-                    routine_kind(&kind).map(|kind| DbObject { name, kind })
+                    routine_kind(&kind).map(|kind| DbObject {
+                        name,
+                        kind,
+                        ..DbObject::default()
+                    })
                 }))
                 .chain(triggers.into_iter().map(|name| DbObject {
                     name,
                     kind: ObjectKind::Trigger,
+                    ..DbObject::default()
                 }))
                 .chain(events.into_iter().map(|name| DbObject {
                     name,
                     kind: ObjectKind::Event,
+                    ..DbObject::default()
                 }))
                 .collect();
             sort_objects(&mut objects);
@@ -535,6 +543,7 @@ mod tests {
         let object = |name: &str, kind| DbObject {
             name: name.into(),
             kind,
+            ..DbObject::default()
         };
         let mut objects = vec![
             object("zeta", ObjectKind::Procedure),

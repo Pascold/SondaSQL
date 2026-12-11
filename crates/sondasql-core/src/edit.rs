@@ -50,6 +50,9 @@ pub trait Dialect: Send + Sync {
             crate::ObjectKind::Function => "FUNCTION",
             crate::ObjectKind::Trigger => "TRIGGER",
             crate::ObjectKind::Event => "EVENT",
+            crate::ObjectKind::Sequence => "SEQUENCE",
+            crate::ObjectKind::Type => "TYPE",
+            crate::ObjectKind::Extension => "EXTENSION",
         };
         format!("DROP {word} IF EXISTS {}", self.quote_identifier(name))
     }
@@ -68,6 +71,9 @@ pub trait Dialect: Send + Sync {
             crate::ObjectKind::Function => "FUNCTION",
             crate::ObjectKind::Trigger => "TRIGGER",
             crate::ObjectKind::Event => "EVENT",
+            crate::ObjectKind::Sequence => "SEQUENCE",
+            crate::ObjectKind::Type => "TYPE",
+            crate::ObjectKind::Extension => "EXTENSION",
         };
         format!("DROP {word} {}", self.qualify(database, name))
     }

@@ -187,7 +187,190 @@ pub(crate) const TRIGGER_SQL: &str = "SELECT pg_get_triggerdef(t.oid, true) FROM
      JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace \
      WHERE n.nspname = $1 AND t.tgname = $2 AND NOT t.tgisinternal ORDER BY t.oid LIMIT 1";
 
-const CONSTRAINTS_SQL: &str = "SELECT con.conname::text, pg_get_constraintdef(con.oid, true), \
+/// The objects of a schema: name, kind and detail. Objects of extensions
+/// stay out, and so do sequences a column owns (serial and identity
+/// columns make them) and the functions a range type makes.
+pub(crate) const OBJECTS_SQL: &str = "SELECT c.relname::text, \
+     CASE WHEN c.relkind IN ('v', 'm') THEN 'view' ELSE 'table' END, \
+     CASE c.relkind WHEN 'm' THEN 'materialized' ELSE '' END \
+     FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
+     WHERE n.nspname = $1 AND c.relkind IN ('r', 'p', 'f', 'v', 'm') \
+     UNION ALL \
+     SELECT DISTINCT p.proname::text, CASE p.prokind WHEN 'p' THEN 'procedure' ELSE 'function' END, '' \
+     FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace \
+     LEFT JOIN pg_depend d ON d.classid = 'pg_proc'::regclass AND d.objid = p.oid AND d.deptype IN ('e', 'i') \
+     WHERE n.nspname = $1 AND p.prokind IN ('f', 'p') AND d.objid IS NULL \
+     UNION ALL \
+     SELECT DISTINCT t.tgname::text, 'trigger', '' FROM pg_trigger t \
+     JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace \
+     WHERE n.nspname = $1 AND NOT t.tgisinternal \
+     UNION ALL \
+     SELECT c.relname::text, 'sequence', '' FROM pg_class c \
+     JOIN pg_namespace n ON n.oid = c.relnamespace \
+     WHERE n.nspname = $1 AND c.relkind = 'S' AND NOT EXISTS (SELECT 1 FROM pg_depend d \
+       WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype IN ('a', 'i', 'e')) \
+     UNION ALL \
+     SELECT t.typname::text, 'type', \
+     CASE t.typtype WHEN 'e' THEN 'enum' WHEN 'd' THEN 'domain' WHEN 'r' THEN 'range' ELSE 'composite' END \
+     FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace \
+     WHERE n.nspname = $1 AND (t.typtype IN ('e', 'd', 'r') \
+       OR (t.typtype = 'c' AND EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = t.typrelid AND c.relkind = 'c'))) \
+     AND NOT EXISTS (SELECT 1 FROM pg_depend d \
+       WHERE d.classid = 'pg_type'::regclass AND d.objid = t.oid AND d.deptype = 'e') \
+     UNION ALL \
+     SELECT e.extname::text, 'extension', e.extversion::text FROM pg_extension e \
+     JOIN pg_namespace n ON n.oid = e.extnamespace WHERE n.nspname = $1";
+
+/// `CREATE SEQUENCE` of a sequence, and where it stands now.
+pub(crate) const SEQUENCE_SQL: &str = "SELECT 'CREATE SEQUENCE ' || quote_ident(s.schemaname) || '.' \
+     || quote_ident(s.sequencename) || ' AS ' || format_type(s.data_type, NULL) \
+     || ' INCREMENT BY ' || s.increment_by || ' MINVALUE ' || s.min_value \
+     || ' MAXVALUE ' || s.max_value || ' START WITH ' || s.start_value || ' CACHE ' || s.cache_size \
+     || CASE WHEN s.cycle THEN ' CYCLE' ELSE ' NO CYCLE' END \
+     || CASE WHEN s.last_value IS NULL THEN '' ELSE ';' || E'\\n' || 'SELECT setval(' \
+       || quote_literal(quote_ident(s.schemaname) || '.' || quote_ident(s.sequencename)) \
+       || ', ' || s.last_value || ', true)' END \
+     FROM pg_sequences s WHERE s.schemaname = $1 AND s.sequencename = $2";
+
+/// `CREATE TYPE` (or `CREATE DOMAIN`) of an enum, a domain, a composite
+/// type or a range.
+pub(crate) const TYPE_SQL: &str = "SELECT CASE t.typtype \
+     WHEN 'e' THEN 'CREATE TYPE ' || q.name || ' AS ENUM (' || coalesce((SELECT string_agg(quote_literal(e.enumlabel), ', ' \
+       ORDER BY e.enumsortorder) FROM pg_enum e WHERE e.enumtypid = t.oid), '') || ')' \
+     WHEN 'd' THEN 'CREATE DOMAIN ' || q.name || ' AS ' || format_type(t.typbasetype, t.typtypmod) \
+       || coalesce(' COLLATE ' || (SELECT quote_ident(co.collname) FROM pg_collation co \
+         WHERE co.oid = t.typcollation AND t.typcollation <> (SELECT b.typcollation FROM pg_type b WHERE b.oid = t.typbasetype)), '') \
+       || coalesce(' DEFAULT ' || t.typdefault, '') || CASE WHEN t.typnotnull THEN ' NOT NULL' ELSE '' END \
+       || coalesce((SELECT string_agg(' CONSTRAINT ' || quote_ident(c.conname) || ' ' || pg_get_constraintdef(c.oid, true), '' \
+         ORDER BY c.conname) FROM pg_constraint c WHERE c.contypid = t.oid AND c.contype = 'c'), '') \
+     WHEN 'r' THEN 'CREATE TYPE ' || q.name || ' AS RANGE (SUBTYPE = ' \
+       || (SELECT format_type(r.rngsubtype, NULL) || CASE WHEN r.rngsubdiff <> 0 \
+         THEN ', SUBTYPE_DIFF = ' || r.rngsubdiff::regproc::text ELSE '' END FROM pg_range r WHERE r.rngtypid = t.oid) || ')' \
+     ELSE 'CREATE TYPE ' || q.name || ' AS (' || E'\\n  ' || coalesce((SELECT string_agg(quote_ident(a.attname) || ' ' \
+       || format_type(a.atttypid, a.atttypmod), ',' || E'\\n  ' ORDER BY a.attnum) FROM pg_attribute a \
+       WHERE a.attrelid = t.typrelid AND a.attnum > 0 AND NOT a.attisdropped), '') || E'\\n' || ')' END \
+     FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace, \
+     LATERAL (SELECT quote_ident(n.nspname) || '.' || quote_ident(t.typname) AS name) q \
+     WHERE n.nspname = $1 AND t.typname = $2";
+
+/// `CREATE EXTENSION` of an extension in a schema.
+pub(crate) const EXTENSION_SQL: &str =
+    "SELECT 'CREATE EXTENSION IF NOT EXISTS ' || quote_ident(e.extname) \
+     || ' WITH SCHEMA ' || quote_ident(n.nspname) FROM pg_extension e \
+     JOIN pg_namespace n ON n.oid = e.extnamespace WHERE n.nspname = $1 AND e.extname = $2";
+
+/// The extensions whose types, functions or operator classes the tables
+/// of a schema use: in their columns (also as arrays), defaults, checks
+/// and indexes.
+pub(crate) const EXTENSIONS_USED_SQL: &str = "WITH used AS ( \
+       SELECT d.refclassid, d.refobjid FROM pg_depend d \
+       JOIN pg_class c ON d.classid = 'pg_class'::regclass AND d.objid = c.oid \
+       JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1 \
+       UNION SELECT d.refclassid, d.refobjid FROM pg_depend d \
+       JOIN pg_attrdef a ON d.classid = 'pg_attrdef'::regclass AND d.objid = a.oid \
+       JOIN pg_class c ON c.oid = a.adrelid JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1 \
+       UNION SELECT d.refclassid, d.refobjid FROM pg_depend d \
+       JOIN pg_constraint k ON d.classid = 'pg_constraint'::regclass AND d.objid = k.oid \
+       JOIN pg_class c ON c.oid = k.conrelid JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1 \
+     ), referred AS ( \
+       SELECT refclassid, refobjid FROM used \
+       UNION SELECT 'pg_type'::regclass::oid, t.typelem FROM used \
+       JOIN pg_type t ON used.refclassid = 'pg_type'::regclass AND t.oid = used.refobjid WHERE t.typelem <> 0 \
+     ) \
+     SELECT DISTINCT e.extname::text FROM referred r \
+     JOIN pg_depend x ON x.classid = r.refclassid AND x.objid = r.refobjid AND x.deptype = 'e' \
+     JOIN pg_extension e ON e.oid = x.refobjid ORDER BY 1";
+
+/// The dimensions of the hypertables of TimescaleDB in a schema: table,
+/// column, kind, time interval, integer interval and partitions.
+pub(crate) const HYPERTABLES_SQL: &str = "SELECT d.hypertable_name::text, d.column_name::text, \
+     d.dimension_type::text, d.time_interval::text, d.integer_interval::text, d.num_partitions::text \
+     FROM timescaledb_information.dimensions d WHERE d.hypertable_schema = $1 \
+     ORDER BY d.hypertable_name, d.dimension_number";
+
+/// The statements that make tables hypertables again, by table, from the
+/// rows of [`HYPERTABLES_SQL`]. Their indexes come with the dump, so
+/// TimescaleDB makes none.
+pub(crate) fn hypertables(
+    schema: &str,
+    dimensions: &[Vec<Option<String>>],
+) -> std::collections::BTreeMap<String, Vec<String>> {
+    let mut out: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    for d in dimensions {
+        let (Some(table), Some(column)) = (d[0].as_deref(), d[1].as_deref()) else {
+            continue;
+        };
+        let target = quote_text(&format!("{}.{}", quote_ident(schema), quote_ident(table)));
+        let interval = match (d[3].as_deref(), d[4].as_deref()) {
+            (Some(time), _) => Some(format!("INTERVAL {}", quote_text(time))),
+            (None, Some(number)) => Some(number.to_owned()),
+            _ => None,
+        };
+        let statements = out.entry(table.to_owned()).or_default();
+        let statement = if statements.is_empty() {
+            format!(
+                "SELECT create_hypertable({target}, {}{}, create_default_indexes => FALSE, if_not_exists => TRUE)",
+                quote_text(column),
+                interval
+                    .map(|i| format!(", chunk_time_interval => {i}"))
+                    .unwrap_or_default()
+            )
+        } else if let Some(partitions) =
+            d[5].as_deref().filter(|_| d[2].as_deref() == Some("Space"))
+        {
+            format!(
+                "SELECT add_dimension({target}, {}, number_partitions => {partitions}, if_not_exists => TRUE)",
+                quote_text(column)
+            )
+        } else {
+            format!(
+                "SELECT add_dimension({target}, {}{}, if_not_exists => TRUE)",
+                quote_text(column),
+                interval
+                    .map(|i| format!(", chunk_time_interval => {i}"))
+                    .unwrap_or_default()
+            )
+        };
+        statements.push(statement);
+    }
+    out
+}
+
+/// A block that drops every function (or procedure) `name` of the schema
+/// `schema_sql` (an SQL expression), whatever its arguments: PostgreSQL
+/// needs them when there are several.
+fn drop_routines(schema_sql: &str, name: &str, procedure: bool) -> String {
+    let (kind, word) = if procedure {
+        ("p", "PROCEDURE")
+    } else {
+        ("f", "FUNCTION")
+    };
+    format!(
+        "DO $sondasql$ DECLARE r record; BEGIN \
+         FOR r IN SELECT p.oid::regprocedure AS f FROM pg_proc p \
+         JOIN pg_namespace n ON n.oid = p.pronamespace \
+         WHERE n.nspname = {schema_sql} AND p.proname = {} AND p.prokind = '{kind}' LOOP \
+         EXECUTE 'DROP {word} ' || r.f; END LOOP; END $sondasql$",
+        quote_text(name)
+    )
+}
+
+/// A block that drops the type `name` of the schema `schema_sql`, with
+/// `DROP DOMAIN` for a domain.
+fn drop_type(schema_sql: &str, name: &str, target: &str, if_exists: bool) -> String {
+    let exists = if if_exists { "IF EXISTS " } else { "" };
+    let target = target.replace('\'', "''");
+    format!(
+        "DO $sondasql$ BEGIN IF EXISTS (SELECT 1 FROM pg_type t \
+         JOIN pg_namespace n ON n.oid = t.typnamespace \
+         WHERE n.nspname = {schema_sql} AND t.typname = {} AND t.typtype = 'd') \
+         THEN EXECUTE 'DROP DOMAIN {exists}{target}'; \
+         ELSE EXECUTE 'DROP TYPE {exists}{target}'; END IF; END $sondasql$",
+        quote_text(name)
+    )
+}
+
+const CONSTRAINTS_SQL: &str ="SELECT con.conname::text, pg_get_constraintdef(con.oid, true), \
      con.contype::text FROM pg_constraint con JOIN pg_class t ON t.oid = con.conrelid \
      JOIN pg_namespace n ON n.oid = t.relnamespace \
      WHERE n.nspname = $1 AND t.relname = $2 AND con.contype IN ('p', 'u', 'c', 'x', 'f') \
@@ -369,8 +552,16 @@ impl Dialect for PostgresDialect {
         let schema = schema_of(database);
         match kind {
             ObjectKind::Table => format!("DROP TABLE {}", self.qualify(database, name)),
-            ObjectKind::Procedure => format!("DROP PROCEDURE {}", self.qualify(database, name)),
-            ObjectKind::Function => format!("DROP FUNCTION {}", self.qualify(database, name)),
+            ObjectKind::Procedure => drop_routines(&quote_text(&schema), name, true),
+            ObjectKind::Function => drop_routines(&quote_text(&schema), name, false),
+            ObjectKind::Sequence => format!("DROP SEQUENCE {}", self.qualify(database, name)),
+            ObjectKind::Type => drop_type(
+                &quote_text(&schema),
+                name,
+                &self.qualify(database, name),
+                false,
+            ),
+            ObjectKind::Extension => format!("DROP EXTENSION {}", quote_ident(name)),
             // A trigger is dropped on its table; a view may be a
             // materialized one.
             ObjectKind::Trigger => format!(
@@ -404,8 +595,13 @@ impl Dialect for PostgresDialect {
             ObjectKind::Table => format!("DROP TABLE IF EXISTS {} CASCADE", quote_ident(name)),
             ObjectKind::View => format!("DROP VIEW IF EXISTS {} CASCADE", quote_ident(name)),
             ObjectKind::Trigger => self.drop_object(kind, "", name),
-            ObjectKind::Procedure => format!("DROP PROCEDURE IF EXISTS {}", quote_ident(name)),
-            _ => format!("DROP FUNCTION IF EXISTS {}", quote_ident(name)),
+            ObjectKind::Procedure => drop_routines("current_schema()", name, true),
+            ObjectKind::Function | ObjectKind::Event => {
+                drop_routines("current_schema()", name, false)
+            }
+            ObjectKind::Sequence => format!("DROP SEQUENCE IF EXISTS {}", quote_ident(name)),
+            ObjectKind::Type => drop_type("current_schema()", name, &quote_ident(name), true),
+            ObjectKind::Extension => format!("DROP EXTENSION IF EXISTS {}", quote_ident(name)),
         }
     }
 
@@ -626,6 +822,74 @@ impl Dialect for PostgresDialect {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hypertables_are_made_again() {
+        let text = |s: &str| Some(s.to_owned());
+        let made = hypertables(
+            "iot",
+            &[
+                vec![
+                    text("readings"),
+                    text("at"),
+                    text("Time"),
+                    text("7 days"),
+                    None,
+                    None,
+                ],
+                vec![
+                    text("readings"),
+                    text("device"),
+                    text("Space"),
+                    None,
+                    None,
+                    text("4"),
+                ],
+                vec![
+                    text("ticks"),
+                    text("n"),
+                    text("Time"),
+                    None,
+                    text("1000"),
+                    None,
+                ],
+            ],
+        );
+        assert_eq!(
+            made["readings"],
+            [
+                "SELECT create_hypertable('\"iot\".\"readings\"', 'at', chunk_time_interval => INTERVAL '7 days', \
+                 create_default_indexes => FALSE, if_not_exists => TRUE)",
+                "SELECT add_dimension('\"iot\".\"readings\"', 'device', number_partitions => 4, if_not_exists => TRUE)",
+            ]
+        );
+        assert_eq!(
+            made["ticks"],
+            [
+                "SELECT create_hypertable('\"iot\".\"ticks\"', 'n', chunk_time_interval => 1000, \
+              create_default_indexes => FALSE, if_not_exists => TRUE)"
+            ]
+        );
+    }
+
+    #[test]
+    fn routines_are_dropped_with_their_arguments() {
+        let drop = PostgresDialect.drop_object(ObjectKind::Function, "shop.sales", "add");
+        assert!(drop.starts_with("DO $sondasql$"), "{drop}");
+        assert!(drop.contains("n.nspname = 'sales' AND p.proname = 'add' AND p.prokind = 'f'"));
+        assert!(drop.contains("EXECUTE 'DROP FUNCTION ' || r.f"));
+        let drop = PostgresDialect.drop_if_exists(ObjectKind::Procedure, "touch");
+        assert!(drop.contains("n.nspname = current_schema()"), "{drop}");
+        assert!(drop.contains("p.prokind = 'p'"));
+        assert_eq!(
+            PostgresDialect.drop_object(ObjectKind::Sequence, "shop.sales", "counter"),
+            "DROP SEQUENCE \"sales\".\"counter\""
+        );
+        assert_eq!(
+            PostgresDialect.drop_object(ObjectKind::Extension, "shop.sales", "citext"),
+            "DROP EXTENSION \"citext\""
+        );
+    }
 
     #[test]
     fn names_and_values() {

@@ -104,6 +104,8 @@ pub fn new_object(kind: ObjectKind, table: &str) -> ObjectDesign {
             design.status = "ENABLE".into();
             design.body = "BEGIN\n  \nEND".into();
         }
+        // Made by a statement in the query editor.
+        ObjectKind::Sequence | ObjectKind::Type | ObjectKind::Extension => {}
     }
     design
 }

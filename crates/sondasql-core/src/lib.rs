@@ -216,15 +216,30 @@ pub enum ObjectKind {
     Trigger,
     /// A statement the server runs on a schedule (MySQL and MariaDB events).
     Event,
+    /// A sequence of numbers that no column owns (PostgreSQL).
+    Sequence,
+    /// A type of its own: an enum, a domain, a composite type or a range
+    /// (PostgreSQL).
+    Type,
+    /// An extension installed in a schema (PostgreSQL).
+    Extension,
 }
 
 /// A table, view or routine inside a database.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DbObject {
     pub name: String,
     pub kind: ObjectKind,
+    /// What else the tree tells about it, empty for nothing:
+    /// [`DETAIL_MATERIALIZED`] for a view, `enum`, `domain`, `composite` or
+    /// `range` for a type.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub detail: String,
 }
+
+/// The [`DbObject::detail`] of a materialized view.
+pub const DETAIL_MATERIALIZED: &str = "materialized";
 
 /// A value in a result. Dates and times keep the server's text, so values
 /// such as `0000-00-00` survive unchanged.
@@ -470,6 +485,17 @@ pub struct TableStructure {
     pub triggers: Vec<String>,
 }
 
+/// What a dump needs besides the objects it writes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DumpExtras {
+    /// Statements before every object, such as the extensions the tables
+    /// use.
+    pub before: Vec<String>,
+    /// Statements right after the `CREATE` of a table, by table, such as
+    /// making it a hypertable of TimescaleDB.
+    pub after_table: std::collections::BTreeMap<String, Vec<String>>,
+}
+
 /// What one result of a statement was.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(
@@ -598,6 +624,15 @@ pub trait Connection: Send {
         _table: &'a str,
     ) -> BoxFuture<'a, Result<Vec<String>, Error>> {
         Box::pin(async { Ok(Vec::new()) })
+    }
+
+    /// What a dump of the `tables` of `database` needs besides them.
+    fn dump_extras<'a>(
+        &'a mut self,
+        _database: &'a str,
+        _tables: &'a [String],
+    ) -> BoxFuture<'a, Result<DumpExtras, Error>> {
+        Box::pin(async { Ok(DumpExtras::default()) })
     }
 
     /// Closes the connection politely.
@@ -900,6 +935,7 @@ mod tests {
         let objects = vec![DbObject {
             name: "v".into(),
             kind: ObjectKind::View,
+            detail: DETAIL_MATERIALIZED.into(),
         }];
         let json = serde_json::to_value(&objects).unwrap();
         assert_eq!(json[0]["kind"], "view");

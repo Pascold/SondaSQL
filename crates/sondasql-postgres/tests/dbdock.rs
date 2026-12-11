@@ -1045,6 +1045,14 @@ async fn extensions() {
     .await
     .expect("export");
     let script = String::from_utf8(out).unwrap();
+    // It brings the extension, and a hypertable stays one.
+    assert!(
+        script.contains(&format!("CREATE EXTENSION IF NOT EXISTS \"{extension}\";")),
+        "{script}"
+    );
+    if extension == "timescaledb" {
+        assert!(script.contains("SELECT create_hypertable("), "{script}");
+    }
     let before = rows(
         c.as_mut(),
         "SELECT count(*), max(name) FROM sondasql_ext.places",
@@ -1079,9 +1087,235 @@ async fn extensions() {
         .await,
         before
     );
+    if extension == "timescaledb" {
+        let hypertables = rows(
+            c.as_mut(),
+            "SELECT count(*) FROM timescaledb_information.hypertables WHERE hypertable_schema = 'sondasql_ext'",
+        )
+        .await;
+        assert_eq!(int(&hypertables[0][0]), 1);
+    }
     run_script(
         c.as_mut(),
         "DROP SCHEMA sondasql_ext CASCADE; DROP SCHEMA sondasql_ext2 CASCADE",
+    )
+    .await;
+}
+
+/// Sequences, types and extensions in the tree, dropping overloaded
+/// functions, refreshing materialized views, and a dump that brings the
+/// extension its tables use.
+#[tokio::test]
+#[ignore = "needs the DBDock PostgreSQL database"]
+async fn sequences_types_and_extensions() {
+    use sondasql_core::sql::templates::Operation;
+
+    let (target, mut c) = connect().await;
+    let ns = namespace(&target.database, "sondasql_kinds");
+    let dialect = PostgresDriver.dialect();
+    schema(
+        c.as_mut(),
+        "sondasql_kinds",
+        "CREATE EXTENSION IF NOT EXISTS citext SCHEMA sondasql_kinds;
+         CREATE TYPE mood AS ENUM ('sad', 'ok', 'it''s fine');
+         CREATE DOMAIN positive AS integer DEFAULT 1 NOT NULL CONSTRAINT above_zero CHECK (VALUE > 0);
+         CREATE TYPE address AS (street text, number positive);
+         CREATE TYPE score AS RANGE (SUBTYPE = float8);
+         CREATE SEQUENCE counter INCREMENT BY 5 START WITH 100;
+         SELECT nextval('counter'), nextval('counter');
+         CREATE TABLE people (id serial PRIMARY KEY, name citext NOT NULL, feeling mood DEFAULT 'ok',
+           home address, points positive, best score, ticket bigint DEFAULT nextval('counter'));
+         INSERT INTO people (name, feeling, home, points, best) VALUES
+           ('Ala', 'sad', ROW('Long', 3), 7, '[1.5,2)'), ('ola', 'it''s fine', NULL, 2, NULL);
+         CREATE MATERIALIZED VIEW people_count AS SELECT count(*) AS n FROM people;
+         CREATE FUNCTION twice(x integer) RETURNS integer LANGUAGE sql AS 'SELECT x * 2';
+         CREATE FUNCTION twice(x text) RETURNS text LANGUAGE sql AS 'SELECT x || x';",
+    )
+    .await;
+
+    let objects = c.list_objects(&ns).await.unwrap();
+    let find = |name: &str| {
+        objects
+            .iter()
+            .find(|o| o.name == name)
+            .unwrap_or_else(|| panic!("no {name} in {objects:?}"))
+    };
+    assert_eq!(find("counter").kind, ObjectKind::Sequence);
+    assert!(
+        !objects.iter().any(|o| o.name == "people_id_seq"),
+        "a serial column's sequence is part of its table"
+    );
+    for (name, detail) in [
+        ("mood", "enum"),
+        ("positive", "domain"),
+        ("address", "composite"),
+        ("score", "range"),
+    ] {
+        assert_eq!(find(name).kind, ObjectKind::Type);
+        assert_eq!(find(name).detail, detail);
+    }
+    assert_eq!(find("citext").kind, ObjectKind::Extension);
+    assert_eq!(find("people_count").detail, "materialized");
+    assert_eq!(find("people").detail, "");
+    assert!(
+        !objects.iter().any(|o| o.name == "citext_eq"),
+        "{objects:?}"
+    );
+
+    // Each CREATE statement makes the object again in another schema.
+    run_script(
+        c.as_mut(),
+        "DROP SCHEMA IF EXISTS sondasql_kinds2 CASCADE; CREATE SCHEMA sondasql_kinds2",
+    )
+    .await;
+    for name in ["mood", "positive", "score", "address", "counter"] {
+        let create = c
+            .create_statement(&ns, name, find(name).kind)
+            .await
+            .unwrap();
+        let moved = create.replace("sondasql_kinds.", "sondasql_kinds2.");
+        run_script(c.as_mut(), &moved).await;
+    }
+    let mood = c
+        .create_statement(&ns, "mood", ObjectKind::Type)
+        .await
+        .unwrap();
+    assert_eq!(
+        mood,
+        "CREATE TYPE sondasql_kinds.mood AS ENUM ('sad', 'ok', 'it''s fine')"
+    );
+    let counter = rows(c.as_mut(), "SELECT nextval('sondasql_kinds2.counter')").await;
+    assert_eq!(int(&counter[0][0]), 120, "the copy goes on where it stood");
+    let extension = c
+        .create_statement(&ns, "citext", ObjectKind::Extension)
+        .await
+        .unwrap();
+    assert!(extension.starts_with("CREATE EXTENSION IF NOT EXISTS citext"));
+
+    // Operations from the tree.
+    let run = |operation: Operation| operation.statements(dialect);
+    for s in run(Operation::RefreshView {
+        database: ns.clone(),
+        view: "people_count".into(),
+    }) {
+        c.execute(&s, 1)
+            .await
+            .unwrap_or_else(|e| panic!("{s}\n{e}"));
+    }
+    for s in run(Operation::DropRoutine {
+        database: ns.clone(),
+        name: "twice".into(),
+        function: true,
+    }) {
+        c.execute(&s, 1)
+            .await
+            .unwrap_or_else(|e| panic!("{s}\n{e}"));
+    }
+    assert!(!c
+        .list_objects(&ns)
+        .await
+        .unwrap()
+        .iter()
+        .any(|o| o.name == "twice"));
+    let ns2 = namespace(&target.database, "sondasql_kinds2");
+    for (name, object) in [
+        ("address", ObjectKind::Type),
+        ("positive", ObjectKind::Type),
+        ("counter", ObjectKind::Sequence),
+    ] {
+        for s in run(Operation::DropObject {
+            database: ns2.clone(),
+            name: name.into(),
+            object,
+        }) {
+            c.execute(&s, 1)
+                .await
+                .unwrap_or_else(|e| panic!("{s}\n{e}"));
+        }
+    }
+    let left: Vec<String> = c
+        .list_objects(&ns2)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|o| o.name)
+        .collect();
+    assert_eq!(left, ["mood", "score"]);
+    // A materialized view is dropped as one.
+    for s in run(Operation::DropView {
+        database: ns.clone(),
+        view: "people_count".into(),
+    }) {
+        c.execute(&s, 1)
+            .await
+            .unwrap_or_else(|e| panic!("{s}\n{e}"));
+    }
+
+    // A dump brings the extension, the types and the sequence, and comes
+    // back in a schema without them.
+    use sondasql_core::dump::{self, DumpOptions, ExportJob};
+    use sondasql_core::import::{self, ImportOptions};
+    let checksum = "SELECT string_agg(name || ':' || feeling || ':' || coalesce(home::text, '-') || ':' \
+        || points || ':' || coalesce(best::text, '-') || ':' || ticket, ',' ORDER BY id) FROM sondasql_kinds.people";
+    let before = rows(c.as_mut(), checksum).await;
+    for drop_objects in [false, true] {
+        let mut out = Vec::new();
+        dump::run(
+            c.as_mut(),
+            dialect,
+            &ExportJob::Sql {
+                database: ns.clone(),
+                options: DumpOptions {
+                    drop_objects,
+                    ..DumpOptions::default()
+                },
+            },
+            &mut out,
+            &mut |_| {},
+            &AtomicBool::new(false),
+        )
+        .await
+        .expect("export");
+        let script = String::from_utf8(out).unwrap();
+        assert!(
+            script.contains("CREATE EXTENSION IF NOT EXISTS \"citext\";"),
+            "{script}"
+        );
+        if !drop_objects {
+            run_script(
+                c.as_mut(),
+                "DROP SCHEMA sondasql_kinds CASCADE; CREATE SCHEMA sondasql_kinds",
+            )
+            .await;
+        }
+        import::run(
+            c.as_mut(),
+            import::Source::new(
+                std::io::Cursor::new(script.clone().into_bytes()),
+                script.len() as u64,
+            ),
+            &ImportOptions {
+                database: Some(ns.clone()),
+                stop_on_error: true,
+                syntax: SqlSyntax::Postgres,
+            },
+            &mut |_| {},
+            &AtomicBool::new(false),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("import: {e:?}\n{script}"));
+        assert_eq!(rows(c.as_mut(), checksum).await, before, "{script}");
+        let next = rows(c.as_mut(), "SELECT nextval('sondasql_kinds.counter')").await;
+        assert_eq!(int(&next[0][0]), 120, "{script}");
+        run_script(
+            c.as_mut(),
+            "SELECT setval('sondasql_kinds.counter', 115, true)",
+        )
+        .await;
+    }
+    run_script(
+        c.as_mut(),
+        "DROP SCHEMA sondasql_kinds CASCADE; DROP SCHEMA sondasql_kinds2 CASCADE",
     )
     .await;
 }

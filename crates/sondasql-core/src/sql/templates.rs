@@ -210,6 +210,17 @@ pub enum Operation {
         database: String,
         name: String,
     },
+    /// Drops a sequence, a type or an extension.
+    DropObject {
+        database: String,
+        name: String,
+        object: crate::ObjectKind,
+    },
+    /// Reads the rows of a materialized view again.
+    RefreshView {
+        database: String,
+        view: String,
+    },
 }
 
 impl Operation {
@@ -224,8 +235,9 @@ impl Operation {
             Self::DropTable { database, table } => {
                 vec![format!("DROP TABLE {}", qualified(database, table))]
             }
+            // A view may be a materialized one.
             Self::DropView { database, view } => {
-                vec![format!("DROP VIEW {}", qualified(database, view))]
+                vec![dialect.drop_object(crate::ObjectKind::View, database, view)]
             }
             Self::RenameTable {
                 database,
@@ -264,6 +276,17 @@ impl Operation {
             Self::DropEvent { database, name } => {
                 vec![dialect.drop_object(crate::ObjectKind::Event, database, name)]
             }
+            Self::DropObject {
+                database,
+                name,
+                object,
+            } => vec![dialect.drop_object(*object, database, name)],
+            Self::RefreshView { database, view } => {
+                vec![format!(
+                    "REFRESH MATERIALIZED VIEW {}",
+                    qualified(database, view)
+                )]
+            }
         }
     }
 
@@ -281,7 +304,9 @@ impl Operation {
             | Self::CopyTable { .. }
             | Self::DropRoutine { .. }
             | Self::DropTrigger { .. }
-            | Self::DropEvent { .. } => None,
+            | Self::DropEvent { .. }
+            | Self::DropObject { .. }
+            | Self::RefreshView { .. } => None,
         }
     }
 }
