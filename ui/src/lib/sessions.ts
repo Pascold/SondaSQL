@@ -1,7 +1,7 @@
 // The session commands of the Rust side.
 import { invoke } from "@tauri-apps/api/core";
 
-import type { ConnId, ObjectKind, RequestId, TlsMode } from "./worker";
+import type { ConnId, ObjectKind, Product, RequestId, TlsMode } from "./worker";
 
 /** A saved connection; the names follow `config.toml`. */
 export interface Session {
@@ -24,6 +24,8 @@ export interface Session {
   folder?: string;
   /** The SSH server the connection goes through; missing when unused. */
   ssh?: SshSession;
+  /** The server product seen at the last connection; missing until then. */
+  product?: Product;
 }
 
 export type SshAuth = "password" | "key" | "agent";
@@ -114,6 +116,8 @@ export const sessionsApi = {
   check: (session: Session, port: string) => invoke<Session>("check_session", { session, port }),
   save: (form: SessionForm) => invoke<Session>("save_session", { form }),
   remove: (id: string) => invoke<void>("delete_session", { id }),
+  /** The sessions when keeping `product` changed them, else `null`. */
+  rememberProduct: (id: string, product: Product) => invoke<Session[] | null>("remember_product", { id, product }),
   /** The answer comes as `passwordLoaded` for `id`, or `id-ssh` with `ssh`. */
   loadPassword: (id: string, ssh = false) => invoke<void>("load_password", { id, ssh }),
   sshHostKey: (request: RequestId, host: string, port: number) => invoke<void>("ssh_host_key", { request, host, port }),

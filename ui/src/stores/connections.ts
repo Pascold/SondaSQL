@@ -237,6 +237,10 @@ export const useConnections = create<ConnectionsStore>((set, get) => {
           };
           const server: Node = { kind: "server", conn: event.conn };
           set((s) => ({ list: [...s.list, connection], connecting: null, selected: server }));
+          // The session shows its database type before it connects next time.
+          if (description.session.product !== event.result.Ok.product) {
+            sessionsApi.rememberProduct(description.session.id, event.result.Ok.product).catch(() => {});
+          }
           useApp.getState().setNotice(null);
           useApp.getState().setSessionManagerOpen(false);
           get().toggle(server, true);

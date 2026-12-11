@@ -18,7 +18,6 @@ import {
   Puzzle,
   RefreshCw,
   Search,
-  Server,
   Shapes,
   SquareFunction,
   SquareTerminal,
@@ -51,6 +50,7 @@ import type { Operation, QueryKind } from "@/lib/tools";
 import { cn } from "@/lib/utils";
 import { serverLabel, type DbObject, type ObjectKind } from "@/lib/worker";
 import { connectionOf, nodeKey, useConnections, type Connection, type DatabaseNode, type Loadable, type Node } from "@/stores/connections";
+import { DbIcon, productOf } from "@/components/shell/DbIcon";
 import { SessionMark } from "@/components/shell/SessionMark";
 import { disconnect } from "@/components/shell/UnsavedDialogs";
 import { useApp } from "@/stores/app";
@@ -102,7 +102,7 @@ function ConnectionNode({ connection }: { connection: Connection }) {
           <Row
             depth={0}
             {...state}
-            icon={<Server className="size-3.5 text-primary" />}
+            icon={<DbIcon product={productOf(connection.session, connection.info.product)} />}
             label={
               <span className="flex min-w-0 items-center gap-1.5">
                 <span className="truncate font-medium">{connection.session.name}</span>

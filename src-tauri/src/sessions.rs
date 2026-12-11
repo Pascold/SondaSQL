@@ -90,6 +90,22 @@ pub fn new_session(state: State<'_, AppState>, name: String) -> Session {
     }
 }
 
+/// Keeps the server product a session connected to, such as `mariadb`, for
+/// its icon; returns the sessions when that changed them, `None` otherwise.
+#[tauri::command]
+pub fn remember_product(
+    state: State<'_, AppState>,
+    id: String,
+    product: String,
+) -> Result<Option<Vec<Session>>, String> {
+    let mut config = state.config();
+    if !config.remember_product(&id, &product) {
+        return Ok(None);
+    }
+    state.save_config(&config)?;
+    Ok(Some(config.sessions.clone()))
+}
+
 /// An id no saved session uses, for a copy of a session.
 #[tauri::command]
 pub fn new_session_id(state: State<'_, AppState>) -> String {

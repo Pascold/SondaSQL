@@ -124,6 +124,11 @@ pub struct Session {
     /// The SSH server the connection goes through.
     #[serde(skip_serializing_if = "SshSession::is_unused")]
     pub ssh: SshSession,
+    /// The server product seen at the last connection, such as `mariadb`
+    /// (see [`crate::Product`]), so the session shows its icon before it
+    /// connects; empty until it has connected.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub product: String,
 }
 
 /// The SSH tunnel of a session. Its password or the passphrase of its key
@@ -194,6 +199,7 @@ impl Default for Session {
             read_only: false,
             folder: String::new(),
             ssh: SshSession::default(),
+            product: String::new(),
         }
     }
 }
@@ -511,6 +517,18 @@ impl AppConfig {
 
     pub fn session(&self, id: &str) -> Option<&Session> {
         self.sessions.iter().find(|s| s.id == id)
+    }
+
+    /// Keeps `product` as the server product of session `id`; `false` when
+    /// it was known already (or the session is gone), so nothing changed.
+    pub fn remember_product(&mut self, id: &str, product: &str) -> bool {
+        match self.sessions.iter_mut().find(|s| s.id == id) {
+            Some(session) if session.product != product => {
+                session.product = product.to_owned();
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Replaces the session with the same id, or adds it at the end.

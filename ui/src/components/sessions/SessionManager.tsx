@@ -12,7 +12,6 @@ import {
   Loader2,
   Plug,
   Plus,
-  Server,
   Trash2,
 } from "lucide-react";
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
@@ -56,6 +55,7 @@ import {
   type SshSession,
 } from "@/lib/sessions";
 import { cn } from "@/lib/utils";
+import { DbIcon, productOf } from "@/components/shell/DbIcon";
 import { SessionMark } from "@/components/shell/SessionMark";
 import { HeidiImportDialog } from "@/components/sessions/HeidiImportDialog";
 import { onWorkerEvent, requestId, serverLabel, type RequestId, type Result, type ServerInfo } from "@/lib/worker";
@@ -548,7 +548,7 @@ export function SessionManager() {
                         selected ? "bg-sidebar-accent text-sidebar-accent-foreground" : "hover:bg-sidebar-accent/60",
                       )}
                     >
-                      <Server className="size-3.5 shrink-0 text-muted-foreground" />
+                      <DbIcon product={productOf(session)} />
                       <span className="min-w-0 flex-1 truncate">{session.name}</span>
                       <SessionMark session={session} />
                       {selected && dirty && <span className="size-1.5 shrink-0 rounded-full bg-warning" />}
@@ -575,7 +575,7 @@ export function SessionManager() {
                 })))}
                 {draft && !draft.original && (
                   <div className="flex items-center gap-2 rounded-md bg-sidebar-accent px-2 py-1.5 italic">
-                    <Server className="size-3.5 shrink-0 text-muted-foreground" />
+                    <DbIcon product={productOf(draft.session)} />
                     <span className="truncate">{draft.session.name || t("sessions.new_name")}</span>
                   </div>
                 )}
