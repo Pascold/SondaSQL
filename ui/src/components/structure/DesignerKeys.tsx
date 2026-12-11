@@ -7,7 +7,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { uid, type ForeignKeyDesign, type IndexDesign, type IndexKind, type TableDesign } from "@/lib/design";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
-import { connectionOf, useConnections } from "@/stores/connections";
+import { connectionOf, useConnections, type DatabaseNode } from "@/stores/connections";
 import { useDesigner } from "@/stores/designer";
 import { loadStructure } from "@/stores/tools";
 
@@ -215,18 +215,33 @@ export function ForeignKeysSection(props: { tab: string; draft: TableDesign; con
   const edit = (change: (d: TableDesign) => TableDesign) => useDesigner.getState().edit(tab, change);
   // The selector returns what the store holds: a list made here would be
   // new on every read, and the store would render without end.
-  const objects = useConnections((s) => {
+  const databases = useConnections((s) => {
     const node = connectionOf(s.list, conn)?.databases;
-    return node?.state === "loaded" ? node.value.find((d) => d.name === database)?.objects : undefined;
+    return node?.state === "loaded" ? node.value : undefined;
   });
-  const tables = useMemo(
-    () => (objects?.state === "loaded" ? objects.value.filter((o) => o.kind === "table").map((o) => o.name) : null),
-    [objects],
+  // The database and, with schemas (PostgreSQL), the other schemas of its
+  // database, whose tables keys may refer to too.
+  const sources = useMemo(() => {
+    const own = databases?.find((d) => d.name === database);
+    if (!own) return [];
+    const others = own.parent ? databases!.filter((d) => d.parent === own.parent && d.name !== database) : [];
+    return [own, ...others];
+  }, [databases, database]);
+  const tables = useMemo<RefTable[]>(
+    () =>
+      sources.flatMap((d, k) =>
+        d.objects.state === "loaded"
+          ? d.objects.value
+              .filter((o) => o.kind === "table")
+              .map((o) => ({ refDatabase: k === 0 ? "" : (d.label ?? d.name), table: o.name, namespace: d.name }))
+          : [],
+      ),
+    [sources],
   );
-  const idle = objects?.state === "idle";
+  const idle = sources.filter((d) => d.objects.state === "idle").map((d) => d.name).join("\u0001");
   useEffect(() => {
-    if (idle) useConnections.getState().loadObjects(conn, database);
-  }, [idle, conn, database]);
+    for (const name of idle ? idle.split("\u0001") : []) useConnections.getState().loadObjects(conn, name);
+  }, [idle, conn]);
 
   const add = () =>
     edit((d) => {
@@ -259,7 +274,8 @@ export function ForeignKeysSection(props: { tab: string; draft: TableDesign; con
             key={key.uid}
             value={key}
             columns={draft.columns.map((c) => c.name).filter(Boolean)}
-            tables={tables ?? []}
+            tables={tables}
+            sources={sources}
             conn={conn}
             database={database}
             readOnly={readOnly}
@@ -272,10 +288,22 @@ export function ForeignKeysSection(props: { tab: string; draft: TableDesign; con
   );
 }
 
+/** A table a key can refer to: `refDatabase` is empty for one of the
+ *  table's own database (or schema). */
+interface RefTable {
+  refDatabase: string;
+  table: string;
+  namespace: string;
+}
+
+/** The value of a referenced table in the list. */
+const refValue = (refDatabase: string, table: string) => `${refDatabase}\u0001${table}`;
+
 function ForeignKeyRow(props: {
   value: ForeignKeyDesign;
   columns: string[];
-  tables: string[];
+  tables: RefTable[];
+  sources: DatabaseNode[];
   conn: number;
   database: string;
   readOnly: boolean;
@@ -284,8 +312,17 @@ function ForeignKeyRow(props: {
 }) {
   const { t } = useI18n();
   const { value, readOnly } = props;
-  const refColumns = useRefColumns(props.conn, value.refDatabase || props.database, value.refTable);
-  const tables = value.refTable && !props.tables.includes(value.refTable) ? [value.refTable, ...props.tables] : props.tables;
+  // A key to another schema names the schema; its columns are read in its
+  // namespace. Another database (MySQL) is its own namespace.
+  const refNamespace = !value.refDatabase
+    ? props.database
+    : (props.sources.find((d, k) => k > 0 && (d.label ?? d.name) === value.refDatabase)?.name ?? value.refDatabase);
+  const refColumns = useRefColumns(props.conn, refNamespace, value.refTable);
+  const current = refValue(value.refDatabase, value.refTable);
+  const tables =
+    value.refTable && !props.tables.some((t) => refValue(t.refDatabase, t.table) === current)
+      ? [{ refDatabase: value.refDatabase, table: value.refTable, namespace: refNamespace }, ...props.tables]
+      : props.tables;
   const action = (which: "onDelete" | "onUpdate") => (
     <Select
       value={value[which] || DEFAULT_ACTION}
@@ -333,14 +370,21 @@ function ForeignKeyRow(props: {
           onChange={(columns) => props.onChange({ columns })}
         />
         <ArrowRight className="size-3.5 text-muted-foreground" />
-        <Select value={value.refTable || undefined} disabled={readOnly} onValueChange={(refTable) => props.onChange({ refTable, refColumns: [] })}>
+        <Select
+          value={value.refTable ? current : undefined}
+          disabled={readOnly}
+          onValueChange={(picked) => {
+            const [refDatabase, refTable] = picked.split("\u0001");
+            props.onChange({ refDatabase, refTable, refColumns: [] });
+          }}
+        >
           <SelectTrigger size="sm" className={cn(field, "w-full font-mono")}>
             <SelectValue placeholder={t("design.ref_table")} />
           </SelectTrigger>
           <SelectContent>
-            {tables.map((name) => (
-              <SelectItem key={name} value={name} className="font-mono text-xs">
-                {value.refDatabase ? `${value.refDatabase}.${name}` : name}
+            {tables.map((ref) => (
+              <SelectItem key={refValue(ref.refDatabase, ref.table)} value={refValue(ref.refDatabase, ref.table)} className="font-mono text-xs">
+                {ref.refDatabase ? `${ref.refDatabase}.${ref.table}` : ref.table}
               </SelectItem>
             ))}
           </SelectContent>
