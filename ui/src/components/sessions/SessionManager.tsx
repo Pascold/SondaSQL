@@ -124,9 +124,22 @@ function formOf(draft: Draft): SessionForm {
   };
 }
 
+/** A check of the Rust side, and the session it was made for. */
+interface CheckState {
+  id: string;
+  original: Session | null;
+  checked: Checked | null;
+}
+
+/** Whether the form differs from the saved session. Without a check of
+ *  this session yet (one was just selected), the form is compared as it
+ *  is, so a fresh session does not look changed for a moment. */
 function isDirty(draft: Draft, checked: Checked | null): boolean {
   if (!draft.original || draft.passwordChanged || draft.sshSecretChanged) return true;
-  if (!checked || !("ok" in checked)) return true;
+  if (!checked) {
+    return draft.port !== String(draft.original.port) || JSON.stringify(draft.session) !== JSON.stringify(draft.original);
+  }
+  if (!("ok" in checked)) return true;
   return JSON.stringify(checked.ok) !== JSON.stringify(draft.original);
 }
 
@@ -164,7 +177,10 @@ export function SessionManager() {
   const [sessions, setSessions] = useState<Session[]>([]);
   const [drivers, setDrivers] = useState<DriverInfo[]>([]);
   const [draft, setDraft] = useState<Draft | null>(null);
-  const [checked, setChecked] = useState<Checked | null>(null);
+  const [checkState, setCheckState] = useState<CheckState | null>(null);
+  // A check of another session (the one selected before) does not count.
+  const checked =
+    checkState && draft && checkState.id === draft.session.id && checkState.original === draft.original ? checkState.checked : null;
   const [pending, setPending] = useState<Pending | null>(null);
   const [deleteAsked, setDeleteAsked] = useState(false);
   const [test, setTest] = useState<TestState>({ state: "idle" });
@@ -246,13 +262,15 @@ export function SessionManager() {
   // The Rust side checks every change, so the form shows what is wrong.
   useEffect(() => {
     if (!draft) {
-      setChecked(null);
+      setCheckState(null);
       return;
     }
     let current = true;
+    const of = { id: draft.session.id, original: draft.original };
     sessionsApi.check(draft.session, draft.port).then(
-      (ok) => current && setChecked({ ok }),
-      (error: FormError) => current && setChecked(error.kind === "invalid" ? { problems: error.problems } : null),
+      (ok) => current && setCheckState({ ...of, checked: { ok } }),
+      (error: FormError) =>
+        current && setCheckState({ ...of, checked: error.kind === "invalid" ? { problems: error.problems } : null }),
     );
     return () => {
       current = false;
