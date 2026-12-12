@@ -14,11 +14,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   its right-click menu.
 - A search field above the sessions finds them by name, folder, host,
   user or database; **Escape** empties it.
+- The session form has the options of HeidiSQL's session manager:
+  - **General**: ask for the user and password on every connection
+    (nothing is saved), the databases the tree shows, a compressed protocol
+    (MariaDB and MySQL) and a comment.
+  - **SSL/TLS**: a CA certificate of your own, a client certificate and key
+    for servers that ask for one, and checking the authority of the
+    server's certificate without its host name.
+  - **Advanced**: a startup script run on every new connection, a limit on
+    how long statements run, a ping that keeps an idle connection open,
+    the time zone of this computer, clear-text authentication for PAM and
+    LDAP (MariaDB and MySQL), a pattern of databases to hide, and a log of
+    the statements that change the structure, the data or only read.
+  - **Statistics**: when the session was made, when it last connected and
+    how often it connected or failed to.
+- Import from HeidiSQL brings these options and the counts of its
+  sessions too.
 
 ### Fixed
 
 - Choosing a session in the session manager flashed the mark of unsaved
   changes next to it for a moment.
+- A failed TLS connection to PostgreSQL says why, such as a certificate
+  for another host name, instead of only that the handshake failed.
 
 ## [0.3.1] - 2026-12-12
 

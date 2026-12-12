@@ -35,6 +35,10 @@ oglądasz jej dane albo piszesz SQL i go uruchamiasz.
   Linuksie), nigdy do pliku. **Testuj połączenie** sprawdza sesję przed
   zapisaniem. Sesje można układać w foldery, np. Produkcja i Testy,
   ustawiać w swojej kolejności przeciąganiem i wyszukiwać polem nad listą.
+  Jak w HeidiSQL sesja może pytać o login przy każdym połączeniu, pokazywać
+  tylko wybrane bazy, używać własnych certyfikatów (CA, certyfikat i klucz
+  klienta), uruchamiać skrypt startowy, ograniczać czas poleceń, podtrzymywać
+  bezczynne połączenie, zapisywać polecenia do pliku i liczyć połączenia.
 - **Import z HeidiSQL**: sesje HeidiSQL (z rejestru albo z pliku
   `portable_settings.txt` wersji przenośnej) przychodzą z folderami, TLS
   i tunelem SSH; na życzenie także hasła, do systemowego magazynu haseł.

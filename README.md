@@ -35,6 +35,11 @@ and run it.
   never to a file. **Test connection** checks a session before you save it.
   Sessions can be put in folders, such as Production and Tests, put in
   your own order by dragging them, and found with the search field.
+  As in HeidiSQL, a session can ask for its login on every connection,
+  show only some databases, use certificates of its own (CA, client
+  certificate and key), run a startup script, limit how long statements
+  run, keep an idle connection open, log its statements to a file and
+  count its connections.
 - **Import from HeidiSQL**: the sessions of HeidiSQL (from the registry
   or a portable copy's `portable_settings.txt`) come with their folders,
   TLS and SSH tunnel; their passwords too if you choose, into the system
