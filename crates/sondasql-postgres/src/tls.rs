@@ -1,14 +1,19 @@
 //! TLS for PostgreSQL through rustls, like the other drivers: the
-//! certificate is checked against the web roots, against another name when
-//! the connection goes through an SSH tunnel, or not at all.
+//! certificate is checked against the web roots (and the session's own
+//! authority), against another name when the connection goes through an
+//! SSH tunnel, only for its authority, or not at all. A session can show
+//! a certificate of its own.
 
 use std::sync::Arc;
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::client::WebPkiServerVerifier;
-use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
-use rustls::{ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme};
-use sondasql_core::{Error, TlsMode};
+use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
+use rustls::{
+    CertificateError, ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme,
+};
+use sondasql_core::{Error, TlsFiles, TlsMode};
 use tokio_postgres_rustls::MakeRustlsConnect;
 
 #[derive(Debug)]
@@ -16,6 +21,8 @@ struct Verifier {
     inner: Arc<WebPkiServerVerifier>,
     /// Accept any certificate.
     any: bool,
+    /// Accept a certificate of a trusted authority for any name.
+    any_name: bool,
     /// The name the certificate must be valid for instead of the host.
     name: Option<ServerName<'static>>,
 }
@@ -33,8 +40,15 @@ impl ServerCertVerifier for Verifier {
             return Ok(ServerCertVerified::assertion());
         }
         let name = self.name.as_ref().unwrap_or(server_name);
-        self.inner
+        match self
+            .inner
             .verify_server_cert(end_entity, intermediates, name, ocsp_response, now)
+        {
+            Err(rustls::Error::InvalidCertificate(
+                CertificateError::NotValidForName | CertificateError::NotValidForNameContext { .. },
+            )) if self.any_name => Ok(ServerCertVerified::assertion()),
+            other => other,
+        }
     }
 
     fn verify_tls12_signature(
@@ -62,10 +76,23 @@ impl ServerCertVerifier for Verifier {
 
 /// The TLS connector of `mode`; `tls_host` replaces the host the
 /// certificate is checked for.
-pub(crate) fn connector(mode: TlsMode, tls_host: Option<&str>) -> Result<MakeRustlsConnect, Error> {
+pub(crate) fn connector(
+    mode: TlsMode,
+    tls_host: Option<&str>,
+    files: &TlsFiles,
+) -> Result<MakeRustlsConnect, Error> {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let mut roots = RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let file_error = |path: &str, e: &dyn std::fmt::Display| Error::Tls(format!("{path}: {e}"));
+    if !files.ca.is_empty() {
+        for cert in
+            CertificateDer::pem_file_iter(&files.ca).map_err(|e| file_error(&files.ca, &e))?
+        {
+            let cert = cert.map_err(|e| file_error(&files.ca, &e))?;
+            roots.add(cert).map_err(|e| file_error(&files.ca, &e))?;
+        }
+    }
     let inner = WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider.clone())
         .build()
         .map_err(|e| Error::Tls(e.to_string()))?;
@@ -76,13 +103,26 @@ pub(crate) fn connector(mode: TlsMode, tls_host: Option<&str>) -> Result<MakeRus
     let verifier = Verifier {
         inner,
         any: mode == TlsMode::Unverified,
+        any_name: mode == TlsMode::VerifiedCa,
         name,
     };
-    let config = ClientConfig::builder_with_provider(provider)
+    let builder = ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .map_err(|e| Error::Tls(e.to_string()))?
         .dangerous()
-        .with_custom_certificate_verifier(Arc::new(verifier))
-        .with_no_client_auth();
+        .with_custom_certificate_verifier(Arc::new(verifier));
+    let config = if files.cert.is_empty() || files.key.is_empty() {
+        builder.with_no_client_auth()
+    } else {
+        let chain = CertificateDer::pem_file_iter(&files.cert)
+            .map_err(|e| file_error(&files.cert, &e))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| file_error(&files.cert, &e))?;
+        let key =
+            PrivateKeyDer::from_pem_file(&files.key).map_err(|e| file_error(&files.key, &e))?;
+        builder
+            .with_client_auth_cert(chain, key)
+            .map_err(|e| Error::Tls(e.to_string()))?
+    };
     Ok(MakeRustlsConnect::new(config))
 }

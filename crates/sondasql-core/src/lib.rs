@@ -20,6 +20,7 @@ pub mod heidisql;
 pub mod history;
 pub mod i18n;
 pub mod import;
+pub mod log;
 pub mod maintenance;
 pub mod objects;
 pub mod paths;
@@ -85,6 +86,56 @@ pub enum TlsMode {
     Unverified,
     /// Encrypted, and the certificate must be valid for the host name.
     Verified,
+    /// Encrypted, and the certificate must come from a trusted authority,
+    /// whatever host name it is for.
+    VerifiedCa,
+}
+
+/// Certificates of a TLS connection besides the system's: files in PEM.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TlsFiles {
+    /// The authority that signed the server's certificate, trusted next to
+    /// the usual ones; empty for none.
+    pub ca: String,
+    /// The certificate and private key the client shows, for servers that
+    /// ask for one; empty for none.
+    pub cert: String,
+    pub key: String,
+}
+
+/// What runs on every new connection of a session, after it opens.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SessionSetup {
+    /// Use the time zone of this computer for dates and times.
+    pub client_time_zone: bool,
+    /// Statements stop after this many seconds; 0 for no limit.
+    pub query_timeout: u32,
+    /// A file of SQL statements run on every new connection; empty for
+    /// none.
+    pub startup_script: String,
+    /// Seconds without work after which the connection is checked, so it
+    /// stays open; 0 for never.
+    pub keepalive: u32,
+    /// Where statements are written down, if anywhere.
+    pub log: Option<log::QueryLog>,
+}
+
+impl SessionSetup {
+    /// The offset of this computer's time zone now, such as `+01:00`.
+    pub fn utc_offset() -> String {
+        let seconds = jiff::Zoned::now().offset().seconds();
+        let sign = if seconds < 0 { '-' } else { '+' };
+        let minutes = seconds.unsigned_abs() / 60;
+        format!("{sign}{:02}:{:02}", minutes / 60, minutes % 60)
+    }
+
+    /// The name of this computer's time zone, such as `Europe/Warsaw`, if
+    /// the system tells it.
+    pub fn time_zone_name() -> Option<String> {
+        jiff::tz::TimeZone::system().iana_name().map(str::to_owned)
+    }
 }
 
 /// Everything a driver needs to open a connection. It can be read from the
@@ -112,6 +163,17 @@ pub struct ConnectParams {
     /// not it, as through an SSH tunnel; set by the worker.
     #[serde(skip)]
     pub tls_host: Option<String>,
+    #[serde(default)]
+    pub tls_files: TlsFiles,
+    /// Compress what goes between client and server (MariaDB and MySQL).
+    #[serde(default)]
+    pub compress: bool,
+    /// Allow sending the password in clear text when the server asks for it,
+    /// as with PAM or LDAP (MariaDB and MySQL); only safe with TLS.
+    #[serde(default)]
+    pub cleartext_auth: bool,
+    #[serde(default)]
+    pub setup: SessionSetup,
 }
 
 impl ConnectParams {
@@ -138,6 +200,10 @@ impl fmt::Debug for ConnectParams {
             .field("read_only", &self.read_only)
             .field("ssh", &self.ssh)
             .field("tls_host", &self.tls_host)
+            .field("tls_files", &self.tls_files)
+            .field("compress", &self.compress)
+            .field("cleartext_auth", &self.cleartext_auth)
+            .field("setup", &self.setup)
             .finish()
     }
 }

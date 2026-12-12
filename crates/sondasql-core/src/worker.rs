@@ -451,6 +451,10 @@ struct Link {
     abort: tokio::sync::watch::Sender<u64>,
     /// Only statements that read run, see [`ConnectParams::read_only`].
     read_only: bool,
+    /// How long the connection may stay idle before it is checked.
+    keepalive: Option<Duration>,
+    /// Where the statements it runs are written down.
+    log: Option<crate::log::QueryLog>,
 }
 
 /// Hands events to the sink of the user interface.
@@ -583,6 +587,8 @@ const CANCEL_GRACE: Duration = if cfg!(test) {
 
 /// How often the log notes that a command is still waiting.
 const SLOW_NOTE: Duration = Duration::from_secs(10);
+/// How long a ping of an idle connection may take.
+const PING_LIMIT: Duration = Duration::from_secs(15);
 
 const TIMED_OUT: &str = "the server did not answer in time; the connection was opened again";
 
@@ -616,6 +622,9 @@ async fn dispatch(
                     route: route.clone(),
                     link: Arc::new(Link {
                         read_only: route.params.read_only,
+                        keepalive: (route.params.setup.keepalive > 0)
+                            .then(|| Duration::from_secs(u64::from(route.params.setup.keepalive))),
+                        log: route.params.setup.log.clone(),
                         ..Link::default()
                     }),
                 };
@@ -983,7 +992,25 @@ async fn run_connection(
     }
     let mut abort = link.abort.subscribe();
     let mut number = 0;
-    while let Some(work) = queue.recv().await {
+    loop {
+        // An idle connection is checked now and then, so servers and
+        // firewalls do not close it; one that does not answer is opened
+        // again with the next work.
+        let work = match (link.keepalive, connection.as_mut()) {
+            (Some(every), Some(open)) => tokio::select! {
+                work = queue.recv() => work,
+                () = tokio::time::sleep(every) => {
+                    let alive = tokio::time::timeout(PING_LIMIT, open.execute("SELECT 1", 1)).await;
+                    if !matches!(alive, Ok(Ok(_))) {
+                        tracing::info!(conn, "the connection did not answer a ping; it opens again when needed");
+                        connection = None;
+                    }
+                    continue;
+                }
+            },
+            _ => queue.recv().await,
+        };
+        let Some(work) = work else { break };
         number += 1;
         let name = work.name();
         if connection.is_none() {
@@ -1155,6 +1182,11 @@ async fn perform(
             let result = if link.read_only {
                 Err(EditError::Other(READ_ONLY.into()))
             } else {
+                if let Some(log) = &link.log {
+                    for sql in statements {
+                        log.write(sql);
+                    }
+                }
                 apply_edits(connection, statements).await
             };
             emitter.emit(Event::EditsApplied {
@@ -1189,6 +1221,7 @@ async fn perform(
                 request: *request,
                 cancelled: &link.cancelled,
                 read_only: link.read_only,
+                log: link.log.as_ref(),
                 emitter,
             };
             run.execute(connection, database.as_deref(), statements, *max_rows)
@@ -1261,6 +1294,7 @@ struct Run<'a> {
     request: RequestId,
     cancelled: &'a AtomicBool,
     read_only: bool,
+    log: Option<&'a crate::log::QueryLog>,
     emitter: &'a Emitter,
 }
 
@@ -1287,6 +1321,9 @@ impl Run<'_> {
             let result = if self.read_only && !crate::sql::run::reads_only(sql) {
                 Err(READ_ONLY.to_owned())
             } else {
+                if let Some(log) = self.log {
+                    log.write(sql);
+                }
                 connection
                     .execute(sql, max_rows)
                     .await
@@ -1427,7 +1464,30 @@ async fn connect(
         .find(driver)
         .ok_or_else(|| format!("unknown database type {driver}"))?;
     let params = route.params().await?;
-    driver.connect(&params).await.map_err(|e| e.to_string())
+    let mut connection = driver.connect(&params).await.map_err(|e| e.to_string())?;
+    let script = params.setup.startup_script.trim();
+    if !script.is_empty() {
+        startup_script(connection.as_mut(), driver.dialect(), script)
+            .await
+            .map_err(|e| format!("{script}: {e}"))?;
+    }
+    Ok(connection)
+}
+
+/// Runs the statements of the file `path` on a new connection.
+async fn startup_script(
+    connection: &mut dyn Connection,
+    dialect: &dyn crate::edit::Dialect,
+    path: &str,
+) -> Result<(), String> {
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    for statement in crate::sql::split::split_with(&text, dialect.syntax()) {
+        connection
+            .execute(&statement.text, 0)
+            .await
+            .map_err(|e| format!("line {}: {e}", statement.line + 1))?;
+    }
+    Ok(())
 }
 
 async fn test_connection(

@@ -2207,3 +2207,150 @@ async fn mariadb_csv_import_round_trip() {
 async fn mysql_csv_import_round_trip() {
     csv_import_round_trip("mysql").await;
 }
+
+/// What a session sets on each connection: compression, its time zone and
+/// a limit on statements.
+async fn session_options_apply(engine: &str, product: Product) {
+    let target = target(engine);
+    let mut options = params(&target, TlsMode::Disabled);
+    options.compress = true;
+    options.setup.client_time_zone = true;
+    options.setup.query_timeout = 7;
+    let mut c = MySqlDriver
+        .connect(&options)
+        .await
+        .unwrap_or_else(|e| panic!("{engine}: {e}"));
+    let variable = if product == Product::MariaDb {
+        "@@max_statement_time"
+    } else {
+        "@@max_execution_time"
+    };
+    let outcomes = c
+        .execute(&format!("SELECT @@time_zone, {variable}"), 10)
+        .await
+        .unwrap();
+    let sondasql_core::QueryOutcome::Rows { rows, .. } = &outcomes[0] else {
+        panic!("{outcomes:?}");
+    };
+    assert_eq!(
+        rows.rows[0][0].to_text(),
+        sondasql_core::SessionSetup::utc_offset()
+    );
+    let limit = rows.rows[0][1].to_text();
+    let expected = if product == Product::MariaDb {
+        "7"
+    } else {
+        "7000"
+    };
+    assert!(limit.starts_with(expected), "{limit}");
+    // A statement past the limit is stopped (MySQL stops only SELECT).
+    let error = c
+        .execute("SELECT SLEEP(10) FROM DUAL WHERE 1 = 1", 1)
+        .await
+        .err()
+        .map(|e| e.to_string());
+    if product == Product::MariaDb {
+        assert!(error.is_some(), "the limit stops it");
+    } else {
+        // MySQL ends SLEEP early and returns 1 instead of failing.
+        let _ = error;
+    }
+    c.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs the DBDock MariaDB database"]
+async fn mariadb_session_options_apply() {
+    session_options_apply("mariadb", Product::MariaDb).await;
+}
+
+#[tokio::test]
+#[ignore = "needs the DBDock MySQL database"]
+async fn mysql_session_options_apply() {
+    session_options_apply("mysql", Product::MySql).await;
+}
+
+/// A server whose certificate comes from an authority of its own, for a
+/// name other than the one connected to, that asks a user for a client
+/// certificate. SONDASQL_TEST_TLS_DIR holds `ca.pem`, `client.pem` and
+/// `client.key`; SONDASQL_TEST_TLS_PORT is the server (root password
+/// `rootpw`, user `certuser` / `certpw` REQUIRE X509).
+#[tokio::test]
+#[ignore = "needs a MariaDB server with certificates of its own"]
+async fn certificates_of_the_session() {
+    let (Ok(dir), Ok(port)) = (
+        std::env::var("SONDASQL_TEST_TLS_DIR"),
+        std::env::var("SONDASQL_TEST_TLS_PORT"),
+    ) else {
+        eprintln!("SONDASQL_TEST_TLS_DIR or _PORT is not set, skipped");
+        return;
+    };
+    let file = |name: &str| std::path::Path::new(&dir).join(name).display().to_string();
+    let base = ConnectParams {
+        host: "127.0.0.1".into(),
+        port: port.parse().unwrap(),
+        user: "root".into(),
+        password: "rootpw".into(),
+        ..ConnectParams::default()
+    };
+    let with = |tls: TlsMode, ca: bool| ConnectParams {
+        tls,
+        tls_files: sondasql_core::TlsFiles {
+            ca: if ca { file("ca.pem") } else { String::new() },
+            ..Default::default()
+        },
+        ..base.clone()
+    };
+    // The authority is unknown without its certificate.
+    assert!(MySqlDriver
+        .connect(&with(TlsMode::Verified, false))
+        .await
+        .is_err());
+    assert!(MySqlDriver
+        .connect(&with(TlsMode::VerifiedCa, false))
+        .await
+        .is_err());
+    // Known, but the certificate is for another name.
+    let error = MySqlDriver
+        .connect(&with(TlsMode::Verified, true))
+        .await
+        .err()
+        .expect("the name does not fit");
+    assert!(
+        error.to_string().to_lowercase().contains("name")
+            || error.to_string().contains("NotValidFor"),
+        "{error}"
+    );
+    // Checking only the authority passes.
+    let c = MySqlDriver
+        .connect(&with(TlsMode::VerifiedCa, true))
+        .await
+        .expect("the authority is trusted");
+    assert!(c.server_info().tls);
+    c.close().await.unwrap();
+
+    // A user that needs a client certificate.
+    let user = ConnectParams {
+        user: "certuser".into(),
+        password: "certpw".into(),
+        ..with(TlsMode::VerifiedCa, true)
+    };
+    assert!(MySqlDriver.connect(&user).await.is_err(), "no certificate");
+    let mut user = user;
+    user.tls_files.cert = file("client.pem");
+    user.tls_files.key = file("client.key");
+    let mut c = MySqlDriver
+        .connect(&user)
+        .await
+        .expect("with the certificate");
+    let outcomes = c.execute("SELECT CURRENT_USER()", 1).await.unwrap();
+    let sondasql_core::QueryOutcome::Rows { rows, .. } = &outcomes[0] else {
+        panic!("{outcomes:?}");
+    };
+    assert!(rows.rows[0][0].to_text().starts_with("certuser@"));
+    c.close().await.unwrap();
+    // A wrong key file is a clear error.
+    let mut broken = user.clone();
+    broken.tls_files.key = file("missing.key");
+    assert!(MySqlDriver.connect(&broken).await.is_err());
+}

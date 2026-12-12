@@ -129,6 +129,87 @@ pub struct Session {
     /// connects; empty until it has connected.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub product: String,
+    /// A note about the session.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub comment: String,
+    /// Ask for the user and password on every connection; none is saved.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub prompt_login: bool,
+    /// Compress what goes between client and server (MariaDB and MySQL).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub compress: bool,
+    /// The databases the tree shows, separated by semicolons; empty for all.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub databases: String,
+    /// A regular expression: databases whose names match are not shown.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub hide_databases: String,
+    /// A file of statements run on every new connection.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub startup_script: String,
+    /// Statements stop after this many seconds; 0 for no limit.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub query_timeout: u32,
+    /// Seconds without work after which the connection is checked; 0 for
+    /// never.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub keepalive: u32,
+    /// Use the time zone of this computer in the session.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub client_time_zone: bool,
+    /// Allow the clear-text password plugin (MariaDB and MySQL).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub cleartext_auth: bool,
+    /// With TLS checked, the certificate must also be valid for the host
+    /// name; otherwise only its authority is checked.
+    #[serde(skip_serializing_if = "is_true")]
+    pub tls_verify_host: bool,
+    /// Certificate files in PEM: the authority, and the client's
+    /// certificate and key.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub tls_ca: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub tls_cert: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub tls_key: String,
+    /// The file statements are written to; `%session`, `%y`, `%m` and
+    /// `%d` become the session's name and the date.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub log_file: String,
+    /// Which statements the log keeps: structure, data, reads.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub log_ddl: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub log_dml: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub log_reads: bool,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
+fn is_true(b: &bool) -> bool {
+    *b
+}
+
+/// How often a session connected, kept apart from the session itself so
+/// saving the session form does not touch it. Times are Unix seconds.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SessionStats {
+    /// When the session was made; 0 if not known (made before SondaSQL
+    /// counted).
+    pub created: u64,
+    pub last_connected: u64,
+    pub connected: u64,
+    pub failed: u64,
+}
+
+fn now_seconds() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 /// The SSH tunnel of a session. Its password or the passphrase of its key
@@ -200,16 +281,35 @@ impl Default for Session {
             folder: String::new(),
             ssh: SshSession::default(),
             product: String::new(),
+            comment: String::new(),
+            prompt_login: false,
+            compress: false,
+            databases: String::new(),
+            hide_databases: String::new(),
+            startup_script: String::new(),
+            query_timeout: 0,
+            keepalive: 0,
+            client_time_zone: false,
+            cleartext_auth: false,
+            tls_verify_host: true,
+            tls_ca: String::new(),
+            tls_cert: String::new(),
+            tls_key: String::new(),
+            log_file: String::new(),
+            log_ddl: false,
+            log_dml: false,
+            log_reads: false,
         }
     }
 }
 
 impl Session {
     pub fn tls_mode(&self) -> TlsMode {
-        match (self.tls, self.tls_verify) {
-            (false, _) => TlsMode::Disabled,
-            (true, false) => TlsMode::Unverified,
-            (true, true) => TlsMode::Verified,
+        match (self.tls, self.tls_verify, self.tls_verify_host) {
+            (false, _, _) => TlsMode::Disabled,
+            (true, false, _) => TlsMode::Unverified,
+            (true, true, true) => TlsMode::Verified,
+            (true, true, false) => TlsMode::VerifiedCa,
         }
     }
 
@@ -238,7 +338,47 @@ impl Session {
                 host_key: self.ssh.host_key.clone(),
             }),
             tls_host: None,
+            tls_files: crate::TlsFiles {
+                ca: self.tls_ca.trim().to_owned(),
+                cert: self.tls_cert.trim().to_owned(),
+                key: self.tls_key.trim().to_owned(),
+            },
+            compress: self.compress,
+            cleartext_auth: self.cleartext_auth,
+            setup: crate::SessionSetup {
+                client_time_zone: self.client_time_zone,
+                query_timeout: self.query_timeout,
+                startup_script: self.startup_script.trim().to_owned(),
+                keepalive: self.keepalive,
+                log: self.query_log(),
+            },
         }
+    }
+
+    /// The log of the session's statements, if it keeps one.
+    pub fn query_log(&self) -> Option<crate::log::QueryLog> {
+        let path = self.log_file.trim();
+        if path.is_empty() || !(self.log_ddl || self.log_dml || self.log_reads) {
+            return None;
+        }
+        // The name goes into a path: characters no file name may have go.
+        let name: String = self
+            .name
+            .chars()
+            .map(|c| {
+                if "<>:\"/\\|?*".contains(c) || c.is_control() {
+                    '_'
+                } else {
+                    c
+                }
+            })
+            .collect();
+        Some(crate::log::QueryLog {
+            path: path.replace("%session", name.trim()),
+            ddl: self.log_ddl,
+            dml: self.log_dml,
+            reads: self.log_reads,
+        })
     }
 
     /// The session as it is saved: names trimmed and the port, typed as
@@ -285,6 +425,28 @@ impl Session {
         session.folder = session.folder.trim().to_owned();
         session.host = session.host.trim().to_owned();
         session.database = session.database.trim().to_owned();
+        session.comment = session.comment.trim_end().to_owned();
+        session.databases = session
+            .databases
+            .split(';')
+            .map(str::trim)
+            .filter(|d| !d.is_empty())
+            .collect::<Vec<_>>()
+            .join(";");
+        session.hide_databases = session.hide_databases.trim().to_owned();
+        // Its password is asked for every time, never kept.
+        if session.prompt_login {
+            session.save_password = false;
+        }
+        for path in [
+            &mut session.startup_script,
+            &mut session.tls_ca,
+            &mut session.tls_cert,
+            &mut session.tls_key,
+            &mut session.log_file,
+        ] {
+            *path = path.trim().to_owned();
+        }
         if !SESSION_COLORS.contains(&session.color.as_str()) {
             session.color.clear();
         }
@@ -299,8 +461,12 @@ impl Session {
                 Ok(port) if port > 0 => session.port = port,
                 _ => problems.push(SessionProblem::Port),
             }
-            if session.user.is_empty() {
+            // A session that asks for the login has no user of its own.
+            if session.user.is_empty() && !session.prompt_login {
                 problems.push(SessionProblem::User);
+            }
+            if session.tls && session.tls_cert.is_empty() != session.tls_key.is_empty() {
+                problems.push(SessionProblem::TlsClientPair);
             }
         }
         let ssh = &mut session.ssh;
@@ -351,6 +517,9 @@ pub enum SessionProblem {
     SshUser,
     /// Logging in with a key, but no key file is chosen.
     SshKeyFile,
+    /// A client certificate without its key, or a key without its
+    /// certificate.
+    TlsClientPair,
 }
 
 impl SessionProblem {
@@ -366,6 +535,7 @@ impl SessionProblem {
             SessionProblem::SshPort => "sessions.problem_ssh_port",
             SessionProblem::SshUser => "sessions.problem_ssh_user",
             SessionProblem::SshKeyFile => "sessions.problem_ssh_key_file",
+            SessionProblem::TlsClientPair => "sessions.problem_tls_client_pair",
         }
     }
 }
@@ -478,6 +648,9 @@ pub struct AppConfig {
     /// In the order of the session list.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sessions: Vec<Session>,
+    /// How often each session connected, by session id.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub session_stats: std::collections::BTreeMap<String, SessionStats>,
 }
 
 impl Default for AppConfig {
@@ -491,6 +664,7 @@ impl Default for AppConfig {
             restore_tabs: false,
             recent_files: Vec::new(),
             sessions: Vec::new(),
+            session_stats: Default::default(),
         }
     }
 }
@@ -540,8 +714,25 @@ impl AppConfig {
         self.sessions.iter().map(|s| &s.id).ne(before.iter())
     }
 
+    /// Counts a connection of session `id`, made or failed.
+    pub fn record_connection(&mut self, id: &str, ok: bool) {
+        let stats = self.session_stats.entry(id.to_owned()).or_default();
+        if ok {
+            stats.connected += 1;
+            stats.last_connected = now_seconds();
+        } else {
+            stats.failed += 1;
+        }
+    }
+
     /// Replaces the session with the same id, or adds it at the end.
     pub fn upsert_session(&mut self, session: Session) {
+        if !self.sessions.iter().any(|s| s.id == session.id) {
+            self.session_stats
+                .entry(session.id.clone())
+                .or_default()
+                .created = now_seconds();
+        }
         match self.sessions.iter_mut().find(|s| s.id == session.id) {
             Some(existing) => *existing = session,
             None => self.sessions.push(session),
@@ -550,6 +741,7 @@ impl AppConfig {
 
     pub fn remove_session(&mut self, id: &str) -> Option<Session> {
         let index = self.sessions.iter().position(|s| s.id == id)?;
+        self.session_stats.remove(id);
         Some(self.sessions.remove(index))
     }
 
@@ -572,7 +764,13 @@ impl AppConfig {
             .remove("recent_files")
             .and_then(|value| value.try_into::<Vec<String>>().ok())
             .unwrap_or_default();
+        // Broken counts only lose the counts.
+        let session_stats = table
+            .remove("session_stats")
+            .and_then(|value| value.try_into().ok())
+            .unwrap_or_default();
         let mut config: AppConfig = table.try_into()?;
+        config.session_stats = session_stats;
         config.config_version = CONFIG_VERSION;
         config.page_size = config.page_size.clamp(PAGE_SIZES.0, PAGE_SIZES.1);
         config.sessions = parse_sessions(sessions);
@@ -1076,6 +1274,111 @@ theme = \"light\"
             PasswordAction::Keep
         );
         assert_eq!(on_save(&not_kept, None, true, "pw"), PasswordAction::Keep);
+    }
+
+    #[test]
+    fn heidisql_like_options_reach_the_connection() {
+        let s = Session {
+            name: "Prod: main".into(),
+            tls: true,
+            tls_verify: true,
+            tls_verify_host: false,
+            tls_ca: " ca.pem ".into(),
+            tls_cert: "client.pem".into(),
+            tls_key: "client.key".into(),
+            compress: true,
+            cleartext_auth: true,
+            client_time_zone: true,
+            query_timeout: 30,
+            keepalive: 20,
+            startup_script: "init.sql".into(),
+            log_file: "logs/%session/%y.sql".into(),
+            log_ddl: true,
+            ..session("x")
+        };
+        let checked = s.checked("3306").unwrap();
+        let params = checked.connect_params("pw", "");
+        assert_eq!(params.tls, TlsMode::VerifiedCa);
+        assert_eq!(params.tls_files.ca, "ca.pem");
+        assert!(params.compress && params.cleartext_auth);
+        assert!(params.setup.client_time_zone);
+        assert_eq!(params.setup.query_timeout, 30);
+        assert_eq!(params.setup.keepalive, 20);
+        assert_eq!(params.setup.startup_script, "init.sql");
+        let log = params.setup.log.unwrap();
+        assert_eq!(log.path, "logs/Prod_ main/%y.sql");
+        assert!(log.ddl && !log.dml && !log.reads);
+        // No kind chosen, no log.
+        let quiet = Session {
+            log_ddl: false,
+            ..checked.clone()
+        };
+        assert!(quiet.query_log().is_none());
+
+        // A client certificate needs its key.
+        let half = Session {
+            tls_key: String::new(),
+            ..s.clone()
+        };
+        assert_eq!(
+            half.checked("3306"),
+            Err(vec![SessionProblem::TlsClientPair])
+        );
+        // A session that asks for the login needs no user and keeps no
+        // password.
+        let asking = Session {
+            user: String::new(),
+            prompt_login: true,
+            save_password: true,
+            ..session("y")
+        };
+        let asking = asking.checked("3306").unwrap();
+        assert!(!asking.save_password);
+
+        // The options survive the file; defaults stay out of it.
+        let mut config = AppConfig::default();
+        config.upsert_session(checked.clone());
+        let text = config.to_toml().unwrap();
+        assert!(!text.contains("tls_verify_host = true"));
+        assert!(text.contains("tls_verify_host = false"));
+        let back = AppConfig::from_toml(&text).unwrap();
+        assert_eq!(back.sessions[0], checked);
+        assert!(back.session_stats["x"].created > 0);
+        let plain = AppConfig::from_toml(
+            &AppConfig {
+                sessions: vec![session("z")],
+                ..AppConfig::default()
+            }
+            .to_toml()
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(plain.sessions[0].tls_verify_host);
+    }
+
+    #[test]
+    fn connections_are_counted() {
+        let mut config = AppConfig::default();
+        config.upsert_session(session("a"));
+        config.record_connection("a", true);
+        config.record_connection("a", false);
+        config.record_connection("a", true);
+        let stats = &config.session_stats["a"];
+        assert_eq!((stats.connected, stats.failed), (2, 1));
+        assert!(stats.last_connected >= stats.created && stats.created > 0);
+        // Saving the session again keeps its counts.
+        config.upsert_session(session("a"));
+        assert_eq!(config.session_stats["a"].connected, 2);
+        let text = config.to_toml().unwrap();
+        assert_eq!(
+            AppConfig::from_toml(&text).unwrap().session_stats,
+            config.session_stats
+        );
+        // Broken counts do not break the file.
+        let broken = format!("{text}\n[session_stats.b]\nconnected = \"many\"\n");
+        assert!(AppConfig::from_toml(&broken).is_ok());
+        config.remove_session("a");
+        assert!(config.session_stats.is_empty());
     }
 
     #[test]

@@ -1319,3 +1319,108 @@ async fn sequences_types_and_extensions() {
     )
     .await;
 }
+
+/// What a session sets on each server connection: its time zone and a
+/// limit on statements, also in a database opened later.
+#[tokio::test]
+#[ignore = "needs the DBDock PostgreSQL database"]
+async fn session_options_apply() {
+    let target = target();
+    let mut options = params(&target);
+    options.setup.client_time_zone = true;
+    options.setup.query_timeout = 2;
+    let mut c = PostgresDriver.connect(&options).await.expect("connect");
+    let shown = rows(
+        c.as_mut(),
+        "SELECT current_setting('TimeZone'), current_setting('statement_timeout')",
+    )
+    .await;
+    let zone = shown[0][0].to_text();
+    match sondasql_core::SessionSetup::time_zone_name() {
+        Some(name) => assert_eq!(zone, name),
+        None => assert!(!zone.is_empty()),
+    }
+    assert_eq!(shown[0][1].to_text(), "2s");
+    let error = c.execute("SELECT pg_sleep(5)", 1).await.unwrap_err();
+    assert!(error.to_string().contains("statement timeout"), "{error}");
+    // Another database of the server gets the same.
+    c.use_database("postgres").await.unwrap();
+    let shown = rows(c.as_mut(), "SELECT current_setting('statement_timeout')").await;
+    assert_eq!(shown[0][0].to_text(), "2s");
+}
+
+/// The same with PostgreSQL: SONDASQL_TEST_TLS_DIR and
+/// SONDASQL_TEST_TLS_PORT (password of `postgres`: `rootpw`; `certuser`
+/// logs in by its certificate only).
+#[tokio::test]
+#[ignore = "needs a PostgreSQL server with certificates of its own"]
+async fn certificates_of_the_session() {
+    let (Ok(dir), Ok(port)) = (
+        std::env::var("SONDASQL_TEST_TLS_DIR"),
+        std::env::var("SONDASQL_TEST_TLS_PORT"),
+    ) else {
+        eprintln!("SONDASQL_TEST_TLS_DIR or _PORT is not set, skipped");
+        return;
+    };
+    let file = |name: &str| std::path::Path::new(&dir).join(name).display().to_string();
+    let base = ConnectParams {
+        host: "127.0.0.1".into(),
+        port: port.parse().unwrap(),
+        user: "postgres".into(),
+        password: "rootpw".into(),
+        ..ConnectParams::default()
+    };
+    let with = |tls: TlsMode, ca: bool| ConnectParams {
+        tls,
+        tls_files: sondasql_core::TlsFiles {
+            ca: if ca { file("ca.pem") } else { String::new() },
+            ..Default::default()
+        },
+        ..base.clone()
+    };
+    assert!(PostgresDriver
+        .connect(&with(TlsMode::Verified, false))
+        .await
+        .is_err());
+    let error = PostgresDriver
+        .connect(&with(TlsMode::Verified, true))
+        .await
+        .err()
+        .expect("the name does not fit");
+    assert!(error.to_string().contains("Name"), "{error}");
+    let c = PostgresDriver
+        .connect(&with(TlsMode::VerifiedCa, true))
+        .await
+        .expect("the authority is trusted");
+    c.close().await.unwrap();
+
+    let user = ConnectParams {
+        user: "certuser".into(),
+        password: String::new(),
+        ..with(TlsMode::VerifiedCa, true)
+    };
+    assert!(
+        PostgresDriver.connect(&user).await.is_err(),
+        "no certificate"
+    );
+    let mut user = user;
+    user.tls_files.cert = file("client.pem");
+    user.tls_files.key = file("client.key");
+    let mut c = PostgresDriver
+        .connect(&user)
+        .await
+        .expect("with the certificate");
+    assert_eq!(
+        rows(c.as_mut(), "SELECT current_user::text").await[0][0].to_text(),
+        "certuser"
+    );
+    // Cancelling uses the same certificates.
+    let id = c.connection_id();
+    let p = user.clone();
+    let stop = tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        PostgresDriver.cancel(&p, id).await.unwrap();
+    });
+    assert!(c.execute("SELECT pg_sleep(10)", 1).await.is_err());
+    stop.await.unwrap();
+}

@@ -64,9 +64,7 @@ impl Driver for MySqlDriver {
                 ..params.clone()
             };
             let kill = async {
-                let mut conn = mysql_async::Conn::new(options(&helper))
-                    .await
-                    .map_err(|e| map_error(e, &address))?;
+                let mut conn = open(&helper).await?;
                 let result = conn
                     .query_drop(format!("KILL QUERY {connection_id}"))
                     .await
@@ -83,11 +81,44 @@ impl Driver for MySqlDriver {
     }
 }
 
+/// Opens a server connection. Checking only the authority of the
+/// server's certificate (`TlsMode::VerifiedCa`) cannot be asked of
+/// mysql_async with this rustls: its option looks for an older wording of
+/// the error. So a certificate refused only for its name is checked again
+/// for the name it is for, which still checks its authority.
+async fn open(params: &ConnectParams) -> Result<mysql_async::Conn, Error> {
+    let address = params.address();
+    match mysql_async::Conn::new(options(params)).await {
+        Err(error) if params.tls == TlsMode::VerifiedCa => {
+            let Some(name) = certificate_name(&error.to_string()) else {
+                return Err(map_error(error, &address));
+            };
+            let again = ConnectParams {
+                tls: TlsMode::Verified,
+                tls_host: Some(name),
+                ..params.clone()
+            };
+            mysql_async::Conn::new(options(&again))
+                .await
+                .map_err(|e| map_error(e, &address))
+        }
+        result => result.map_err(|e| map_error(e, &address)),
+    }
+}
+
+/// The first name a certificate is valid for, from rustls's error for a
+/// certificate of another name.
+fn certificate_name(error: &str) -> Option<String> {
+    let start = error.find("not valid for name")?;
+    let rest = &error[start..];
+    let at = rest.find("DnsName(\"")? + "DnsName(\"".len();
+    let end = rest[at..].find('"')?;
+    Some(rest[at..at + end].to_owned())
+}
+
 async fn connect(params: &ConnectParams) -> Result<MySqlConnection, Error> {
     let address = params.address();
-    let mut conn = mysql_async::Conn::new(options(params))
-        .await
-        .map_err(|e| map_error(e, &address))?;
+    let mut conn = open(params).await?;
     let version_string: Option<String> = conn
         .query_first("SELECT VERSION()")
         .await
@@ -106,12 +137,40 @@ async fn connect(params: &ConnectParams) -> Result<MySqlConnection, Error> {
         version_string,
         tls: params.tls != TlsMode::Disabled,
     };
+    for sql in setup_statements(&params.setup, info.product) {
+        conn.query_drop(&sql)
+            .await
+            .map_err(|e| map_error(e, &address))?;
+    }
     tracing::debug!(%address, server = %info, "connected");
     Ok(MySqlConnection {
         conn,
         info,
         address,
     })
+}
+
+/// What a session sets on each connection: its time zone and how long a
+/// statement may run (MariaDB counts seconds of any statement, MySQL
+/// milliseconds of a SELECT).
+fn setup_statements(setup: &sondasql_core::SessionSetup, product: Product) -> Vec<String> {
+    let mut out = Vec::new();
+    if setup.client_time_zone {
+        out.push(format!(
+            "SET time_zone = '{}'",
+            sondasql_core::SessionSetup::utc_offset()
+        ));
+    }
+    if setup.query_timeout > 0 {
+        out.push(match product {
+            Product::MariaDb => format!("SET SESSION max_statement_time = {}", setup.query_timeout),
+            _ => format!(
+                "SET SESSION max_execution_time = {}",
+                u64::from(setup.query_timeout) * 1000
+            ),
+        });
+    }
+    out
 }
 
 fn options(params: &ConnectParams) -> mysql_async::Opts {
@@ -129,7 +188,23 @@ fn options(params: &ConnectParams) -> mysql_async::Opts {
                 .with_danger_tls_hostname_override(Some(host.clone())),
             None => mysql_async::SslOpts::default(),
         }),
+        // See [`open`]: the name is checked again for the certificate's own.
+        TlsMode::VerifiedCa => Some(mysql_async::SslOpts::default()),
     };
+    // Certificates of the session: its own authority, and the client's.
+    let files = &params.tls_files;
+    let ssl = ssl.map(|mut ssl| {
+        if !files.ca.is_empty() {
+            ssl = ssl.with_root_certs(vec![std::path::PathBuf::from(&files.ca).into()]);
+        }
+        if !files.cert.is_empty() && !files.key.is_empty() {
+            ssl = ssl.with_client_identity(Some(mysql_async::ClientIdentity::new(
+                std::path::PathBuf::from(&files.cert).into(),
+                std::path::PathBuf::from(&files.key).into(),
+            )));
+        }
+        ssl
+    });
     mysql_async::OptsBuilder::default()
         .ip_or_hostname(params.host.clone())
         .tcp_port(params.port)
@@ -143,6 +218,8 @@ fn options(params: &ConnectParams) -> mysql_async::Opts {
         // values equal the old ones; saving edits relies on it.
         .client_found_rows(true)
         .ssl_opts(ssl)
+        .compression(params.compress.then(mysql_async::Compression::default))
+        .enable_cleartext_plugin(params.cleartext_auth)
         .into()
 }
 
@@ -536,6 +613,22 @@ mod tests {
         assert_eq!(routine_kind("PROCEDURE"), Some(ObjectKind::Procedure));
         assert_eq!(routine_kind("function"), Some(ObjectKind::Function));
         assert_eq!(routine_kind("PACKAGE"), None);
+    }
+
+    #[test]
+    fn names_of_certificates_from_errors() {
+        assert_eq!(
+            certificate_name(
+                "invalid peer certificate: certificate not valid for name \"127.0.0.1\"; \
+                 certificate is only valid for DnsName(\"db.example.test\") or DnsName(\"db\")"
+            )
+            .as_deref(),
+            Some("db.example.test")
+        );
+        assert_eq!(
+            certificate_name("invalid peer certificate: UnknownIssuer"),
+            None
+        );
     }
 
     #[test]

@@ -4734,6 +4734,7 @@ version = "0.3.1"
 dependencies = [
  "directories",
  "flate2",
+ "jiff 0.2.46",
  "keyring",
  "russh",
  "serde",

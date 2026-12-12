@@ -136,6 +136,9 @@ pub struct Found {
     pub kind: String,
     /// HeidiSQL keeps a password (or an SSH password) for it.
     pub has_password: bool,
+    /// How often HeidiSQL connected with it.
+    #[serde(skip)]
+    pub stats: crate::config::SessionStats,
     /// The passwords, decoded; never sent to the user interface.
     #[serde(skip)]
     pub password: Option<String>,
@@ -176,9 +179,40 @@ fn session(node: &Node, folder: &str, driver: &'static str, tunnel: bool) -> Ses
             database.to_owned()
         },
         tls: !sqlite && node.value("SSL_Active") == "1",
-        tls_verify: !sqlite && node.value("SSL_Verification") == "2",
+        // 0 checks nothing, 1 the authority, 2 also the host name.
+        tls_verify: !sqlite && matches!(node.value("SSL_Verification"), "1" | "2"),
+        tls_verify_host: node.value("SSL_Verification") != "1",
+        tls_ca: node.value("SSL_CA").to_owned(),
+        tls_cert: node.value("SSL_Cert").to_owned(),
+        tls_key: node.value("SSL_Key").to_owned(),
         save_password: node.value("LoginPrompt") != "1",
+        prompt_login: node.value("LoginPrompt") == "1",
         folder: folder.to_owned(),
+        comment: node.value("Comment").to_owned(),
+        compress: node.value("Compressed") == "1",
+        databases: if sqlite {
+            String::new()
+        } else {
+            databases.to_owned()
+        },
+        hide_databases: node.value("IgnoreDatabasePattern").to_owned(),
+        startup_script: node.value("StartupScriptFilename").to_owned(),
+        // HeidiSQL's query timeout is how long the client waits (30
+        // seconds unless changed), not a limit on the server: it stays out.
+        keepalive: node.value("KeepAlive").parse().unwrap_or(0),
+        client_time_zone: node.value("LocalTimeZone") == "1",
+        cleartext_auth: node.value("CleartextPluginEnabled") == "1",
+        log_ddl: node.value("LogFileDdl") == "1",
+        log_dml: node.value("LogFileDml") == "1",
+        log_file: if node.value("LogFileDdl") == "1" || node.value("LogFileDml") == "1" {
+            // SondaSQL has no folder per database.
+            node.value("LogFilePath")
+                .replace("\\%db", "")
+                .replace("/%db", "")
+                .replace("%db", "")
+        } else {
+            String::new()
+        },
         ssh: SshSession {
             enabled: ssh_active && !sqlite && !node.value("SSHtunnelHost").is_empty(),
             host: node.value("SSHtunnelHost").to_owned(),
@@ -232,10 +266,26 @@ fn walk(node: &Node, folders: &mut Vec<String>, out: &mut Vec<Found>) {
             kind,
             has_password: password.as_deref().is_some_and(|p| !p.is_empty())
                 || ssh_password.as_deref().is_some_and(|p| !p.is_empty()),
+            stats: crate::config::SessionStats {
+                created: heidi_time(child.value("SessionCreated")),
+                last_connected: heidi_time(child.value("LastConnect")),
+                connected: child.value("ConnectCount").parse().unwrap_or(0),
+                failed: child.value("RefusedCount").parse().unwrap_or(0),
+            },
             password,
             ssh_password,
         });
     }
+}
+
+/// A time as HeidiSQL writes it (`2026-12-03 16:21:38`, local time) in
+/// Unix seconds; 0 when there is none.
+fn heidi_time(text: &str) -> u64 {
+    jiff::civil::DateTime::strptime("%Y-%m-%d %H:%M:%S", text.trim())
+        .ok()
+        .and_then(|time| time.to_zoned(jiff::tz::TimeZone::system()).ok())
+        .and_then(|zoned| u64::try_from(zoned.timestamp().as_second()).ok())
+        .unwrap_or(0)
 }
 
 /// Every session of the `Servers` key, folders first as HeidiSQL lists
@@ -284,6 +334,15 @@ mod tests {
              Servers\\Local\\User<|||>1<|||>root\r\n\
              Servers\\Local\\Password<|||>1<|||>{}\r\n\
              Servers\\Local\\Databases<|||>1<|||>shop;crm\r\n\
+             Servers\\Local\\Compressed<|||>3<|||>1\r\n\
+             Servers\\Local\\KeepAlive<|||>3<|||>20\r\n\
+             Servers\\Local\\QueryTimeout<|||>3<|||>30\r\n\
+             Servers\\Local\\Comment<|||>1<|||>Test box\r\n\
+             Servers\\Local\\IgnoreDatabasePattern<|||>1<|||>^sys$\r\n\
+             Servers\\Local\\LogFileDdl<|||>3<|||>1\r\n\
+             Servers\\Local\\LogFilePath<|||>1<|||>C:\\Logs\\%session\\%db\\%y%m%d.sql\r\n\
+             Servers\\Local\\SessionCreated<|||>1<|||>2026-12-03 16:21:38\r\n\
+             Servers\\Local\\ConnectCount<|||>3<|||>7\r\n\
              Servers\\Local\\QueryHistory\\1<|||>1<|||>SELECT 1\r\n\
              Servers\\Prod\\Folder<|||>3<|||>1\r\n\
              Servers\\Prod\\EU\\Folder<|||>3<|||>1\r\n\
@@ -294,6 +353,9 @@ mod tests {
              Servers\\Prod\\EU\\Shop PG\\SSHtunnelUser<|||>1<|||>deploy\r\n\
              Servers\\Prod\\EU\\Shop PG\\SSHtunnelPrivateKey<|||>1<|||>C:\\keys\\id.ppk\r\n\
              Servers\\Prod\\EU\\Shop PG\\SSL_Active<|||>3<|||>1\r\n\
+             Servers\\Prod\\EU\\Shop PG\\SSL_Verification<|||>3<|||>1\r\n\
+             Servers\\Prod\\EU\\Shop PG\\SSL_CA<|||>1<|||>C:\\certs\\ca.pem\r\n\
+             Servers\\Prod\\EU\\Shop PG\\LoginPrompt<|||>3<|||>1\r\n\
              Servers\\Files\\NetType<|||>3<|||>10\r\n\
              Servers\\Files\\Host<|||>1<|||>C:\\data\\a.db;C:\\data\\b.db\r\n\
              Servers\\MS\\NetType<|||>3<|||>4\r\n\
@@ -315,6 +377,21 @@ mod tests {
             ]
         );
         let local = found[0].session.as_ref().unwrap();
+        assert!(local.compress);
+        assert_eq!(local.keepalive, 20);
+        assert_eq!(local.query_timeout, 0, "HeidiSQL's timeout is the client's");
+        assert_eq!(local.comment, "Test box");
+        assert_eq!(local.databases, "shop;crm");
+        assert_eq!(local.hide_databases, "^sys$");
+        assert_eq!(local.log_file, "C:\\Logs\\%session\\%y%m%d.sql");
+        assert!(local.log_ddl && !local.log_dml);
+        assert_eq!(found[0].stats.connected, 7);
+        assert!(found[0].stats.created > 1_700_000_000);
+        assert_eq!(found[0].stats.last_connected, 0);
+        let pg = found[1].session.as_ref().unwrap();
+        assert!(pg.tls && pg.tls_verify && !pg.tls_verify_host);
+        assert_eq!(pg.tls_ca, "C:\\certs\\ca.pem");
+        assert!(pg.prompt_login && !pg.save_password);
         assert_eq!(
             (local.driver.as_str(), local.port, local.database.as_str()),
             ("mysql", 3307, "shop")

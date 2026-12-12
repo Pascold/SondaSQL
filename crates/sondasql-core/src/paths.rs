@@ -36,6 +36,11 @@ impl AppPaths {
         self.base.join("config.toml")
     }
 
+    /// The query logs of sessions, by default.
+    pub fn query_logs(&self) -> PathBuf {
+        self.base.join("logs")
+    }
+
     /// Query editors of every session, opened again on connecting.
     pub fn editors_file(&self) -> PathBuf {
         self.base.join("editors.toml")

@@ -42,6 +42,7 @@ struct Canceller {
     token: tokio_postgres::CancelToken,
     tls: TlsMode,
     tls_host: Option<String>,
+    tls_files: sondasql_core::TlsFiles,
 }
 
 fn cancellers() -> &'static Mutex<HashMap<u64, Canceller>> {
@@ -111,7 +112,8 @@ impl Driver for PostgresDriver {
             let result = match canceller.tls {
                 TlsMode::Disabled => canceller.token.cancel_query(tokio_postgres::NoTls).await,
                 mode => {
-                    let tls = tls::connector(mode, canceller.tls_host.as_deref())?;
+                    let tls =
+                        tls::connector(mode, canceller.tls_host.as_deref(), &canceller.tls_files)?;
                     canceller.token.cancel_query(tls).await
                 }
             };
@@ -248,6 +250,21 @@ impl Drop for PgConnection {
     }
 }
 
+/// An error with the errors that caused it.
+fn with_causes(error: &dyn std::error::Error) -> String {
+    let mut message = error.to_string();
+    let mut cause = error.source();
+    while let Some(next) = cause {
+        let text = next.to_string();
+        if !message.contains(&text) {
+            message.push_str(": ");
+            message.push_str(&text);
+        }
+        cause = next.source();
+    }
+    message
+}
+
 /// Opens a server connection to `database`.
 async fn open_server(params: &ConnectParams, database: &str) -> Result<Server, Error> {
     let address = params.address();
@@ -262,9 +279,11 @@ async fn open_server(params: &ConnectParams, database: &str) -> Result<Server, E
         .connect_timeout(CONNECT_TIMEOUT);
     let connect_error = |e: tokio_postgres::Error| match e.as_db_error() {
         Some(_) => map_error(e, "", &address),
+        // The cause says what went wrong, such as a certificate for
+        // another name.
         None => Error::Connect {
             address: address.clone(),
-            message: e.to_string(),
+            message: with_causes(&e),
         },
     };
     let (client, task) = match params.tls {
@@ -285,7 +304,7 @@ async fn open_server(params: &ConnectParams, database: &str) -> Result<Server, E
         }
         mode => {
             config.ssl_mode(tokio_postgres::config::SslMode::Require);
-            let tls = tls::connector(mode, params.tls_host.as_deref())?;
+            let tls = tls::connector(mode, params.tls_host.as_deref(), &params.tls_files)?;
             let (client, connection) = config.connect(tls).await.map_err(connect_error)?;
             (
                 client,
@@ -303,11 +322,39 @@ async fn open_server(params: &ConnectParams, database: &str) -> Result<Server, E
             .await
             .map_err(|e| map_error(e, "", &address))?;
     }
+    for sql in setup_statements(&params.setup) {
+        client
+            .batch_execute(&sql)
+            .await
+            .map_err(|e| map_error(e, &sql, &address))?;
+    }
     Ok(Server {
         client,
         task,
         schema: None,
     })
+}
+
+/// What a session sets on each server connection: its time zone (by
+/// name, else by offset) and how long a statement may run.
+fn setup_statements(setup: &sondasql_core::SessionSetup) -> Vec<String> {
+    let mut out = Vec::new();
+    if setup.client_time_zone {
+        out.push(match sondasql_core::SessionSetup::time_zone_name() {
+            Some(name) => format!("SET TimeZone = {}", sql::quote_text(&name)),
+            None => format!(
+                "SET TIME ZONE INTERVAL {} HOUR TO MINUTE",
+                sql::quote_text(&sondasql_core::SessionSetup::utc_offset())
+            ),
+        });
+    }
+    if setup.query_timeout > 0 {
+        out.push(format!(
+            "SET statement_timeout = {}",
+            u64::from(setup.query_timeout) * 1000
+        ));
+    }
+    out
 }
 
 /// Text cells of a query with text parameters.
@@ -398,6 +445,7 @@ impl PgConnection {
                     token: server.client.cancel_token(),
                     tls: self.params.tls,
                     tls_host: self.params.tls_host.clone(),
+                    tls_files: self.params.tls_files.clone(),
                 },
             );
         }
