@@ -1,15 +1,21 @@
 import { Database } from "lucide-react";
 
+import mariadb from "@/assets/devicon/mariadb-original.svg";
+import mysql from "@/assets/devicon/mysql-original.svg";
+import postgresql from "@/assets/devicon/postgresql-plain.svg";
+import sqlite from "@/assets/devicon/sqlite-plain.svg";
 import type { Session } from "@/lib/sessions";
 import { cn } from "@/lib/utils";
 import type { Product } from "@/lib/worker";
 
-/** The letters and color of each database type. */
-const MARKS: Record<Product, { letters: string; name: string; className: string }> = {
-  mariadb: { letters: "Ma", name: "MariaDB", className: "bg-[#c0765a]" },
-  mysql: { letters: "My", name: "MySQL", className: "bg-[#00758f]" },
-  postgresql: { letters: "Pg", name: "PostgreSQL", className: "bg-[#336791]" },
-  sqlite: { letters: "SL", name: "SQLite", className: "bg-[#0f80cc]" },
+/** The logo and name of each database type. The logos come from Devicon
+ *  (MIT, see ATTRIBUTIONS.md) and only tell which database a session is
+ *  for; the marks belong to their owners. */
+const MARKS: Record<Product, { logo: string; name: string }> = {
+  mariadb: { logo: mariadb, name: "MariaDB" },
+  mysql: { logo: mysql, name: "MySQL" },
+  postgresql: { logo: postgresql, name: "PostgreSQL" },
+  sqlite: { logo: sqlite, name: "SQLite" },
 };
 
 /** The products a driver connects to. */
@@ -29,21 +35,42 @@ export function productOf(session: Pick<Session, "driver" | "product">, connecte
   return products.length === 1 ? products[0] : null;
 }
 
-/** A small mark of the database type, such as "Pg" for PostgreSQL. */
+/** The logos of the database types a driver connects to: both MariaDB
+ *  and MySQL for their shared driver. The room for two logos is kept, so
+ *  the names after them line up. */
+export function DriverIcons({ driver }: { driver: string }) {
+  return (
+    <span className="flex w-9 shrink-0 items-center gap-1">
+      {(PRODUCTS[driver] ?? []).map((product) => (
+        <DbIcon key={product} product={product} />
+      ))}
+    </span>
+  );
+}
+
+/** The logo of the database type, drawn in the color of the text: the
+ *  file is a mask over that color, so every logo has one color and follows
+ *  the theme. */
 export function DbIcon({ product, className }: { product: Product | null; className?: string }) {
   if (!product) return <Database className={cn("size-3.5 shrink-0 text-muted-foreground", className)} />;
   const mark = MARKS[product];
+  const mask = `url("${mark.logo}")`;
   return (
     <span
+      role="img"
       title={mark.name}
       aria-label={mark.name}
-      className={cn(
-        "grid h-3.5 w-4 shrink-0 place-items-center rounded-[3px] text-[8px] leading-none font-bold tracking-tight text-white select-none",
-        mark.className,
-        className,
-      )}
-    >
-      {mark.letters}
-    </span>
+      className={cn("inline-block size-4 shrink-0 bg-current text-foreground/80", className)}
+      style={{
+        maskImage: mask,
+        WebkitMaskImage: mask,
+        maskSize: "contain",
+        WebkitMaskSize: "contain",
+        maskRepeat: "no-repeat",
+        WebkitMaskRepeat: "no-repeat",
+        maskPosition: "center",
+        WebkitMaskPosition: "center",
+      }}
+    />
   );
 }

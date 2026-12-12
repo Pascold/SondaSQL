@@ -61,7 +61,7 @@ import {
   type SshSession,
 } from "@/lib/sessions";
 import { cn } from "@/lib/utils";
-import { DbIcon, productOf } from "@/components/shell/DbIcon";
+import { DbIcon, DriverIcons, productOf } from "@/components/shell/DbIcon";
 import { SessionMark } from "@/components/shell/SessionMark";
 import { HeidiImportDialog } from "@/components/sessions/HeidiImportDialog";
 import { AdvancedPage, CheckField, Field, Hint, StatsPage, TlsPage } from "@/components/sessions/SessionPages";
@@ -890,6 +890,7 @@ export function SessionManager() {
                       <SelectContent>
                         {drivers.map((driver) => (
                           <SelectItem key={driver.id} value={driver.id}>
+                            <DriverIcons driver={driver.id} />
                             {driver.name}
                           </SelectItem>
                         ))}
