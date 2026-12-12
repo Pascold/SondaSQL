@@ -24,7 +24,7 @@ export type ObjectKind =
   | "sequence"
   | "type"
   | "extension";
-export type TlsMode = "disabled" | "unverified" | "verified";
+export type TlsMode = "disabled" | "unverified" | "verified" | "verifiedCa";
 
 export interface ServerInfo {
   product: Product;

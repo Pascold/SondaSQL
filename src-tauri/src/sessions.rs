@@ -283,6 +283,70 @@ pub fn ssh_host_key(
     send(&state, &worker, command)
 }
 
+/// Counts a connection of session `id`, made or failed.
+#[tauri::command]
+pub fn record_connection(state: State<'_, AppState>, id: String, ok: bool) -> Result<(), String> {
+    let mut config = state.config();
+    if config.session(&id).is_none() {
+        return Ok(());
+    }
+    config.record_connection(&id, ok);
+    state.save_config(&config)
+}
+
+/// How often session `id` connected, and when it was made.
+#[tauri::command]
+pub fn session_stats(state: State<'_, AppState>, id: String) -> config::SessionStats {
+    state
+        .config()
+        .session_stats
+        .get(&id)
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// Where a session writes its statements unless it names a file.
+#[tauri::command]
+pub fn default_log_path(state: State<'_, AppState>) -> String {
+    let folder = state
+        .paths()
+        .map(|p| p.query_logs())
+        .unwrap_or_else(|| std::path::PathBuf::from("logs"));
+    folder
+        .join("%session")
+        .join("%y-%m-%d.sql")
+        .display()
+        .to_string()
+}
+
+/// Asks for a file of a session: an SQL script, a certificate or a key
+/// (`kind` is `sql` or `pem`), or where to write the query log
+/// (`log`); `None` when the user cancelled.
+#[tauri::command]
+pub async fn pick_session_file(
+    app: tauri::AppHandle,
+    kind: String,
+) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let dialog = app.dialog().file();
+    let picked = match kind.as_str() {
+        "sql" => dialog
+            .add_filter("SQL", &["sql", "txt"])
+            .blocking_pick_file(),
+        "pem" => dialog
+            .add_filter("PEM", &["pem", "crt", "cer", "key"])
+            .blocking_pick_file(),
+        _ => dialog
+            .add_filter("SQL", &["sql", "log", "txt"])
+            .blocking_save_file(),
+    };
+    let Some(path) = picked else {
+        return Ok(None);
+    };
+    let path = path.into_path().map_err(|e| e.to_string())?;
+    Ok(Some(path.display().to_string()))
+}
+
 /// Asks for the private key of an SSH tunnel, starting in `~/.ssh`;
 /// `None` when the user cancelled.
 #[tauri::command]
@@ -385,12 +449,17 @@ pub fn connect_session(
     id: String,
     password: String,
     ssh_secret: String,
+    user: Option<String>,
 ) -> Result<ConnectionDescription, String> {
-    let session = state
+    let mut session = state
         .config()
         .session(&id)
         .cloned()
         .ok_or_else(|| format!("unknown session {id}"))?;
+    // A session that asks for the login gets it with the password.
+    if let Some(user) = user.filter(|u| !u.trim().is_empty()) {
+        session.user = user.trim().to_owned();
+    }
     let params = session.connect_params(&password, &ssh_secret);
     let description = ConnectionDescription {
         address: match &params.ssh {

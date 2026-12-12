@@ -11,6 +11,7 @@ const TLS_KEYS: Record<TlsMode, string> = {
   disabled: "tree.tls_off",
   unverified: "tree.tls_unverified",
   verified: "tree.tls_verified",
+  verifiedCa: "tree.tls_verified_ca",
 };
 
 /** Details of a server, a database or an object. */

@@ -147,4 +147,105 @@ mod tests {
         drop(worker);
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    /// A session's startup script runs on its connection, its statements
+    /// go to its log, and a ping keeps the idle connection.
+    #[test]
+    fn startup_script_log_and_ping() {
+        let worker = Worker::start_polled(
+            crate::drivers::registry().clone(),
+            Arc::new(MemoryStore::default()),
+            || {},
+        )
+        .unwrap();
+        let dir = std::env::temp_dir().join(format!("sondasql-setup-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("init.sql");
+        std::fs::write(
+            &script,
+            "CREATE TABLE IF NOT EXISTS seen (n INTEGER);\nINSERT INTO seen VALUES (1);\n",
+        )
+        .unwrap();
+        let log = sondasql_core::log::QueryLog {
+            path: dir.join("log").join("%y.sql").display().to_string(),
+            ddl: true,
+            dml: true,
+            reads: false,
+        };
+        let params = ConnectParams {
+            host: dir.join("s.db").display().to_string(),
+            setup: sondasql_core::SessionSetup {
+                startup_script: script.display().to_string(),
+                keepalive: 1,
+                log: Some(log.clone()),
+                ..Default::default()
+            },
+            ..ConnectParams::default()
+        };
+        worker.send(Command::Connect {
+            conn: 1,
+            driver: "sqlite".into(),
+            params: params.clone(),
+        });
+        let event = next(&worker, "connected");
+        assert!(
+            matches!(&event, Event::Connected { result: Ok(_), .. }),
+            "{event:?}"
+        );
+        // Idle past a few pings, then still answering.
+        std::thread::sleep(Duration::from_millis(2500));
+        worker.send(Command::Execute {
+            conn: 1,
+            request: 1,
+            database: None,
+            statements: vec![
+                "SELECT count(*) FROM seen".into(),
+                "UPDATE seen SET n = 2".into(),
+            ],
+            max_rows: 10,
+        });
+        let mut counted = None;
+        loop {
+            match next(&worker, "statements") {
+                Event::Statement {
+                    index: 0, result, ..
+                } => {
+                    let (outcomes, _) = result.expect("select");
+                    if let sondasql_core::QueryOutcome::Rows { rows, .. } = &outcomes[0] {
+                        counted = Some(rows.rows[0][0].to_text());
+                    }
+                }
+                Event::Statement { result, .. } => {
+                    result.expect("update");
+                }
+                Event::Executed { .. } => break,
+                _ => {}
+            }
+        }
+        assert_eq!(counted.as_deref(), Some("1"), "the script ran once");
+        let written = std::fs::read_to_string(log.today_file()).unwrap();
+        assert!(written.contains("UPDATE seen SET n = 2;"), "{written}");
+        assert!(!written.contains("SELECT count"), "reads are not wanted");
+
+        // A script that fails says where.
+        std::fs::write(&script, "SELECT 1;\nSELEC nonsense;").unwrap();
+        worker.send(Command::Connect {
+            conn: 2,
+            driver: "sqlite".into(),
+            params,
+        });
+        match next(&worker, "connected") {
+            Event::Connected {
+                result: Err(error), ..
+            } => {
+                assert!(
+                    error.contains("init.sql") && error.contains("line 2"),
+                    "{error}"
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+        drop(worker);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

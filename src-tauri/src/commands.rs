@@ -68,6 +68,11 @@ impl AppState {
     }
 
     /// The language the user chose, or the system language.
+    /// The data folder, if there is one.
+    pub(crate) fn paths(&self) -> Option<&AppPaths> {
+        self.paths.as_ref()
+    }
+
     pub(crate) fn language(&self) -> Language {
         self.config().language.unwrap_or_else(i18n::system_language)
     }

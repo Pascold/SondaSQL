@@ -10,12 +10,15 @@ import {
   Folder,
   FolderOpen,
   Import,
+  BarChart3,
   KeyRound,
   Loader2,
+  Lock,
   Plug,
   Plus,
   Search,
   Trash2,
+  Wrench,
   X,
 } from "lucide-react";
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
@@ -31,7 +34,6 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
 import {
   ContextMenu,
   ContextMenuContent,
@@ -62,6 +64,7 @@ import { cn } from "@/lib/utils";
 import { DbIcon, productOf } from "@/components/shell/DbIcon";
 import { SessionMark } from "@/components/shell/SessionMark";
 import { HeidiImportDialog } from "@/components/sessions/HeidiImportDialog";
+import { AdvancedPage, CheckField, Field, Hint, StatsPage, TlsPage } from "@/components/sessions/SessionPages";
 import { onWorkerEvent, requestId, serverLabel, type RequestId, type Result, type ServerInfo } from "@/lib/worker";
 import { showError, useApp } from "@/stores/app";
 import { useConnections } from "@/stores/connections";
@@ -97,8 +100,30 @@ type Checked = { ok: Session } | { problems: string[] };
 /** An SSH server key waiting for the user to trust it or not. */
 type HostKeyQuestion = { address: string; key: HostKey; answer: (trusted: boolean) => void };
 
-/** Problems shown on the SSH page; the others on the general page. */
-const isSshProblem = (key: string) => key.startsWith("sessions.problem_ssh_");
+type Page = "general" | "ssh" | "tls" | "advanced" | "stats";
+
+/** The page of the form a problem is shown on. */
+const pageOf = (key: string): Page =>
+  key.startsWith("sessions.problem_ssh_") ? "ssh" : key.startsWith("sessions.problem_tls_") ? "tls" : "general";
+
+const PAGE_KEYS: Record<Page, string> = {
+  general: "sessions.page_general",
+  ssh: "sessions.page_ssh",
+  tls: "sessions.page_tls",
+  advanced: "sessions.page_advanced",
+  stats: "sessions.page_stats",
+};
+
+const PAGE_ICONS: Record<Page, React.ReactNode> = {
+  general: null,
+  ssh: <KeyRound className="size-3.5" />,
+  tls: <Lock className="size-3.5" />,
+  advanced: <Wrench className="size-3.5" />,
+  stats: <BarChart3 className="size-3.5" />,
+};
+
+/** The user and password typed for a session that asks for them. */
+type Login = { user: string; password: string };
 
 /** The SSH secret is asked for and kept. */
 const hasSshSecret = (ssh: SshSession | undefined) => !!ssh?.enabled && ssh.auth !== "agent";
@@ -218,7 +243,11 @@ export function SessionManager() {
   const [showPassword, setShowPassword] = useState(false);
   const [showSshSecret, setShowSshSecret] = useState(false);
   const [heidiOpen, setHeidiOpen] = useState(false);
-  const [page, setPage] = useState<"general" | "ssh">("general");
+  const [page, setPage] = useState<Page>("general");
+  // A session that asks for the login: what is typed, and who waits.
+  const [loginAsk, setLoginAsk] = useState<(Login & { answer: (login: Login | null) => void }) | null>(null);
+  const askLogin = (user: string) =>
+    new Promise<Login | null>((answer) => setLoginAsk({ user, password: "", answer }));
   const [hostKeyQuestion, setHostKeyQuestion] = useState<HostKeyQuestion | null>(null);
   /** Requests for SSH server keys and who waits for the answer. */
   const hostKeyRequests = useRef(new Map<RequestId, (result: Result<HostKey>) => void>());
@@ -453,9 +482,15 @@ export function SessionManager() {
     setFailure(null);
     const current = await trustHostKey(draft);
     if (!current) return;
+    let form = formOf(current);
+    if (current.session.prompt_login) {
+      const login = await askLogin(current.session.user);
+      if (!login) return;
+      form = { ...form, session: { ...form.session, user: login.user }, password: login.password };
+    }
     const request = requestId();
     setTest({ state: "running", request });
-    sessionsApi.test(request, formOf(current)).catch((error: FormError) => {
+    sessionsApi.test(request, form).catch((error: FormError) => {
       setTest({ state: "idle" });
       if (error.kind === "failed") setFailure(error.message);
     });
@@ -470,6 +505,12 @@ export function SessionManager() {
     const current = isDirty(trusted, checked) ? await save(trusted) : trusted;
     if (!current?.original) return;
     setTest({ state: "idle" });
+    if (current.original.prompt_login) {
+      const login = await askLogin(current.original.user);
+      if (!login) return;
+      await connect(current.original, login.password, current.sshSecret, login.user);
+      return;
+    }
     await connect(current.original, current.password, current.sshSecret);
   };
 
@@ -484,7 +525,11 @@ export function SessionManager() {
   const ssh = { ...NO_SSH, ...draft?.session.ssh };
   const driverOfDraft = drivers.find((d) => d.id === draft?.session.driver);
   const fileBased = driverOfDraft?.kind === "file";
-  const pageProblems = problems.filter((key) => isSshProblem(key) === (page === "ssh"));
+  const pages: Page[] = fileBased ? ["general", "advanced", "stats"] : ["general", "ssh", "tls", "advanced", "stats"];
+  const shownPage: Page = pages.includes(page) ? page : "general";
+  const pageProblems = problems.filter((key) => pageOf(key) === shownPage);
+  const mysql = driverOfDraft?.id === "mysql";
+  const promptLogin = draft?.session.prompt_login ?? false;
 
   // Sessions by folder: those without one first, then the folders by name;
   // while searching only those that match, with their folders open.
@@ -783,29 +828,35 @@ export function SessionManager() {
                 }}
               >
                 <div className="flex gap-1 border-b px-5 pt-2" role="tablist">
-                  {(fileBased ? (["general"] as const) : (["general", "ssh"] as const)).map((id) => (
+                  {pages.map((id) => (
                     <button
                       key={id}
                       type="button"
                       role="tab"
-                      aria-selected={page === id}
+                      aria-selected={shownPage === id}
                       onClick={() => setPage(id)}
                       className={cn(
-                        "-mb-px flex items-center gap-1.5 border-b-2 px-2.5 pb-2 text-sm",
-                        page === id ? "border-primary text-foreground" : "border-transparent text-muted-foreground hover:text-foreground",
+                        "-mb-px flex items-center gap-1.5 border-b-2 px-2.5 pb-2 text-sm whitespace-nowrap",
+                        shownPage === id ? "border-primary text-foreground" : "border-transparent text-muted-foreground hover:text-foreground",
                       )}
                     >
-                      {id === "ssh" && <KeyRound className="size-3.5" />}
-                      {t(id === "ssh" ? "sessions.page_ssh" : "sessions.page_general")}
-                      {id === "ssh" && ssh.enabled && <span className="size-1.5 rounded-full bg-success" />}
-                      {problems.some((key) => isSshProblem(key) === (id === "ssh")) && page !== id && (
+                      {PAGE_ICONS[id]}
+                      {t(PAGE_KEYS[id])}
+                      {((id === "ssh" && ssh.enabled) || (id === "tls" && tls)) && <span className="size-1.5 rounded-full bg-success" />}
+                      {problems.some((key) => pageOf(key) === id) && shownPage !== id && (
                         <span className="size-1.5 rounded-full bg-destructive" />
                       )}
                     </button>
                   ))}
                 </div>
                 <div className="grid flex-1 grid-cols-[8.5rem_1fr] content-start items-center gap-x-4 gap-y-2.5 overflow-y-auto p-5">
-                  {page === "general" || fileBased ? (
+                  {shownPage === "advanced" ? (
+                    <AdvancedPage session={draft.session} edit={edit} driver={driverOfDraft} />
+                  ) : shownPage === "tls" ? (
+                    <TlsPage session={draft.session} edit={edit} driver={driverOfDraft} />
+                  ) : shownPage === "stats" ? (
+                    <StatsPage session={draft.session} saved={draft.original !== null} />
+                  ) : shownPage === "general" ? (
                   <>
                   <Field id="s-name" label={t("sessions.name")}>
                     <Input id="s-name" value={draft.session.name} onChange={(e) => edit({ name: e.target.value })} />
@@ -897,8 +948,22 @@ export function SessionManager() {
                   )}
                   {!fileBased && (
                   <>
+                  <span />
+                  <CheckField
+                    id="s-prompt-login"
+                    checked={promptLogin}
+                    onChange={(prompt_login) => edit({ prompt_login, ...(prompt_login ? { save_password: false } : {}) })}
+                    label={t("sessions.prompt_login")}
+                    hint={t("sessions.prompt_login_hint")}
+                  />
                   <Field id="s-user" label={t("sessions.user")}>
-                    <Input id="s-user" value={draft.session.user} onChange={(e) => edit({ user: e.target.value })} />
+                    <Input
+                      id="s-user"
+                      disabled={promptLogin}
+                      placeholder={promptLogin ? t("sessions.prompt_login_asked") : ""}
+                      value={draft.session.user}
+                      onChange={(e) => edit({ user: e.target.value })}
+                    />
                   </Field>
                   <Field id="s-password" label={t("sessions.password")}>
                     <div className="relative">
@@ -906,8 +971,14 @@ export function SessionManager() {
                         id="s-password"
                         type={showPassword ? "text" : "password"}
                         className="pr-9"
-                        disabled={draft.passwordState.state === "loading"}
-                        placeholder={draft.passwordState.state === "loading" ? t("sessions.password_loading") : ""}
+                        disabled={draft.passwordState.state === "loading" || promptLogin}
+                        placeholder={
+                          promptLogin
+                            ? t("sessions.prompt_login_asked")
+                            : draft.passwordState.state === "loading"
+                              ? t("sessions.password_loading")
+                              : ""
+                        }
                         value={draft.password}
                         onChange={(e) => setDraft({ ...draft, password: e.target.value, passwordChanged: true })}
                       />
@@ -928,6 +999,7 @@ export function SessionManager() {
                   <CheckField
                     id="s-save-password"
                     checked={draft.session.save_password}
+                    disabled={promptLogin}
                     onChange={(save_password) => edit({ save_password })}
                     label={t("sessions.save_password")}
                     hint={t("sessions.save_password_hint")}
@@ -940,23 +1012,26 @@ export function SessionManager() {
                       onChange={(e) => edit({ database: e.target.value })}
                     />
                   </Field>
-                  <Label className="self-start pt-0.5">{t("sessions.tls")}</Label>
-                  <div className="flex flex-col gap-2">
-                    <CheckField
-                      id="s-tls"
-                      checked={tls}
-                      onChange={(value) => edit({ tls: value })}
-                      label={t("sessions.tls_use")}
+                  <Field id="s-databases" label={t("sessions.databases")}>
+                    <Input
+                      id="s-databases"
+                      placeholder={t("sessions.databases_hint")}
+                      value={draft.session.databases ?? ""}
+                      onChange={(e) => edit({ databases: e.target.value })}
                     />
-                    <CheckField
-                      id="s-tls-verify"
-                      checked={tls && draft.session.tls_verify}
-                      disabled={!tls}
-                      onChange={(tls_verify) => edit({ tls_verify })}
-                      label={t("sessions.tls_verify")}
-                      hint={t("sessions.tls_verify_hint")}
-                    />
-                  </div>
+                  </Field>
+                  {mysql && (
+                    <>
+                      <span />
+                      <CheckField
+                        id="s-compress"
+                        checked={draft.session.compress ?? false}
+                        onChange={(compress) => edit({ compress })}
+                        label={t("sessions.compress")}
+                        hint={t("sessions.compress_hint")}
+                      />
+                    </>
+                  )}
                   </>
                   )}
                   <Label>{t("sessions.color")}</Label>
@@ -989,6 +1064,16 @@ export function SessionManager() {
                     onChange={(read_only) => edit({ read_only })}
                     label={t("sessions.read_only")}
                     hint={t("sessions.read_only_hint")}
+                  />
+                  <Label htmlFor="s-comment" className="self-start pt-1.5">
+                    {t("sessions.comment")}
+                  </Label>
+                  <textarea
+                    id="s-comment"
+                    rows={3}
+                    value={draft.session.comment ?? ""}
+                    onChange={(e) => edit({ comment: e.target.value })}
+                    className="w-full resize-y rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 dark:bg-input/30"
                   />
                   </>
                   ) : (
@@ -1171,6 +1256,65 @@ export function SessionManager() {
         </DialogContent>
       </Dialog>
 
+      {/* The login of a session that asks for it. */}
+      <Dialog open={loginAsk !== null} onOpenChange={(value) => {
+          if (!value && loginAsk) {
+            loginAsk.answer(null);
+            setLoginAsk(null);
+          }
+        }}>
+        <DialogContent className="sm:max-w-sm">
+          <DialogTitle>{tf("sessions.login_title", { name: draft?.session.name ?? "" })}</DialogTitle>
+          <DialogDescription>{t("sessions.login_hint")}</DialogDescription>
+          {loginAsk && (
+            <form
+              className="grid gap-3"
+              onSubmit={(e) => {
+                e.preventDefault();
+                loginAsk.answer({ user: loginAsk.user.trim(), password: loginAsk.password });
+                setLoginAsk(null);
+              }}
+            >
+              <div className="grid gap-1.5">
+                <Label htmlFor="login-user">{t("sessions.user")}</Label>
+                <Input
+                  id="login-user"
+                  autoFocus={!loginAsk.user}
+                  value={loginAsk.user}
+                  onChange={(e) => setLoginAsk({ ...loginAsk, user: e.target.value })}
+                />
+              </div>
+              <div className="grid gap-1.5">
+                <Label htmlFor="login-password">{t("sessions.password")}</Label>
+                <Input
+                  id="login-password"
+                  type="password"
+                  autoFocus={!!loginAsk.user}
+                  value={loginAsk.password}
+                  onChange={(e) => setLoginAsk({ ...loginAsk, password: e.target.value })}
+                />
+              </div>
+              <div className="flex justify-end gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    loginAsk.answer(null);
+                    setLoginAsk(null);
+                  }}
+                >
+                  {t("sessions.login_cancel")}
+                </Button>
+                <Button type="submit" size="sm" disabled={!loginAsk.user.trim()}>
+                  {t("sessions.login_ok")}
+                </Button>
+              </div>
+            </form>
+          )}
+        </DialogContent>
+      </Dialog>
+
       {/* Unsaved changes. */}
       <AlertDialog open={pending !== null} onOpenChange={(value) => !value && setPending(null)}>
         <AlertDialogContent>
@@ -1252,51 +1396,6 @@ export function SessionManager() {
         </AlertDialogContent>
       </AlertDialog>
     </>
-  );
-}
-
-function Field({ id, label, children }: { id: string; label: string; children: React.ReactNode }) {
-  return (
-    <>
-      <Label htmlFor={id}>{label}</Label>
-      {children}
-    </>
-  );
-}
-
-function Hint({ children, error }: { children: React.ReactNode; error?: boolean }) {
-  return (
-    <>
-      <span />
-      <p className={cn("-mt-1 text-xs", error ? "text-destructive" : "text-muted-foreground")}>{children}</p>
-    </>
-  );
-}
-
-function CheckField(props: {
-  id: string;
-  checked: boolean;
-  disabled?: boolean;
-  onChange: (checked: boolean) => void;
-  label: string;
-  hint?: string;
-}) {
-  return (
-    <div className={cn("flex items-start gap-2", props.disabled && "opacity-50")}>
-      <Checkbox
-        id={props.id}
-        className="mt-0.5"
-        checked={props.checked}
-        disabled={props.disabled}
-        onCheckedChange={(value) => props.onChange(value === true)}
-      />
-      <div className="grid gap-0.5">
-        <Label htmlFor={props.id} className="font-normal">
-          {props.label}
-        </Label>
-        {props.hint && <p className="text-xs text-muted-foreground">{props.hint}</p>}
-      </div>
-    </div>
   );
 }
 

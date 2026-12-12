@@ -35,6 +35,22 @@ export interface DatabaseNode {
   schemas?: Loadable<null>;
 }
 
+/** The databases of `names` the tree shows for `session`: those it lists
+ *  (all when it lists none), without those its pattern hides. */
+export function shownDatabases(session: Session, names: string[]): string[] {
+  const listed = (session.databases ?? "")
+    .split(";")
+    .map((d) => d.trim().toLowerCase())
+    .filter(Boolean);
+  let hidden: RegExp | null = null;
+  try {
+    hidden = session.hide_databases?.trim() ? new RegExp(session.hide_databases.trim(), "i") : null;
+  } catch {
+    // A broken pattern hides nothing; the form says it is broken.
+  }
+  return names.filter((name) => (listed.length === 0 || listed.includes(name.toLowerCase())) && !hidden?.test(name));
+}
+
 /** The database of a connection whose type shows schemas. */
 export function hasSchemas(connection: Connection | undefined): boolean {
   return !!driverInfo(useDrivers.getState().list, connection?.session.driver)?.schemas;
@@ -85,7 +101,8 @@ interface ConnectionsStore {
   connectError: string | null;
   selected: Node | null;
   expanded: Set<string>;
-  connect: (session: Session, password: string, sshSecret: string) => Promise<void>;
+  /** `user` replaces the session's, for one that asks for the login. */
+  connect: (session: Session, password: string, sshSecret: string, user?: string | null) => Promise<void>;
   disconnect: (conn: ConnId) => void;
   select: (node: Node | null) => void;
   toggle: (node: Node, open?: boolean) => void;
@@ -123,7 +140,7 @@ export const useConnections = create<ConnectionsStore>((set, get) => {
     selected: null,
     expanded: new Set(),
 
-    async connect(session, password, sshSecret) {
+    async connect(session, password, sshSecret, user = null) {
       if (get().connecting) return;
       const id = nextConn++;
       early = null;
@@ -131,7 +148,7 @@ export const useConnections = create<ConnectionsStore>((set, get) => {
       // before it and leave the connect waiting for good.
       set({ connectError: null, connecting: { id, description: null } });
       try {
-        const description = await sessionsApi.connect(id, session.id, password, sshSecret);
+        const description = await sessionsApi.connect(id, session.id, password, sshSecret, user);
         if (get().connecting?.id !== id) return;
         set({ connecting: { id, description } });
         const answer = early as Extract<WorkerEvent, { type: "connected" }> | null;
@@ -221,6 +238,7 @@ export const useConnections = create<ConnectionsStore>((set, get) => {
             return;
           }
           const description = pending.description;
+          sessionsApi.recordConnection(description.session.id, "Ok" in event.result).catch(() => {});
           if ("Err" in event.result) {
             set({ connecting: null, connectError: event.result.Err });
             sendToWorker({ type: "disconnect", conn: event.conn }).catch(() => {});
@@ -250,7 +268,7 @@ export const useConnections = create<ConnectionsStore>((set, get) => {
           update(event.conn, (c) => {
             if (c.databases.state !== "loading" || c.databases.request !== event.request) return c;
             if ("Err" in event.result) return { ...c, databases: { state: "failed", error: event.result.Err } };
-            const value = event.result.Ok.map((name) => ({ name, objects: { state: "idle" } as const }));
+            const value = shownDatabases(c.session, event.result.Ok).map((name) => ({ name, objects: { state: "idle" } as const }));
             return { ...c, databases: { state: "loaded", value } };
           });
           return;

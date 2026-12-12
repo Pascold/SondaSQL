@@ -148,6 +148,14 @@ pub fn import_heidisql(
             }
         }
         config.upsert_session(session.clone());
+        // The counts of HeidiSQL go on; a session it does not date keeps
+        // the time of the import.
+        let stats = config.session_stats.entry(session.id.clone()).or_default();
+        let created = stats.created;
+        *stats = found.stats.clone();
+        if stats.created == 0 {
+            stats.created = created;
+        }
         made.push(session);
     }
     state.save_config(&config)?;

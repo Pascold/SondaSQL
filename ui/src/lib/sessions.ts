@@ -26,6 +26,39 @@ export interface Session {
   ssh?: SshSession;
   /** The server product seen at the last connection; missing until then. */
   product?: Product;
+  comment?: string;
+  /** Ask for the user and password on every connection. */
+  prompt_login?: boolean;
+  /** Compress the protocol (MariaDB and MySQL). */
+  compress?: boolean;
+  /** Databases the tree shows, separated by semicolons; empty for all. */
+  databases?: string;
+  /** A regular expression of databases the tree hides. */
+  hide_databases?: string;
+  startup_script?: string;
+  /** Seconds; 0 or missing for no limit. */
+  query_timeout?: number;
+  /** Seconds between checks of an idle connection; 0 or missing for none. */
+  keepalive?: number;
+  client_time_zone?: boolean;
+  cleartext_auth?: boolean;
+  /** Missing means true: the certificate must fit the host name. */
+  tls_verify_host?: boolean;
+  tls_ca?: string;
+  tls_cert?: string;
+  tls_key?: string;
+  log_file?: string;
+  log_ddl?: boolean;
+  log_dml?: boolean;
+  log_reads?: boolean;
+}
+
+/** How often a session connected; Unix seconds, 0 when not known. */
+export interface SessionStats {
+  created: number;
+  last_connected: number;
+  connected: number;
+  failed: number;
 }
 
 export type SshAuth = "password" | "key" | "agent";
@@ -132,8 +165,14 @@ export const sessionsApi = {
   /** An existing database file, or with `create` a new one. */
   pickDatabaseFile: (create: boolean) => invoke<string | null>("pick_database_file", { create }),
   test: (request: RequestId, form: SessionForm) => invoke<void>("test_session", { request, form }),
-  connect: (conn: ConnId, id: string, password: string, sshSecret: string) =>
-    invoke<ConnectionDescription>("connect_session", { conn, id, password, sshSecret }),
+  /** `user` replaces the session's, for one that asks for the login. */
+  connect: (conn: ConnId, id: string, password: string, sshSecret: string, user: string | null = null) =>
+    invoke<ConnectionDescription>("connect_session", { conn, id, password, sshSecret, user }),
+  recordConnection: (id: string, ok: boolean) => invoke<void>("record_connection", { id, ok }),
+  stats: (id: string) => invoke<SessionStats>("session_stats", { id }),
+  defaultLogPath: () => invoke<string>("default_log_path"),
+  /** An SQL script or a PEM file to open, or (`log`) a file to write to. */
+  pickFile: (kind: "sql" | "pem" | "log") => invoke<string | null>("pick_session_file", { kind }),
 };
 
 /** Colors of sessions, as `config.rs` knows them. */
