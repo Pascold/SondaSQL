@@ -66,6 +66,9 @@ hint = "Language and theme: File > Settings (Ctrl+,)."
 version = "Version {version}"
 by = "by {author}"
 license = "Licensed under MIT OR Apache-2.0."
+logos = "Database logos: Devicon (MIT). The marks belong to their owners."
+third_party = "Third-party licenses"
+third_party_hint = "Assets bundled with SondaSQL, their licenses and the trademarks they show."
 
 [sessions]
 color = "Color"
