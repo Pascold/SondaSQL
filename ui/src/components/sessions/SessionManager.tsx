@@ -1065,6 +1065,7 @@ export function SessionManager() {
                     label={t("sessions.read_only")}
                     hint={t("sessions.read_only_hint")}
                   />
+                  {/* A text area can shrink in the grid: its height is kept. */}
                   <Label htmlFor="s-comment" className="self-start pt-1.5">
                     {t("sessions.comment")}
                   </Label>
@@ -1073,7 +1074,7 @@ export function SessionManager() {
                     rows={3}
                     value={draft.session.comment ?? ""}
                     onChange={(e) => edit({ comment: e.target.value })}
-                    className="w-full resize-y rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 dark:bg-input/30"
+                    className="min-h-20 w-full resize-y rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 dark:bg-input/30"
                   />
                   </>
                   ) : (

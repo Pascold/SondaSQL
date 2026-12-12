@@ -66,6 +66,8 @@ function FileField(props: {
   kind: "sql" | "pem" | "log";
   disabled?: boolean;
   placeholder?: string;
+  /** Shown when the pointer rests on the field, such as a whole path. */
+  title?: string;
   onChange: (path: string) => void;
 }) {
   const { t } = useI18n();
@@ -77,6 +79,7 @@ function FileField(props: {
           className="flex-1 font-mono text-xs"
           disabled={props.disabled}
           placeholder={props.placeholder}
+          title={props.value || props.title}
           value={props.value}
           onChange={(e) => props.onChange(e.target.value)}
         />
@@ -132,6 +135,13 @@ function validPattern(pattern: string): boolean {
   } catch {
     return false;
   }
+}
+
+/** The last three parts of a path, such as `logs/%session/%y-%m-%d.sql`. */
+function shortPath(path: string): string {
+  const parts = path.split(/[\\/]/);
+  const sep = path.includes("\\") ? "\\" : "/";
+  return parts.length > 3 ? `…${sep}${parts.slice(-3).join(sep)}` : path;
 }
 
 /** Startup script, limits, time zone, hidden databases and the query log. */
@@ -205,13 +215,19 @@ export function AdvancedPage({ session, edit, driver }: PageProps) {
           onChange={(e) => edit({ hide_databases: e.target.value })}
         />
       </Field>
-      {hide.trim() && !validPattern(hide.trim()) && <Hint error>{t("sessions.hide_databases_invalid")}</Hint>}
+      {hide.trim() && !validPattern(hide.trim()) ? (
+        <Hint error>{t("sessions.hide_databases_invalid")}</Hint>
+      ) : (
+        <Hint>{t("sessions.hide_databases_note")}</Hint>
+      )}
       <FileField
         id="s-log"
         label={t("sessions.log_file")}
         kind="log"
         value={session.log_file ?? ""}
-        placeholder={defaultLog}
+        // The usual file is long: its end is shown, the whole of it on hover.
+        placeholder={shortPath(defaultLog)}
+        title={defaultLog}
         onChange={(log_file) => edit({ log_file })}
       />
       <Hint>{t("sessions.log_file_hint")}</Hint>
