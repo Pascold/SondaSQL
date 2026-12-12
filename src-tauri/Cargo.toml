@@ -28,10 +28,10 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 directories = "6.0.0"
 serde = { version = "1.0.229", features = ["derive"] }
-sondasql-core = { version = "0.3.1", path = "../crates/sondasql-core" }
-sondasql-mysql = { version = "0.3.1", path = "../crates/sondasql-mysql" }
-sondasql-postgres = { version = "0.3.1", path = "../crates/sondasql-postgres" }
-sondasql-sqlite = { version = "0.3.1", path = "../crates/sondasql-sqlite" }
+sondasql-core = { version = "0.3.2", path = "../crates/sondasql-core" }
+sondasql-mysql = { version = "0.3.2", path = "../crates/sondasql-mysql" }
+sondasql-postgres = { version = "0.3.2", path = "../crates/sondasql-postgres" }
+sondasql-sqlite = { version = "0.3.2", path = "../crates/sondasql-sqlite" }
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"

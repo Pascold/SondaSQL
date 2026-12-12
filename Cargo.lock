@@ -4709,7 +4709,7 @@ dependencies = [
 
 [[package]]
 name = "sondasql"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "directories",
  "embed-resource",
@@ -4730,7 +4730,7 @@ dependencies = [
 
 [[package]]
 name = "sondasql-core"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "directories",
  "flate2",
@@ -4750,7 +4750,7 @@ dependencies = [
 
 [[package]]
 name = "sondasql-mysql"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "directories",
  "mysql_async",
@@ -4762,7 +4762,7 @@ dependencies = [
 
 [[package]]
 name = "sondasql-postgres"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "directories",
  "futures-util",
@@ -4778,7 +4778,7 @@ dependencies = [
 
 [[package]]
 name = "sondasql-sqlite"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "regex-lite",
  "rusqlite",

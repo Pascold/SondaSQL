@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-12
+
+The session manager has the options of HeidiSQL's: certificates of your
+own, a login asked on every connection, a startup script, a query log and
+connection statistics, among others. Sessions keep your order and can be
+searched.
+
 ### Added
 
 - The session manager keeps the sessions in your order: drag a session
@@ -508,7 +515,8 @@ Everything SondaSQL could do before is still there.
 - Release builds for Windows x86_64, Linux x86_64 and macOS (x86_64,
   aarch64) with SHA-256 checksums and build provenance attestations.
 
-[Unreleased]: https://github.com/Pascold/SondaSQL/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/Pascold/SondaSQL/compare/v0.3.2...HEAD
+[0.3.2]: https://github.com/Pascold/SondaSQL/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/Pascold/SondaSQL/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/Pascold/SondaSQL/compare/v0.2.7...v0.3.0
 [0.2.7]: https://github.com/Pascold/SondaSQL/compare/v0.2.6...v0.2.7

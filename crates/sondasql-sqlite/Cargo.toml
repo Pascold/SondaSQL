@@ -16,7 +16,7 @@ rusqlite = { version = "0.43", default-features = false, features = [
   "column_decltype",
   "functions",
 ] }
-sondasql-core = { version = "0.3.1", path = "../sondasql-core" }
+sondasql-core = { version = "0.3.2", path = "../sondasql-core" }
 tokio = { version = "1", features = ["rt"] }
 tracing = "0.1.41"
 
