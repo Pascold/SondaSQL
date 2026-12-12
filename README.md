@@ -33,7 +33,8 @@ and run it.
   duplicate and delete them. Passwords go to the system password store
   (Windows Credential Manager, macOS Keychain, Secret Service on Linux),
   never to a file. **Test connection** checks a session before you save it.
-  Sessions can be put in folders, such as Production and Tests.
+  Sessions can be put in folders, such as Production and Tests, put in
+  your own order by dragging them, and found with the search field.
 - **Import from HeidiSQL**: the sessions of HeidiSQL (from the registry
   or a portable copy's `portable_settings.txt`) come with their folders,
   TLS and SSH tunnel; their passwords too if you choose, into the system

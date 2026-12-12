@@ -33,7 +33,8 @@ oglądasz jej dane albo piszesz SQL i go uruchamiasz.
   edytuj, duplikuj i usuwaj je. Hasła trafiają do systemowego magazynu haseł
   (Menedżer poświadczeń Windows, pęk kluczy macOS, Secret Service na
   Linuksie), nigdy do pliku. **Testuj połączenie** sprawdza sesję przed
-  zapisaniem. Sesje można układać w foldery, np. Produkcja i Testy.
+  zapisaniem. Sesje można układać w foldery, np. Produkcja i Testy,
+  ustawiać w swojej kolejności przeciąganiem i wyszukiwać polem nad listą.
 - **Import z HeidiSQL**: sesje HeidiSQL (z rejestru albo z pliku
   `portable_settings.txt` wersji przenośnej) przychodzą z folderami, TLS
   i tunelem SSH; na życzenie także hasła, do systemowego magazynu haseł.

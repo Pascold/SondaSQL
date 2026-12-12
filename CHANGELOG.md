@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- The session manager keeps the sessions in your order: drag a session
+  to another place in its folder, or use **Move up** and **Move down** in
+  its right-click menu.
+- A search field above the sessions finds them by name, folder, host,
+  user or database; **Escape** empties it.
+
+### Fixed
+
+- Choosing a session in the session manager flashed the mark of unsaved
+  changes next to it for a moment.
+
 ## [0.3.1] - 2026-12-12
 
 SondaSQL shows sequences, types and extensions of PostgreSQL in the tree,
