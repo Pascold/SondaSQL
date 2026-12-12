@@ -454,3 +454,16 @@ Licensed under either of
 - MIT license ([LICENSE-MIT](LICENSE-MIT))
 
 at your option.
+
+### Third-party assets and trademarks
+
+The database icons come from [Devicon](https://devicon.dev/) (MIT License,
+Copyright (c) 2015 konpa). Details and the full license text are in
+[ATTRIBUTIONS.md](ATTRIBUTIONS.md).
+
+MySQL is a trademark of Oracle and/or its affiliates. MariaDB is a
+registered trademark of MariaDB and its affiliates. Postgres, PostgreSQL and
+the Slonik Logo are trademarks or registered trademarks of the PostgreSQL
+Community Association of Canada. The logos are used only to show which
+database a connection is for. SondaSQL is not affiliated with or endorsed
+by their owners.

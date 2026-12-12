@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The icon of a session's database type is the logo of MariaDB, MySQL,
+  PostgreSQL or SQLite instead of a two-letter badge, and the list of
+  database types in the session form shows them too. The logos come from
+  Devicon (MIT) and have the color of the text, so they follow the theme.
+  Their license and the trademark notices are in `ATTRIBUTIONS.md`, linked
+  from the README.
+
+### Added
+
+- **Third-party licenses** in the About dialog shows the assets bundled
+  with the app, their licenses and the trademark notices, so the app
+  itself carries them.
+
 ## [0.3.2] - 2026-12-12
 
 The session manager has the options of HeidiSQL's: certificates of your
