@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-12
+
+SondaSQL shows sequences, types and extensions of PostgreSQL in the tree,
+and its dumps of PostgreSQL bring the extensions their tables use. A
+session shows the icon of its database type, and a table rebuilt by the
+SQLite designer keeps its triggers.
+
 ### Added
 
 - **PostgreSQL**: sequences, types (enums, domains, composite types and
@@ -470,7 +477,8 @@ Everything SondaSQL could do before is still there.
 - Release builds for Windows x86_64, Linux x86_64 and macOS (x86_64,
   aarch64) with SHA-256 checksums and build provenance attestations.
 
-[Unreleased]: https://github.com/Pascold/SondaSQL/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/Pascold/SondaSQL/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/Pascold/SondaSQL/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/Pascold/SondaSQL/compare/v0.2.7...v0.3.0
 [0.2.7]: https://github.com/Pascold/SondaSQL/compare/v0.2.6...v0.2.7
 [0.2.6]: https://github.com/Pascold/SondaSQL/compare/v0.2.5...v0.2.6
