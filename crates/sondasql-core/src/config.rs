@@ -531,6 +531,15 @@ impl AppConfig {
         }
     }
 
+    /// Puts the sessions in the order of `ids`; sessions it does not name
+    /// follow in their old order. `false` when the order stayed the same.
+    pub fn order_sessions(&mut self, ids: &[String]) -> bool {
+        let before: Vec<String> = self.sessions.iter().map(|s| s.id.clone()).collect();
+        let rank = |id: &str| ids.iter().position(|i| i == id).unwrap_or(ids.len());
+        self.sessions.sort_by_key(|s| rank(&s.id));
+        self.sessions.iter().map(|s| &s.id).ne(before.iter())
+    }
+
     /// Replaces the session with the same id, or adds it at the end.
     pub fn upsert_session(&mut self, session: Session) {
         match self.sessions.iter_mut().find(|s| s.id == session.id) {
@@ -911,6 +920,21 @@ theme = \"light\"
             name: format!("Session {id}"),
             ..Session::default()
         }
+    }
+
+    #[test]
+    fn sessions_take_the_order_given() {
+        let mut config = AppConfig::default();
+        for id in ["a", "b", "c", "d"] {
+            config.upsert_session(session(id));
+        }
+        let ids = |c: &AppConfig| c.sessions.iter().map(|s| s.id.clone()).collect::<Vec<_>>();
+        assert!(config.order_sessions(&["c".into(), "a".into(), "x".into()]));
+        assert_eq!(ids(&config), ["c", "a", "b", "d"]);
+        assert!(!config.order_sessions(&ids(&config)));
+        assert!(config.remember_product("b", "mariadb"));
+        assert!(!config.remember_product("b", "mariadb"));
+        assert_eq!(config.session("b").unwrap().product, "mariadb");
     }
 
     #[test]

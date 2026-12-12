@@ -63,6 +63,7 @@ pub fn run() {
             sessions::save_session,
             sessions::delete_session,
             sessions::remember_product,
+            sessions::order_sessions,
             sessions::load_password,
             sessions::ssh_host_key,
             sessions::trust_ssh_key,

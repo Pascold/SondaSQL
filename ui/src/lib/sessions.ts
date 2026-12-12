@@ -116,6 +116,8 @@ export const sessionsApi = {
   check: (session: Session, port: string) => invoke<Session>("check_session", { session, port }),
   save: (form: SessionForm) => invoke<Session>("save_session", { form }),
   remove: (id: string) => invoke<void>("delete_session", { id }),
+  /** Puts the sessions in the order of `ids`; returns them as saved. */
+  order: (ids: string[]) => invoke<Session[]>("order_sessions", { ids }),
   /** The sessions when keeping `product` changed them, else `null`. */
   rememberProduct: (id: string, product: Product) => invoke<Session[] | null>("remember_product", { id, product }),
   /** The answer comes as `passwordLoaded` for `id`, or `id-ssh` with `ssh`. */

@@ -1,4 +1,6 @@
 import {
+  ArrowDown,
+  ArrowUp,
   ChevronRight,
   CircleCheck,
   CircleX,
@@ -12,7 +14,9 @@ import {
   Loader2,
   Plug,
   Plus,
+  Search,
   Trash2,
+  X,
 } from "lucide-react";
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 
@@ -155,6 +159,33 @@ function loadClosedFolders(): Set<string> {
   }
 }
 
+/** The folder of a session, empty for none. */
+const folderOf = (session: Session) => session.folder?.trim() ?? "";
+
+/** Whether a session matches the search `text`: by name, folder, host,
+ *  user or database. */
+function matches(session: Session, text: string): boolean {
+  const words = text.toLowerCase().split(/\s+/).filter(Boolean);
+  const haystack = [session.name, session.folder ?? "", session.host, session.user, session.database]
+    .join("\n")
+    .toLowerCase();
+  return words.every((word) => haystack.includes(word));
+}
+
+/** A session being dragged in the list, from where the pointer went down. */
+interface Drag {
+  id: string;
+  folder: string;
+  y: number;
+  active: boolean;
+}
+
+/** Where a dragged session goes: before or after the session `id`. */
+interface DropAt {
+  id: string;
+  after: boolean;
+}
+
 /** Sessions without a folder first, then each folder by name; the order
  *  of the sessions stays. */
 function groupByFolder(sessions: Session[]): [string, Session[]][] {
@@ -193,6 +224,13 @@ export function SessionManager() {
   const hostKeyRequests = useRef(new Map<RequestId, (result: Result<HostKey>) => void>());
   const [failure, setFailure] = useState<string | null>(null);
   const [closedFolders, setClosedFolders] = useState<Set<string>>(loadClosedFolders);
+  const [query, setQuery] = useState("");
+  // Dragging a session to another place in its folder.
+  const drag = useRef<Drag | null>(null);
+  const dropAt = useRef<DropAt | null>(null);
+  const dragged = useRef(false);
+  const [dragging, setDragging] = useState<string | null>(null);
+  const [dropTarget, setDropTarget] = useState<DropAt | null>(null);
   const draftRef = useRef(draft);
   draftRef.current = draft;
 
@@ -448,8 +486,50 @@ export function SessionManager() {
   const fileBased = driverOfDraft?.kind === "file";
   const pageProblems = problems.filter((key) => isSshProblem(key) === (page === "ssh"));
 
-  // Sessions by folder: those without one first, then the folders by name.
-  const sessionGroups = groupByFolder(sessions);
+  // Sessions by folder: those without one first, then the folders by name;
+  // while searching only those that match, with their folders open.
+  const searching = query.trim() !== "";
+  const sessionGroups = groupByFolder(searching ? sessions.filter((s) => matches(s, query)) : sessions);
+
+  /** Saves the order of the list: `ids` first, as given. */
+  const reorder = (ids: string[]) => {
+    setSessions((now) => ids.map((id) => now.find((s) => s.id === id)).filter((s): s is Session => !!s));
+    sessionsApi.order(ids).then(setSessions, (error) => {
+      showError(error);
+      sessionsApi.list().then(setSessions, showError);
+    });
+  };
+  /** Moves session `id` right before or after `target`. */
+  const moveTo = (id: string, target: string, after: boolean) => {
+    const ids = sessions.map((s) => s.id).filter((i) => i !== id);
+    const at = ids.indexOf(target);
+    if (at < 0 || id === target) return;
+    ids.splice(after ? at + 1 : at, 0, id);
+    reorder(ids);
+  };
+  /** The session next to `id` in its folder, `step` places away. */
+  const neighbour = (id: string, step: -1 | 1): Session | undefined => {
+    const session = sessions.find((s) => s.id === id);
+    if (!session) return undefined;
+    const same = sessions.filter((s) => folderOf(s) === folderOf(session));
+    return same[same.findIndex((s) => s.id === id) + step];
+  };
+  const moveBy = (id: string, step: -1 | 1) => {
+    const next = neighbour(id, step);
+    if (next) moveTo(id, next.id, step > 0);
+  };
+  const endDrag = () => {
+    const done = drag.current;
+    drag.current = null;
+    if (done?.active) {
+      // The click that ends a drag does not select.
+      dragged.current = true;
+      if (dropAt.current) moveTo(done.id, dropAt.current.id, dropAt.current.after);
+    }
+    dropAt.current = null;
+    setDragging(null);
+    setDropTarget(null);
+  };
   const toggleFolder = (folder: string) =>
     setClosedFolders((now) => {
       const next = new Set(now);
@@ -463,7 +543,7 @@ export function SessionManager() {
     });
   const folderBlock = (folder: string, rows: React.ReactNode[]) => {
     if (!folder) return <Fragment key="">{rows}</Fragment>;
-    const closed = closedFolders.has(folder);
+    const closed = closedFolders.has(folder) && !searching;
     return (
       <div key={`folder:${folder}`}>
         <button
@@ -480,12 +560,23 @@ export function SessionManager() {
       </div>
     );
   };
-  const folders = sessionGroups.map(([folder]) => folder).filter(Boolean);
+  const folders = groupByFolder(sessions)
+    .map(([folder]) => folder)
+    .filter(Boolean);
 
   return (
     <>
       <Dialog open={open} onOpenChange={(value) => !value && leave({ kind: "close" })}>
-        <DialogContent className="flex h-[min(660px,92vh)] flex-col gap-0 p-0 sm:max-w-[820px]">
+        <DialogContent
+          className="flex h-[min(660px,92vh)] flex-col gap-0 p-0 sm:max-w-[820px]"
+          onEscapeKeyDown={(e) => {
+            // Escape empties the search before it closes the window.
+            if (query) {
+              e.preventDefault();
+              setQuery("");
+            }
+          }}
+        >
           <div className="border-b px-5 py-3.5">
             <DialogTitle>{t("sessions.title")}</DialogTitle>
             <DialogDescription className="sr-only">{t("sessions.none_selected")}</DialogDescription>
@@ -543,9 +634,34 @@ export function SessionManager() {
                   <TooltipContent>{t("sessions.delete")}</TooltipContent>
                 </Tooltip>
               </div>
+              <div className="border-b p-1.5">
+                <div className="relative">
+                  <Search className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+                  <Input
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                    placeholder={t("sessions.search")}
+                    aria-label={t("sessions.search")}
+                    className="h-7 pr-7 pl-7 text-xs"
+                  />
+                  {query && (
+                    <button
+                      type="button"
+                      onClick={() => setQuery("")}
+                      title={t("sessions.search_clear")}
+                      className="absolute top-1/2 right-1.5 grid size-4 -translate-y-1/2 place-items-center rounded-sm text-muted-foreground hover:text-foreground"
+                    >
+                      <X className="size-3" />
+                    </button>
+                  )}
+                </div>
+              </div>
               <div className="flex-1 overflow-y-auto p-1.5">
                 {sessions.length === 0 && !draft && (
                   <p className="p-3 text-xs text-muted-foreground">{t("sessions.empty")}</p>
+                )}
+                {searching && sessionGroups.every(([, list]) => list.length === 0) && (
+                  <p className="p-3 text-xs text-muted-foreground">{t("sessions.search_none")}</p>
                 )}
                 {sessionGroups.map(([folder, list]) => folderBlock(folder, list.map((session) => {
                   const selected = draft?.session.id === session.id;
@@ -557,15 +673,63 @@ export function SessionManager() {
                     <ContextMenuTrigger asChild>
                     <button
                       type="button"
-                      onClick={() => !selected && leave({ kind: "select", id: session.id })}
+                      data-session={session.id}
+                      data-folder={folderOf(session)}
+                      onClick={() => {
+                        if (dragged.current) {
+                          dragged.current = false;
+                          return;
+                        }
+                        if (!selected) leave({ kind: "select", id: session.id });
+                      }}
                       onContextMenu={() => !selected && leave({ kind: "select", id: session.id })}
                       onDoubleClick={() => selected && openSession()}
-                      title={t("sessions.open_hint")}
+                      onPointerDown={(e) => {
+                        if (e.button !== 0 || searching) return;
+                        dragged.current = false;
+                        drag.current = { id: session.id, folder: folderOf(session), y: e.clientY, active: false };
+                        e.currentTarget.setPointerCapture(e.pointerId);
+                      }}
+                      onPointerMove={(e) => {
+                        const now = drag.current;
+                        if (!now) return;
+                        if (!now.active) {
+                          if (Math.abs(e.clientY - now.y) < 5) return;
+                          now.active = true;
+                          setDragging(now.id);
+                        }
+                        // Only within the folder of the session.
+                        const over = document.elementFromPoint(e.clientX, e.clientY)?.closest<HTMLElement>("[data-session]");
+                        const id = over?.dataset.session;
+                        if (!over || !id || id === now.id || over.dataset.folder !== now.folder) {
+                          dropAt.current = null;
+                          setDropTarget(null);
+                          return;
+                        }
+                        const box = over.getBoundingClientRect();
+                        const at = { id, after: e.clientY > box.top + box.height / 2 };
+                        dropAt.current = at;
+                        setDropTarget((old) => (old?.id === at.id && old.after === at.after ? old : at));
+                      }}
+                      onPointerUp={endDrag}
+                      onPointerCancel={endDrag}
+                      onLostPointerCapture={() => drag.current && endDrag()}
+                      title={searching ? t("sessions.open_hint") : `${t("sessions.open_hint")}\n${t("sessions.drag_hint")}`}
                       className={cn(
-                        "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left",
+                        "relative flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left",
                         selected ? "bg-sidebar-accent text-sidebar-accent-foreground" : "hover:bg-sidebar-accent/60",
+                        dragging === session.id && "opacity-50",
+                        dragging && "cursor-grabbing",
                       )}
                     >
+                      {dropTarget?.id === session.id && (
+                        <span
+                          className={cn(
+                            "pointer-events-none absolute inset-x-1 h-0.5 rounded-full bg-primary",
+                            dropTarget.after ? "-bottom-px" : "-top-px",
+                          )}
+                        />
+                      )}
                       <DbIcon product={productOf(session)} />
                       <span className="min-w-0 flex-1 truncate">{session.name}</span>
                       <SessionMark session={session} />
@@ -580,6 +744,15 @@ export function SessionManager() {
                       <ContextMenuItem disabled={!ready || dirty} onSelect={() => duplicate().catch(showError)}>
                         <Copy />
                         {t("sessions.duplicate")}
+                      </ContextMenuItem>
+                      <ContextMenuSeparator />
+                      <ContextMenuItem disabled={searching || !neighbour(session.id, -1)} onSelect={() => moveBy(session.id, -1)}>
+                        <ArrowUp />
+                        {t("sessions.move_up")}
+                      </ContextMenuItem>
+                      <ContextMenuItem disabled={searching || !neighbour(session.id, 1)} onSelect={() => moveBy(session.id, 1)}>
+                        <ArrowDown />
+                        {t("sessions.move_down")}
                       </ContextMenuItem>
                       <ContextMenuSeparator />
                       <ContextMenuItem variant="destructive" disabled={!ready} onSelect={() => setDeleteAsked(true)}>

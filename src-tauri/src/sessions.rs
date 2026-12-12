@@ -106,6 +106,19 @@ pub fn remember_product(
     Ok(Some(config.sessions.clone()))
 }
 
+/// Puts the saved sessions in the order of `ids` and returns them.
+#[tauri::command]
+pub fn order_sessions(
+    state: State<'_, AppState>,
+    ids: Vec<String>,
+) -> Result<Vec<Session>, String> {
+    let mut config = state.config();
+    if config.order_sessions(&ids) {
+        state.save_config(&config)?;
+    }
+    Ok(config.sessions.clone())
+}
+
 /// An id no saved session uses, for a copy of a session.
 #[tauri::command]
 pub fn new_session_id(state: State<'_, AppState>) -> String {
