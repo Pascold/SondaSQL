@@ -328,3 +328,34 @@ export const useConnections = create<ConnectionsStore>((set, get) => {
 export function connectionOf(list: Connection[], conn: ConnId | undefined): Connection | undefined {
   return list.find((c) => c.id === conn);
 }
+
+/** The objects of `database` as the tree has them; `null` until loaded. */
+export function objectsOf(conn: ConnId, database: string): DbObject[] | null {
+  const databases = connectionOf(useConnections.getState().list, conn)?.databases;
+  const node = databases?.state === "loaded" ? databases.value.find((d) => d.name === database) : undefined;
+  return node?.objects.state === "loaded" ? node.objects.value : null;
+}
+
+/** Loads the objects of `database` again and gives them once they are
+ *  there; `null` when that fails or takes longer than `wait` ms. */
+export function reloadObjects(conn: ConnId, database: string, wait = 10_000): Promise<DbObject[] | null> {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (objects: DbObject[] | null) => {
+      if (done) return;
+      done = true;
+      unsubscribe();
+      clearTimeout(timer);
+      resolve(objects);
+    };
+    const check = () => {
+      const databases = connectionOf(useConnections.getState().list, conn)?.databases;
+      const node = databases?.state === "loaded" ? databases.value.find((d) => d.name === database) : undefined;
+      if (!node || node.objects.state === "failed") finish(null);
+      else if (node.objects.state === "loaded") finish(node.objects.value);
+    };
+    const unsubscribe = useConnections.subscribe(check);
+    const timer = setTimeout(() => finish(null), wait);
+    useConnections.getState().loadObjects(conn, database);
+  });
+}

@@ -5,9 +5,9 @@ import { create } from "zustand";
 
 import { adminApi, type ObjectDesign, type ObjectPlan } from "@/lib/admin";
 import { execute } from "@/lib/tools";
-import type { ConnId, ObjectKind } from "@/lib/worker";
+import type { ConnId, DbObject, ObjectKind } from "@/lib/worker";
 
-import { connectionOf, useConnections } from "./connections";
+import { connectionOf, objectsOf, reloadObjects, useConnections } from "./connections";
 import { loadStructure } from "./tools";
 
 export type ObjectSection = "definition" | "columns" | "sql";
@@ -56,6 +56,27 @@ export const sameObject = (a: ObjectDesign | null, b: ObjectDesign | null) => JS
 
 export const isObjectDirty = (view: ObjectEditorState | undefined) =>
   !!view?.draft && (view.original === null || !sameObject(view.original, view.draft));
+
+/** The name a saved object has in the tree. Mostly the one in the
+ *  editor; PostgreSQL names routines with the types of their arguments
+ *  (`add(integer, integer)`), so the saved one is the routine of that name
+ *  that was not there before, or else the one the tab showed. */
+export function savedName(
+  typed: string,
+  kind: ObjectKind,
+  shown: string | null,
+  before: DbObject[] | null,
+  after: DbObject[] | null,
+): string {
+  const named = (after ?? []).filter((o) => o.kind === kind);
+  if (named.some((o) => o.name === typed)) return typed;
+  const overloads = named.map((o) => o.name).filter((n) => n.startsWith(`${typed}(`) && n.endsWith(")"));
+  const old = new Set((before ?? []).filter((o) => o.kind === kind).map((o) => o.name));
+  const fresh = overloads.filter((n) => !old.has(n));
+  if (fresh.length === 1) return fresh[0];
+  if (shown && overloads.includes(shown)) return shown;
+  return overloads[0] ?? typed;
+}
 
 /** New objects keep their first draft, so Discard goes back to it. */
 const firstDrafts: Record<string, ObjectDesign> = {};
@@ -199,9 +220,10 @@ export const useObjectEditor = create<ObjectEditorStore>((set, get) => {
           patch(tab, { saving: false, saveError: message, confirming: null });
           return null;
         }
-        const name = view.draft.name.trim();
+        const before = objectsOf(view.conn, view.database);
+        const after = await reloadObjects(view.conn, view.database);
+        const name = savedName(view.draft.name.trim(), view.kind, view.name, before, after);
         patch(tab, { saving: false, confirming: null, name });
-        useConnections.getState().loadObjects(view.conn, view.database);
         await load(tab);
         return name;
       } catch (error) {
