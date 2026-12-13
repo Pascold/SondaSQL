@@ -113,7 +113,7 @@ export function CellViewer(props: {
   const saveFile = async () => {
     try {
       const path = await resultsApi.cellSaveFile(resultId, row, column);
-      if (path) useApp.getState().setNotice({ key: "cell.saved_file", args: { path } });
+      if (path) useApp.getState().setNotice({ key: "cell.saved_file", args: { path }, ok: true });
     } catch (e) {
       showError(e);
     }

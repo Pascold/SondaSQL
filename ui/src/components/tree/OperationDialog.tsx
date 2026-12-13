@@ -179,7 +179,11 @@ export function OperationDialog() {
       } else {
         connections.refresh({ kind: "database", conn: pending.conn, database: operation.database });
       }
-      useApp.getState().setNotice({ key: `operation.done_${operation.kind}`, args: { name: subject(operation) } });
+      useApp.getState().setNotice({
+        key: `operation.done_${operation.kind}`,
+        args: { name: subject(operation) },
+        ok: true,
+      });
       close();
     } catch (e) {
       setError(String(e));

@@ -1,8 +1,9 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { ArrowUpCircle, CircleAlert, Lock, Plug, PlugZap, X } from "lucide-react";
+import { ArrowUpCircle, CircleAlert, CircleCheck, Lock, Plug, PlugZap, X } from "lucide-react";
 
 import type { Release } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
+import { cn } from "@/lib/utils";
 import { serverLabel } from "@/lib/worker";
 import type { Connection } from "@/stores/connections";
 
@@ -13,8 +14,10 @@ interface Props {
   connection: Connection | undefined;
   /** Rows and time of the active tab. */
   detail: string | null;
-  /** An error to show, already translated. */
+  /** A message to show, already translated. */
   notice: string | null;
+  /** The message says something was done; otherwise it is a problem. */
+  noticeOk: boolean;
   onDismiss: () => void;
   /** A newer release to offer, or `null`. */
   release: Release | null;
@@ -24,7 +27,7 @@ interface Props {
 
 /** The bar at the bottom: the connection now, query time and rows with
  *  the later steps. */
-export function StatusBar({ connection, detail, notice, onDismiss, release, version, name }: Props) {
+export function StatusBar({ connection, detail, notice, noticeOk, onDismiss, release, version, name }: Props) {
   const { t, tf } = useI18n();
   return (
     <footer className="flex h-6 shrink-0 items-center gap-3 border-t bg-sidebar px-2.5 text-xs text-muted-foreground">
@@ -49,9 +52,17 @@ export function StatusBar({ connection, detail, notice, onDismiss, release, vers
       )}
       {detail && <span className="shrink-0 tabular-nums">{detail}</span>}
       {notice && (
-
-        <span className="selectable flex min-w-0 items-center gap-1.5 text-destructive">
-          <CircleAlert className="size-3.5 shrink-0" />
+        <span
+          className={cn(
+            "selectable flex min-w-0 items-center gap-1.5",
+            noticeOk ? "text-foreground/80" : "text-destructive",
+          )}
+        >
+          {noticeOk ? (
+            <CircleCheck className="size-3.5 shrink-0 text-success" />
+          ) : (
+            <CircleAlert className="size-3.5 shrink-0" />
+          )}
           <span className="truncate" title={notice}>
             {notice}
           </span>

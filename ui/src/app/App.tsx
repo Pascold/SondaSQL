@@ -451,6 +451,7 @@ function Shell({ startup }: { startup: Startup }) {
           connection={currentConnection}
           detail={pageStatus ?? queryStatus}
           notice={noticeText}
+          noticeOk={notice?.ok ?? false}
           onDismiss={() => setNotice(null)}
           release={settings.checkUpdates ? release : null}
           version={app.version}

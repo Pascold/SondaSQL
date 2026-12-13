@@ -155,7 +155,7 @@ export function NewFavoriteDialog() {
     try {
       const items = await adminApi.favorites();
       await adminApi.saveFavorites([...items, { name: trimmed, sql: pending.sql, created: Math.floor(Date.now() / 1000) }]);
-      useApp.getState().setNotice({ key: "favorites.saved", args: { name: trimmed } });
+      useApp.getState().setNotice({ key: "favorites.saved", args: { name: trimmed }, ok: true });
       close();
     } catch (error) {
       showError(error);

@@ -6,8 +6,8 @@ import { DEFAULT_EXPORT_OPTIONS, type ExportOptions, type ResultInfo } from "@/l
 import type { Operation } from "@/lib/tools";
 
 /** A status bar message: a text key with placeholders, or a text the Rust
- *  side already translated. */
-export type AppNotice = { key: string; args: Record<string, string> } | { text: string };
+ *  side already translated. A problem unless `ok` says something was done. */
+export type AppNotice = ({ key: string; args: Record<string, string> } | { text: string }) & { ok?: boolean };
 
 /** Rows the export window writes. */
 export interface ExportSource {
