@@ -60,7 +60,7 @@ impl QueryLog {
     }
 
     /// The file for the day of `now`.
-    pub fn file(&self, now: &jiff::Zoned) -> PathBuf {
+    pub fn file(&self, now: &jiff::ZonedDateTime) -> PathBuf {
         PathBuf::from(
             self.path
                 .replace("%y", &format!("{:04}", now.year()))
@@ -71,7 +71,7 @@ impl QueryLog {
 
     /// The file for today.
     pub fn today_file(&self) -> PathBuf {
-        self.file(&jiff::Zoned::now())
+        self.file(&jiff::ZonedDateTime::now())
     }
 
     /// Appends `sql` with the time it ran, if the log wants its kind. A
@@ -81,7 +81,7 @@ impl QueryLog {
         if self.path.trim().is_empty() || !self.wants(StatementKind::of(sql)) {
             return;
         }
-        let now = jiff::Zoned::now();
+        let now = jiff::ZonedDateTime::now();
         let file = self.file(&now);
         let entry = format!(
             "-- {}\n{};\n",
@@ -140,7 +140,7 @@ mod tests {
         log.write("CREATE TABLE t (x int);");
         log.write("INSERT INTO t VALUES (1)");
         log.write("SELECT * FROM t");
-        let file = log.file(&jiff::Zoned::now());
+        let file = log.file(&jiff::ZonedDateTime::now());
         let text = std::fs::read_to_string(&file).unwrap();
         assert!(text.contains("CREATE TABLE t (x int);\n"), "{text}");
         assert!(!text.contains("INSERT"));

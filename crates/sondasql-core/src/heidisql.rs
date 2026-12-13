@@ -283,7 +283,7 @@ fn walk(node: &Node, folders: &mut Vec<String>, out: &mut Vec<Found>) {
 fn heidi_time(text: &str) -> u64 {
     jiff::civil::DateTime::strptime("%Y-%m-%d %H:%M:%S", text.trim())
         .ok()
-        .and_then(|time| time.to_zoned(jiff::tz::TimeZone::system()).ok())
+        .and_then(|time| time.to_zoned_datetime(jiff::tz::TimeZone::system()).ok())
         .and_then(|zoned| u64::try_from(zoned.timestamp().as_second()).ok())
         .unwrap_or(0)
 }

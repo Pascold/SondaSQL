@@ -125,7 +125,7 @@ pub struct SessionSetup {
 impl SessionSetup {
     /// The offset of this computer's time zone now, such as `+01:00`.
     pub fn utc_offset() -> String {
-        let seconds = jiff::Zoned::now().offset().seconds();
+        let seconds = jiff::ZonedDateTime::now().offset().seconds();
         let sign = if seconds < 0 { '-' } else { '+' };
         let minutes = seconds.unsigned_abs() / 60;
         format!("{sign}{:02}:{:02}", minutes / 60, minutes % 60)
