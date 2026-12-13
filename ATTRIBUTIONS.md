@@ -2,7 +2,9 @@
 
 SondaSQL is licensed under MIT OR Apache-2.0. This file lists the
 third-party assets bundled with the app and their terms. The app shows
-this file under **Help > About SondaSQL > Third-party licenses**.
+this file under **Help > About SondaSQL > Third-party licenses**, next to
+the licenses of every Rust crate and npm package it is built from, which
+`scripts/licenses.mjs` collects on each build.
 
 ## Database icons
 

@@ -1,9 +1,8 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useState } from "react";
 
-import attributions from "../../../../ATTRIBUTIONS.md?raw";
 import logo from "../../../../assets/icon/sondasql.svg";
-import { Markdown } from "@/components/shell/Markdown";
+import { ThirdPartyLicenses } from "@/components/shell/ThirdPartyLicenses";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import type { AppInfo } from "@/lib/api";
@@ -51,12 +50,11 @@ export function AboutDialog({ open, onOpenChange, app }: Props) {
       {/* The notices of what the app bundles, so a copy of the binary
           carries them too. */}
       <Dialog open={licenses} onOpenChange={setLicenses}>
-        <DialogContent className="sm:max-w-2xl">
+        {/* No first focus: it would mark the first section as if chosen. */}
+        <DialogContent className="sm:max-w-3xl" onOpenAutoFocus={(e) => e.preventDefault()}>
           <DialogTitle>{t("about.third_party")}</DialogTitle>
           <DialogDescription>{t("about.third_party_hint")}</DialogDescription>
-          <div className="max-h-[60vh] overflow-auto rounded-md border p-4">
-            <Markdown source={attributions} />
-          </div>
+          <ThirdPartyLicenses />
           <div className="flex justify-end">
             <Button variant="secondary" onClick={() => setLicenses(false)}>
               {t("common.close")}

@@ -46,7 +46,10 @@ SONDASQL_HOME=/tmp/sondasql-dev npm run tauri dev
 The application embeds the built user interface, so `cargo clippy` and
 `cargo test` of the whole workspace need `npm run build` first. Texts come
 from `assets/i18n/*.toml`; a test checks that every key used in `ui/src`
-exists.
+exists. `npm run build` (and `npm run dev`) also runs
+`scripts/licenses.mjs`, which collects the licenses of the Rust crates and
+npm packages for **Help > About SondaSQL > Third-party licenses**; it needs
+`cargo` and `node_modules`.
 
 ### Test databases
 
