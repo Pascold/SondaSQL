@@ -81,6 +81,10 @@ pub(crate) fn connector(
     tls_host: Option<&str>,
     files: &TlsFiles,
 ) -> Result<MakeRustlsConnect, Error> {
+    // rustls deprecates the ring provider since 0.23.48, which has no
+    // post-quantum key exchange. The whole TLS stack of the app (MySQL,
+    // the update check) is built on ring, so this stays with it too.
+    #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let mut roots = RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
