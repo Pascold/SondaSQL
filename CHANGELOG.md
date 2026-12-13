@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-12-13
+
+The About dialog lists the license of every library SondaSQL is built
+from. Sessions show the logo of their database. Each overload of a
+PostgreSQL function is a node of its own in the tree, and the commands
+of the tree work in a PostgreSQL database the connection has not opened
+yet.
+
 ### Added
 
 - **Third-party licenses** in the About dialog shows the assets bundled
@@ -553,7 +561,8 @@ Everything SondaSQL could do before is still there.
 - Release builds for Windows x86_64, Linux x86_64 and macOS (x86_64,
   aarch64) with SHA-256 checksums and build provenance attestations.
 
-[Unreleased]: https://github.com/Pascold/SondaSQL/compare/v0.3.2...HEAD
+[Unreleased]: https://github.com/Pascold/SondaSQL/compare/v0.3.3...HEAD
+[0.3.3]: https://github.com/Pascold/SondaSQL/compare/v0.3.2...v0.3.3
 [0.3.2]: https://github.com/Pascold/SondaSQL/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/Pascold/SondaSQL/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/Pascold/SondaSQL/compare/v0.2.7...v0.3.0
