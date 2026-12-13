@@ -116,6 +116,11 @@ USE {name};
         String::new()
     }
 
+    /// The name of a routine as the comment above it in a dump shows it.
+    fn routine_label(&self, name: &str) -> String {
+        self.quote_identifier(name)
+    }
+
     /// The `CREATE` statement of a procedure or function as the database's
     /// client reads it in a script.
     fn routine_in_script(&self, create: &str) -> String {

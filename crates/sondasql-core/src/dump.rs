@@ -374,7 +374,7 @@ impl Export<'_> {
                 self.out,
                 "\n-- {} {}\n",
                 word.to_lowercase(),
-                q(&routine.name)
+                self.dialect.routine_label(&routine.name)
             )?;
             if options.drop_objects {
                 let drop = self.dialect.drop_if_exists(routine.kind, &routine.name);

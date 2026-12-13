@@ -210,9 +210,9 @@ async fn browsing_and_running() {
             ("big_orders".into(), ObjectKind::View),
             ("customers".into(), ObjectKind::Table),
             ("orders".into(), ObjectKind::Table),
-            ("add_tax".into(), ObjectKind::Function),
-            ("note_it".into(), ObjectKind::Function),
-            ("touch".into(), ObjectKind::Procedure),
+            ("add_tax(numeric, numeric)".into(), ObjectKind::Function),
+            ("note_it()".into(), ObjectKind::Function),
+            ("touch(integer)".into(), ObjectKind::Procedure),
             ("orders_note".into(), ObjectKind::Trigger),
         ]
     );
@@ -554,7 +554,13 @@ async fn the_designer_and_the_editors() {
         .collect();
     assert_eq!(
         names,
-        ["customers", "orders", "add_tax", "note_it", "touch"]
+        [
+            "customers",
+            "orders",
+            "add_tax(numeric, numeric)",
+            "note_it()",
+            "touch(integer)"
+        ]
     );
     customers.name.clear();
     run_script(
@@ -1216,7 +1222,7 @@ async fn sequences_types_and_extensions() {
         .await
         .unwrap()
         .iter()
-        .any(|o| o.name == "twice"));
+        .any(|o| o.name.starts_with("twice(")));
     let ns2 = namespace(&target.database, "sondasql_kinds2");
     for (name, object) in [
         ("address", ObjectKind::Type),
@@ -1318,6 +1324,183 @@ async fn sequences_types_and_extensions() {
         "DROP SCHEMA sondasql_kinds CASCADE; DROP SCHEMA sondasql_kinds2 CASCADE",
     )
     .await;
+}
+
+/// Overloaded routines are one object each, named with the types of their
+/// arguments: their CREATE statement, the editor, the dump and Drop take
+/// the one overload, and a bare name still finds the first.
+#[tokio::test]
+#[ignore = "needs the DBDock PostgreSQL database"]
+async fn overloaded_routines() {
+    use sondasql_core::dump::{self, DumpOptions, ExportJob};
+    use sondasql_core::import::{self, ImportOptions};
+    use sondasql_core::sql::templates::Operation;
+
+    let (target, mut c) = connect().await;
+    let ns = namespace(&target.database, "sondasql_overloads");
+    let dialect = PostgresDriver.dialect();
+    schema(
+        c.as_mut(),
+        "sondasql_overloads",
+        "CREATE FUNCTION twice(x integer) RETURNS integer LANGUAGE sql AS 'SELECT x * 2';
+         CREATE FUNCTION twice(x text) RETURNS text LANGUAGE sql AS 'SELECT x || x';
+         CREATE FUNCTION \"Odd name\"(a varchar, b timestamp with time zone) RETURNS int LANGUAGE sql AS 'SELECT 1';
+         CREATE PROCEDURE note(n integer) LANGUAGE sql AS 'SELECT n';
+         CREATE PROCEDURE note(n integer, label text) LANGUAGE sql AS 'SELECT n';",
+    )
+    .await;
+    let names = |objects: Vec<sondasql_core::DbObject>| -> Vec<String> {
+        objects.into_iter().map(|o| o.name).collect()
+    };
+    assert_eq!(
+        names(c.list_objects(&ns).await.unwrap()),
+        [
+            "note(integer)",
+            "note(integer, text)",
+            "Odd name(character varying, timestamp with time zone)",
+            "twice(integer)",
+            "twice(text)",
+        ]
+    );
+
+    // Each overload has its own CREATE statement.
+    let text = c
+        .create_statement(&ns, "twice(text)", ObjectKind::Function)
+        .await
+        .unwrap();
+    assert!(
+        text.contains("twice(x text)") && text.contains("x || x"),
+        "{text}"
+    );
+    let number = c
+        .create_statement(&ns, "twice(integer)", ObjectKind::Function)
+        .await
+        .unwrap();
+    assert!(number.contains("twice(x integer)"), "{number}");
+    let odd = c
+        .create_statement(
+            &ns,
+            "Odd name(character varying, timestamp with time zone)",
+            ObjectKind::Function,
+        )
+        .await
+        .unwrap();
+    assert!(odd.contains("\"Odd name\""), "{odd}");
+    let two = c
+        .create_statement(&ns, "note(integer, text)", ObjectKind::Procedure)
+        .await
+        .unwrap();
+    assert!(two.contains("label text"), "{two}");
+    // A bare name, as before, finds the first one.
+    let bare = c
+        .create_statement(&ns, "twice", ObjectKind::Function)
+        .await
+        .unwrap();
+    assert_eq!(bare, number);
+
+    // The editor changes one overload and leaves the other.
+    let design = dialect.parse_object(ObjectKind::Function, &text).unwrap();
+    let mut changed = design.clone();
+    changed.body = "SELECT x || '-' || x".into();
+    for s in dialect
+        .object_statements(&ns, Some(&design), &changed)
+        .statements
+    {
+        c.execute(&s, 1)
+            .await
+            .unwrap_or_else(|e| panic!("{s}\n{e}"));
+    }
+    assert_eq!(
+        rows(
+            c.as_mut(),
+            "SELECT sondasql_overloads.twice('a'), sondasql_overloads.twice(4)"
+        )
+        .await[0],
+        [Value::Text("a-a".into()), Value::Int(8)]
+    );
+
+    // A dump has every overload and comes back with them.
+    for drop_objects in [false, true] {
+        let mut out = Vec::new();
+        dump::run(
+            c.as_mut(),
+            dialect,
+            &ExportJob::Sql {
+                database: ns.clone(),
+                options: DumpOptions {
+                    drop_objects,
+                    ..DumpOptions::default()
+                },
+            },
+            &mut out,
+            &mut |_| {},
+            &AtomicBool::new(false),
+        )
+        .await
+        .expect("export");
+        let script = String::from_utf8(out).unwrap();
+        assert_eq!(
+            script.matches("CREATE OR REPLACE FUNCTION").count(),
+            3,
+            "{script}"
+        );
+        assert_eq!(
+            script.matches("CREATE OR REPLACE PROCEDURE").count(),
+            2,
+            "{script}"
+        );
+        assert!(script.contains("-- function \"twice\"(text)\n"), "{script}");
+        if !drop_objects {
+            run_script(
+                c.as_mut(),
+                "DROP SCHEMA sondasql_overloads CASCADE; CREATE SCHEMA sondasql_overloads",
+            )
+            .await;
+        }
+        import::run(
+            c.as_mut(),
+            import::Source::new(
+                std::io::Cursor::new(script.clone().into_bytes()),
+                script.len() as u64,
+            ),
+            &ImportOptions {
+                database: Some(ns.clone()),
+                stop_on_error: true,
+                syntax: SqlSyntax::Postgres,
+            },
+            &mut |_| {},
+            &AtomicBool::new(false),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("import: {e:?}\n{script}"));
+        assert_eq!(
+            names(c.list_objects(&ns).await.unwrap()).len(),
+            5,
+            "{script}"
+        );
+    }
+
+    // Drop takes one overload by its signature, or all of a bare name.
+    let drop = |name: &str, function: bool| Operation::DropRoutine {
+        database: ns.clone(),
+        name: name.into(),
+        function,
+    };
+    for operation in [drop("twice(text)", true), drop("note", false)] {
+        for s in operation.statements(dialect) {
+            c.execute(&s, 1)
+                .await
+                .unwrap_or_else(|e| panic!("{s}\n{e}"));
+        }
+    }
+    assert_eq!(
+        names(c.list_objects(&ns).await.unwrap()),
+        [
+            "Odd name(character varying, timestamp with time zone)",
+            "twice(integer)",
+        ]
+    );
+    run_script(c.as_mut(), "DROP SCHEMA sondasql_overloads CASCADE").await;
 }
 
 /// What a session sets on each server connection: its time zone and a

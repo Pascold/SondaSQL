@@ -17,6 +17,23 @@ pub(crate) fn quote_ident(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 
+/// A routine as the tree names it, `name(argument types)`, with only the
+/// name quoted: `"twice"(text)`. Any other name is quoted whole.
+fn routine_label(name: &str) -> String {
+    if let Some(inner) = name.strip_suffix(')') {
+        let mut depth = 0;
+        for (at, c) in inner.char_indices().rev() {
+            match c {
+                ')' => depth += 1,
+                '(' if depth > 0 => depth -= 1,
+                '(' if at > 0 => return format!("{}{}", quote_ident(&name[..at]), &name[at..]),
+                _ => {}
+            }
+        }
+    }
+    quote_ident(name)
+}
+
 pub(crate) fn quote_text(text: &str) -> String {
     format!("'{}'", text.replace('\'', "''"))
 }
@@ -179,9 +196,17 @@ pub(crate) const VIEW_SQL: &str = "SELECT 'CREATE ' || \
      FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
      WHERE n.nspname = $1 AND c.relname = $2 AND c.relkind IN ('v', 'm')";
 
+/// The name of a routine in the tree: its name and the types of its
+/// arguments, as `add(integer, integer)`, so each overload is one object.
+const SIGNATURE: &str = "p.proname || '(' || oidvectortypes(p.proargtypes) || ')'";
+
+/// `CREATE` of the routine `$2`: a signature (see [`SIGNATURE`]) names one
+/// overload; a bare name, the first one.
 pub(crate) const ROUTINE_SQL: &str = "SELECT pg_get_functiondef(p.oid) FROM pg_proc p \
      JOIN pg_namespace n ON n.oid = p.pronamespace \
-     WHERE n.nspname = $1 AND p.proname = $2 ORDER BY p.oid LIMIT 1";
+     WHERE n.nspname = $1 AND ((p.proname || '(' || oidvectortypes(p.proargtypes) || ')') = $2 \
+       OR p.proname = $2::text) \
+     ORDER BY p.proname = $2::text, p.oid LIMIT 1";
 
 pub(crate) const TRIGGER_SQL: &str = "SELECT pg_get_triggerdef(t.oid, true) FROM pg_trigger t \
      JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace \
@@ -196,7 +221,8 @@ pub(crate) const OBJECTS_SQL: &str = "SELECT c.relname::text, \
      FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
      WHERE n.nspname = $1 AND c.relkind IN ('r', 'p', 'f', 'v', 'm') \
      UNION ALL \
-     SELECT DISTINCT p.proname::text, CASE p.prokind WHEN 'p' THEN 'procedure' ELSE 'function' END, '' \
+     SELECT DISTINCT p.proname::text || '(' || oidvectortypes(p.proargtypes) || ')', \
+     CASE p.prokind WHEN 'p' THEN 'procedure' ELSE 'function' END, '' \
      FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace \
      LEFT JOIN pg_depend d ON d.classid = 'pg_proc'::regclass AND d.objid = p.oid AND d.deptype IN ('e', 'i') \
      WHERE n.nspname = $1 AND p.prokind IN ('f', 'p') AND d.objid IS NULL \
@@ -336,22 +362,24 @@ pub(crate) fn hypertables(
     out
 }
 
-/// A block that drops every function (or procedure) `name` of the schema
-/// `schema_sql` (an SQL expression), whatever its arguments: PostgreSQL
-/// needs them when there are several.
+/// A block that drops the function (or procedure) `name` of the schema
+/// `schema_sql` (an SQL expression): the one overload a signature names
+/// (see [`SIGNATURE`]), or every one of a bare name, whatever their
+/// arguments, which PostgreSQL needs when there are several.
 fn drop_routines(schema_sql: &str, name: &str, procedure: bool) -> String {
     let (kind, word) = if procedure {
         ("p", "PROCEDURE")
     } else {
         ("f", "FUNCTION")
     };
+    let name = quote_text(name);
     format!(
         "DO $sondasql$ DECLARE r record; BEGIN \
          FOR r IN SELECT p.oid::regprocedure AS f FROM pg_proc p \
          JOIN pg_namespace n ON n.oid = p.pronamespace \
-         WHERE n.nspname = {schema_sql} AND p.proname = {} AND p.prokind = '{kind}' LOOP \
-         EXECUTE 'DROP {word} ' || r.f; END LOOP; END $sondasql$",
-        quote_text(name)
+         WHERE n.nspname = {schema_sql} AND (p.proname = {name} OR {SIGNATURE} = {name}) \
+         AND p.prokind = '{kind}' LOOP \
+         EXECUTE 'DROP {word} ' || r.f; END LOOP; END $sondasql$"
     )
 }
 
@@ -538,6 +566,10 @@ impl Dialect for PostgresDialect {
 
     fn defer_in_dump(&self, create: &str) -> (String, Vec<String>) {
         crate::design::defer_in_dump(create)
+    }
+
+    fn routine_label(&self, name: &str) -> String {
+        routine_label(name)
     }
 
     fn routine_in_script(&self, create: &str) -> String {
@@ -873,11 +905,32 @@ mod tests {
     }
 
     #[test]
+    fn routine_labels_quote_only_the_name() {
+        assert_eq!(routine_label("twice(text)"), "\"twice\"(text)");
+        assert_eq!(routine_label("note()"), "\"note\"()");
+        assert_eq!(
+            routine_label("add(numeric, character varying)"),
+            "\"add\"(numeric, character varying)"
+        );
+        assert_eq!(routine_label("odd (x)(integer)"), "\"odd (x)\"(integer)");
+        assert_eq!(routine_label("twice"), "\"twice\"");
+        assert_eq!(routine_label("(x)"), "\"(x)\"");
+    }
+
+    #[test]
     fn routines_are_dropped_with_their_arguments() {
         let drop = PostgresDialect.drop_object(ObjectKind::Function, "shop.sales", "add");
         assert!(drop.starts_with("DO $sondasql$"), "{drop}");
-        assert!(drop.contains("n.nspname = 'sales' AND p.proname = 'add' AND p.prokind = 'f'"));
+        assert!(
+            drop.contains("n.nspname = 'sales' AND (p.proname = 'add' OR "),
+            "{drop}"
+        );
+        assert!(drop.contains("AND p.prokind = 'f'"));
         assert!(drop.contains("EXECUTE 'DROP FUNCTION ' || r.f"));
+        // One overload by its signature.
+        let drop =
+            PostgresDialect.drop_object(ObjectKind::Function, "shop.sales", "add(integer, text)");
+        assert!(drop.contains("|| ')' = 'add(integer, text)')"), "{drop}");
         let drop = PostgresDialect.drop_if_exists(ObjectKind::Procedure, "touch");
         assert!(drop.contains("n.nspname = current_schema()"), "{drop}");
         assert!(drop.contains("p.prokind = 'p'"));
