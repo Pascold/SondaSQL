@@ -149,7 +149,10 @@ export function OperationDialog() {
     setRunning(true);
     setError(null);
     try {
-      const done = await execute(pending.conn, null, plan.statements);
+      // In its own database: PostgreSQL reaches one database per
+      // connection. A database itself is made or dropped from outside.
+      const server = operation.kind === "createDatabase" || operation.kind === "dropDatabase";
+      const done = await execute(pending.conn, server ? null : operation.database, plan.statements);
       if (done.error) {
         setError(done.error);
         // A copy whose rows failed is there without them.
