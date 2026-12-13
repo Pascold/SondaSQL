@@ -1,6 +1,6 @@
 [package]
 name = "sondasql"
-description = "Lightweight, fast database client for MariaDB and MySQL"
+description = "Lightweight, fast database client for MariaDB, MySQL, PostgreSQL and SQLite"
 readme = "../README.md"
 keywords = ["database", "sql", "mysql", "mariadb", "tauri"]
 categories = ["development-tools", "gui"]

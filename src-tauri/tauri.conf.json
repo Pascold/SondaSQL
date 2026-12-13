@@ -30,7 +30,7 @@
     "active": false,
     "publisher": "Pascal Walski",
     "copyright": "© 2026 Pascal Walski (Pascold). MIT OR Apache-2.0",
-    "shortDescription": "Lightweight, fast database client for MariaDB and MySQL",
+    "shortDescription": "Lightweight, fast database client for MariaDB, MySQL, PostgreSQL and SQLite",
     "icon": [
       "../assets/icon/sondasql-32.png",
       "../assets/icon/sondasql-128.png",

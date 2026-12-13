@@ -59,7 +59,7 @@ update = "New version {latest}"
 update_hint = "A new version {latest} is available (you have {current}). Click to open the download page."
 
 [welcome]
-tagline = "A lightweight, fast database client for MariaDB and MySQL."
+tagline = "A lightweight, fast database client for MariaDB, MySQL, PostgreSQL and SQLite."
 hint = "Language and theme: File > Settings (Ctrl+,)."
 
 [about]
