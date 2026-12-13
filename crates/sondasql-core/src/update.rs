@@ -65,8 +65,17 @@ fn parse_release(json: &str) -> Option<Release> {
 /// thread. Returns `None` on any network or parsing problem, which simply
 /// means "no update shown".
 pub fn fetch_latest() -> Option<Release> {
+    // ureq's own rustls feature brings aws-lc-rs since 3.6; next to the
+    // ring of MySQL and PostgreSQL, rustls could not pick a provider and
+    // panicked. So ureq is built without one and gets ring here.
+    #[allow(deprecated)]
+    let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+    let tls = ureq::tls::TlsConfig::builder()
+        .unversioned_rustls_crypto_provider(provider)
+        .build();
     let config = ureq::Agent::config_builder()
         .timeout_global(Some(TIMEOUT))
+        .tls_config(tls)
         .build();
     let agent = ureq::Agent::new_with_config(config);
     let body = agent
