@@ -57,7 +57,9 @@ and run it.
   `$$` bodies of PostgreSQL functions.
 - **Object tree**: server, databases (and schemas in PostgreSQL), tables,
   views, procedures, functions, triggers and events, and in PostgreSQL
-  sequences, types and extensions, loaded when a node is opened. **F5**
+  sequences, types and extensions, loaded when a node is opened. PostgreSQL
+  functions show the types of their arguments, so each overload is a node
+  of its own. **F5**
   refreshes the selected node. Several connections can be open at once,
   each marked with the icon of its database type. The server and its
   version (MariaDB, MySQL, PostgreSQL or SQLite) are shown on connect. A click shows a node in

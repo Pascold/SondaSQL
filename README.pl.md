@@ -55,6 +55,8 @@ oglądasz jej dane albo piszesz SQL i go uruchamiasz.
 - **Drzewo obiektów**: serwer, bazy (w PostgreSQL także schematy), tabele,
   widoki, procedury, funkcje, wyzwalacze i zdarzenia, a w PostgreSQL
   także sekwencje, typy i rozszerzenia, wczytywane przy otwarciu węzła.
+  Funkcje PostgreSQL pokazują typy swoich argumentów, więc każde
+  przeciążenie jest osobnym węzłem.
   **F5** odświeża zaznaczony węzeł. Można mieć otwartych kilka połączeń
   naraz, każde z ikoną swojego typu bazy. Po połączeniu widać serwer i jego
   wersję (MariaDB, MySQL, PostgreSQL albo SQLite). Kliknięcie pokazuje węzeł w karcie

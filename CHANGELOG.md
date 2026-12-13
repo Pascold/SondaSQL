@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Third-party licenses** in the About dialog shows the assets bundled
+  with the app, their licenses and the trademark notices, and the license
+  of every Rust crate and npm package the app is built from, with a
+  search. The app itself carries them; `scripts/licenses.mjs` collects
+  them on every build.
+
 ### Changed
 
 - The icon of a session's database type is the logo of MariaDB, MySQL,
@@ -15,12 +23,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Devicon (MIT) and have the color of the text, so they follow the theme.
   Their license and the trademark notices are in `ATTRIBUTIONS.md`, linked
   from the README.
+- The About dialog, the start page and the description of the program
+  name PostgreSQL and SQLite next to MariaDB and MySQL.
 
-### Added
+### Fixed
 
-- **Third-party licenses** in the About dialog shows the assets bundled
-  with the app, their licenses and the trademark notices, so the app
-  itself carries them.
+- **PostgreSQL**: functions and procedures of the same name (overloads)
+  are one node each in the tree, named with the types of their arguments,
+  such as `add(integer, integer)`. The Structure tab and the editor show
+  the overload chosen, **Drop** drops only that one, and a dump has every
+  overload instead of the first, each under a comment such as
+  `-- function "add"(integer, integer)`.
+- **PostgreSQL**: **Drop**, **Rename**, **Empty** and the other commands
+  of the tree failed with "schema does not exist" in a database the
+  connection had not opened yet; they run in their own database now.
+- **Empty table** from the tree left the open Data tab of the table with
+  its old rows; the tab loads again now.
+- The button that makes a new view, routine, trigger or user said
+  **Create table**; it says **Create** now.
+- The status bar showed what went well (a dropped table, a saved favorite
+  or file) in red with an error sign, as if it had failed; it shows it
+  with a green check now and keeps red for problems.
 
 ## [0.3.2] - 2026-12-12
 
