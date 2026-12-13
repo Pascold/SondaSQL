@@ -11,6 +11,7 @@ import { useI18n } from "@/lib/i18n";
 import { execute, toolsApi, type Operation, type OperationPlan } from "@/lib/tools";
 import { useApp } from "@/stores/app";
 import { connectionOf, useConnections } from "@/stores/connections";
+import { useData } from "@/stores/data";
 import { useTabs } from "@/stores/tabs";
 import { loadStructure } from "@/stores/tools";
 
@@ -54,8 +55,9 @@ function goneObject(operation: Operation): string | null {
   }
 }
 
-/** Closes the tabs of what an operation removed or renamed. */
-function closeTabsOf(conn: number, operation: Operation) {
+/** Closes the tabs of what an operation removed or renamed, and reloads
+ *  the rows of an emptied table. */
+function updateTabsOf(conn: number, operation: Operation) {
   const tabs = useTabs.getState();
   const object = goneObject(operation);
   for (const tab of tabs.tabs) {
@@ -70,6 +72,15 @@ function closeTabsOf(conn: number, operation: Operation) {
           node.database === operation.database &&
           node.object.name === object;
     if (gone) tabs.close(tab.id);
+  }
+  // An emptied table shows no rows any more.
+  if (operation.kind === "emptyTable") {
+    const data = useData.getState();
+    for (const [tab, view] of Object.entries(data.views)) {
+      if (view.conn === conn && view.database === operation.database && view.table === operation.table) {
+        data.reload(tab);
+      }
+    }
   }
 }
 
@@ -161,7 +172,7 @@ export function OperationDialog() {
         }
         return;
       }
-      closeTabsOf(pending.conn, operation);
+      updateTabsOf(pending.conn, operation);
       const connections = useConnections.getState();
       if (operation.kind === "createDatabase" || operation.kind === "dropDatabase") {
         connections.refresh({ kind: "server", conn: pending.conn });
