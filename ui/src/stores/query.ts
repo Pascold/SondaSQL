@@ -144,10 +144,12 @@ export const useQueries = create<QueryStore>((set, get) => {
       if (!tab || tab.run?.running) return;
       const { from, to } = tab.selection;
 
-      const session = connectionOf(useConnections.getState().list, tab.conn)?.session.name ?? "";
+      const connection = connectionOf(useConnections.getState().list, tab.conn)?.session;
+      const session = connection?.name ?? "";
+      const driver = connection?.driver ?? "";
       const request = requestId();
       queriesApi
-        .run({ conn: tab.conn, request, database: tab.database, session, script: tab.text, mode, from, to })
+        .run({ conn: tab.conn, request, database: tab.database, session, driver, script: tab.text, mode, from, to })
         .then((plan) => {
           release(get().tabs[id]?.run ?? null);
           const nothing = plan.statements.length === 0;

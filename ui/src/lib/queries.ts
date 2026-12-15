@@ -61,7 +61,10 @@ export const queriesApi = {
     conn: ConnId;
     request: RequestId;
     database: string | null;
+    /** The name the history shows. */
     session: string;
+    /** The database type, whose rules split the script. */
+    driver: string;
     script: string;
     mode: RunMode;
     from: number;

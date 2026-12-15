@@ -84,6 +84,7 @@ pub fn run_query(
     request: RequestId,
     database: Option<String>,
     session: String,
+    driver: String,
     script: String,
     mode: RunMode,
     from: usize,
@@ -91,10 +92,10 @@ pub fn run_query(
 ) -> Result<RunPlan, String> {
     let start = run::byte_offset(&script, from);
     let end = run::byte_offset(&script, to);
-    let dialect = state
-        .config()
-        .session(&session)
-        .and_then(|s| crate::drivers::registry().find(&s.driver))
+    // `session` is the name the history shows; the database type of the
+    // connection says how its statements are split.
+    let dialect = crate::drivers::registry()
+        .find(&driver)
         .map(|driver| driver.dialect());
     let statements = match dialect {
         Some(dialect) => run::statements_in(
