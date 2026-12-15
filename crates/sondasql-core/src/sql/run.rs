@@ -128,6 +128,72 @@ pub fn reads_only(sql: &str) -> bool {
     }
 }
 
+/// True if `sql` is a `SELECT` of the rows of one table, each row of the
+/// result one row of it: a single table after `FROM`, without joins,
+/// `DISTINCT`, grouping or `UNION`. With the table of its columns (see
+/// [`crate::source_table`]) such a result can be edited. Subqueries in a
+/// condition are fine.
+pub fn selects_one_table(sql: &str, syntax: SqlSyntax) -> bool {
+    use super::tokens::{tokenize_with, TokenKind};
+    let words: Vec<(String, TokenKind)> = tokenize_with(sql, syntax)
+        .into_iter()
+        .filter(|t| !matches!(t.kind, TokenKind::Whitespace | TokenKind::Comment))
+        .map(|t| (sql[t.start..t.end].to_ascii_uppercase(), t.kind))
+        .collect();
+    if words.first().map(|w| w.0.as_str()) != Some("SELECT") {
+        return false;
+    }
+    let mut depth = 0usize;
+    // Where the words of depth 0 are: 0 the columns, 1 after FROM, 2 after
+    // the table list (WHERE, ORDER BY and the rest).
+    let mut part = 0;
+    let mut tables = 0;
+    for (word, kind) in &words {
+        let keyword = *kind == TokenKind::Keyword || *kind == TokenKind::Identifier;
+        match word.as_str() {
+            "(" => {
+                // A derived table or a table function in the FROM list.
+                if depth == 0 && part == 1 {
+                    return false;
+                }
+                depth += 1;
+                continue;
+            }
+            ")" => {
+                depth = depth.saturating_sub(1);
+                continue;
+            }
+            _ => {}
+        }
+        if depth > 0 {
+            continue;
+        }
+        if keyword {
+            match word.as_str() {
+                "DISTINCT" | "DISTINCTROW" | "GROUP" | "HAVING" | "UNION" | "INTERSECT"
+                | "EXCEPT" | "INTO" | "WINDOW" | "JOIN" | "NATURAL" | "CROSS" | "LATERAL"
+                | "STRAIGHT_JOIN" => return false,
+                "FROM" if part == 0 => {
+                    part = 1;
+                    continue;
+                }
+                "WHERE" | "ORDER" | "LIMIT" | "OFFSET" | "FETCH" | "FOR" | "LOCK" if part == 1 => {
+                    part = 2;
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        if part == 1 {
+            if word == "," {
+                return false;
+            }
+            tables = 1;
+        }
+    }
+    part >= 1 && tables == 1
+}
+
 /// True if `sql` can change the names of tables and columns, so the names
 /// for completion have to be read again.
 pub fn changes_names(sql: &str) -> bool {
@@ -181,6 +247,50 @@ mod tests {
             .iter()
             .map(|s| (s.text.as_str(), s.line))
             .collect()
+    }
+
+    #[test]
+    fn selects_of_one_table() {
+        for (sql, syntax) in [
+            ("SELECT * FROM t", SqlSyntax::MySql),
+            (
+                "select id, name from `shop`.`orders` o where id > 3 order by name limit 10",
+                SqlSyntax::MySql,
+            ),
+            (
+                "SELECT * FROM t WHERE id IN (SELECT id FROM u JOIN v USING (id))",
+                SqlSyntax::MySql,
+            ),
+            (
+                "SELECT * FROM \"public\".\"t\" FOR UPDATE",
+                SqlSyntax::Postgres,
+            ),
+            (
+                "SELECT * FROM t OFFSET 5 FETCH FIRST 3 ROWS ONLY",
+                SqlSyntax::Postgres,
+            ),
+            ("SELECT * FROM [t] LIMIT 1", SqlSyntax::Sqlite),
+        ] {
+            assert!(selects_one_table(sql, syntax), "{sql}");
+        }
+        for sql in [
+            "SELECT * FROM a JOIN b USING (id)",
+            "SELECT * FROM a, b",
+            "SELECT * FROM a LEFT OUTER JOIN b ON a.id = b.id",
+            "SELECT * FROM a NATURAL JOIN b",
+            "SELECT * FROM (SELECT * FROM a) x",
+            "SELECT DISTINCT name FROM a",
+            "SELECT name, count(*) FROM a GROUP BY name",
+            "SELECT * FROM a UNION SELECT * FROM b",
+            "SELECT 1",
+            "SELECT * INTO b FROM a",
+            "WITH c AS (SELECT * FROM a) SELECT * FROM c",
+            "UPDATE a SET b = 1",
+            "SHOW TABLES",
+            "SELECT * FROM generate_series(1, 3)",
+        ] {
+            assert!(!selects_one_table(sql, SqlSyntax::Postgres), "{sql}");
+        }
     }
 
     #[test]

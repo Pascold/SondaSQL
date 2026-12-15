@@ -3,7 +3,7 @@
 //! what they become.
 
 use mysql_async::consts::{ColumnFlags, ColumnType};
-use sondasql_core::{Column, Value};
+use sondasql_core::{Column, ColumnSource, Value};
 
 /// Character set number of binary strings (`BINARY`, `VARBINARY`, `BLOB`).
 const BINARY_CHARSET: u16 = 63;
@@ -28,9 +28,17 @@ impl Kind {
 
 pub(crate) fn column(column: &mysql_async::Column) -> Column {
     let flags = column.flags();
+    // The table and column behind an alias; empty for an expression.
+    let table = column.org_table_str();
+    let source = (!table.is_empty() && !column.org_name_str().is_empty()).then(|| ColumnSource {
+        database: column.schema_str().into_owned(),
+        table: table.into_owned(),
+        column: column.org_name_str().into_owned(),
+    });
     Column {
         name: column.name_str().into_owned(),
         type_name: type_name(Kind::of(column), flags),
+        source: source.filter(|s| !s.database.is_empty()),
     }
 }
 

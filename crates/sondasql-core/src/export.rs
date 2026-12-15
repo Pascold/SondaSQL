@@ -307,6 +307,7 @@ mod tests {
             columns: vec![Column {
                 name: "id".into(),
                 type_name: "INT".into(),
+                source: None,
             }],
             rows: vec![vec![Value::Int(1)], vec![Value::Null]],
         };
@@ -349,10 +350,12 @@ mod tests {
                 Column {
                     name: "id".into(),
                     type_name: "INT".into(),
+                    source: None,
                 },
                 Column {
                     name: "note, text".into(),
                     type_name: "TEXT".into(),
+                    source: None,
                 },
             ],
             rows: vec![
@@ -424,6 +427,7 @@ mod tests {
         result.columns.push(Column {
             name: "id".into(),
             type_name: "DECIMAL".into(),
+            source: None,
         });
         result.rows[0].push(Value::Decimal("-0.50".into()));
         result.rows[1].push(Value::Bytes(vec![0, 255]));

@@ -2441,3 +2441,92 @@ async fn certificates_of_the_session() {
     broken.tls_files.key = file("missing.key");
     assert!(MySqlDriver.connect(&broken).await.is_err());
 }
+
+/// Results know the table of their columns, so a query of one table can
+/// be edited like its Data tab.
+async fn table_of(
+    connection: &mut dyn sondasql_core::Connection,
+    sql: String,
+) -> Option<(String, String)> {
+    let outcomes = connection.execute(&sql, 10).await.expect(&sql);
+    match &outcomes[0] {
+        sondasql_core::QueryOutcome::Rows { rows, .. } => {
+            sondasql_core::source_table(&rows.columns).map(|(d, t)| (d.to_owned(), t.to_owned()))
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+async fn results_know_their_table(engine: &str) {
+    let target = target(engine);
+    let mut connection = MySqlDriver
+        .connect(&params(&target, TlsMode::Disabled))
+        .await
+        .unwrap_or_else(|e| panic!("{engine}: {e}"));
+    let db = target.database.clone();
+    connection
+        .execute(
+            &format!(
+                "CREATE TABLE IF NOT EXISTS `{db}`.sondasql_source (id INT PRIMARY KEY, name TEXT)"
+            ),
+            1,
+        )
+        .await
+        .expect("create");
+    let own = Some((db.clone(), "sondasql_source".to_owned()));
+    let t = format!("`{db}`.sondasql_source");
+    assert_eq!(
+        table_of(connection.as_mut(), format!("SELECT * FROM {t}")).await,
+        own
+    );
+    assert_eq!(
+        table_of(
+            connection.as_mut(),
+            format!("SELECT ID, name FROM {t} s WHERE id > 0")
+        )
+        .await,
+        own
+    );
+    assert_eq!(
+        table_of(connection.as_mut(), format!("SELECT id AS number FROM {t}")).await,
+        None
+    );
+    assert_eq!(
+        table_of(
+            connection.as_mut(),
+            format!("SELECT id, UPPER(name) AS name FROM {t}")
+        )
+        .await,
+        None
+    );
+    assert_eq!(
+        table_of(
+            connection.as_mut(),
+            format!(
+                "SELECT s.id, x.table_name FROM {t} s JOIN information_schema.tables x ON 1 = 0"
+            )
+        )
+        .await,
+        None
+    );
+    assert_eq!(
+        table_of(connection.as_mut(), "SELECT 1 AS id".to_owned()).await,
+        None
+    );
+    connection
+        .execute(&format!("DROP TABLE {t}"), 1)
+        .await
+        .expect("drop");
+}
+
+#[tokio::test]
+#[ignore = "needs the DBDock MariaDB database"]
+async fn mariadb_results_know_their_table() {
+    results_know_their_table("mariadb").await;
+}
+
+#[tokio::test]
+#[ignore = "needs the DBDock MySQL database"]
+async fn mysql_results_know_their_table() {
+    results_know_their_table("mysql").await;
+}

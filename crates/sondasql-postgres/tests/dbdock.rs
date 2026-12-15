@@ -1607,3 +1607,54 @@ async fn certificates_of_the_session() {
     assert!(c.execute("SELECT pg_sleep(10)", 1).await.is_err());
     stop.await.unwrap();
 }
+
+async fn table_of(c: &mut dyn Connection, sql: &str) -> Option<(String, String)> {
+    match c
+        .execute(sql, 10)
+        .await
+        .unwrap_or_else(|e| panic!("{sql}\n{e}"))
+        .remove(0)
+    {
+        QueryOutcome::Rows { rows, .. } => {
+            sondasql_core::source_table(&rows.columns).map(|(d, t)| (d.to_owned(), t.to_owned()))
+        }
+        other => panic!("{sql}: {other:?}"),
+    }
+}
+
+/// Results know the table of their columns, with its schema, also where
+/// the search path found it.
+#[tokio::test]
+#[ignore = "needs the DBDock PostgreSQL database"]
+async fn results_know_their_table() {
+    let (target, mut c) = connect().await;
+    schema(
+        c.as_mut(),
+        "sondasql_src",
+        "CREATE TABLE items (id integer PRIMARY KEY, name text, gone text);
+         ALTER TABLE items DROP COLUMN gone;
+         ALTER TABLE items ADD COLUMN note text;",
+    )
+    .await;
+    let own = Some((
+        format!("{}.sondasql_src", target.database),
+        "items".to_owned(),
+    ));
+    let c = c.as_mut();
+    assert_eq!(table_of(c, "SELECT * FROM items").await, own);
+    assert_eq!(
+        table_of(c, "SELECT note, id FROM sondasql_src.items i WHERE id > 0").await,
+        own
+    );
+    assert_eq!(table_of(c, "SELECT id AS number FROM items").await, None);
+    assert_eq!(
+        table_of(c, "SELECT id, upper(name) AS name FROM items").await,
+        None
+    );
+    assert_eq!(
+        table_of(c, "SELECT i.id, c.relname FROM items i, pg_class c LIMIT 0").await,
+        None
+    );
+    assert_eq!(table_of(c, "SELECT 1 AS id").await, None);
+    run_script(c, "DROP SCHEMA sondasql_src CASCADE").await;
+}

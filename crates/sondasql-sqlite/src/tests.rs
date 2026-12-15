@@ -750,3 +750,32 @@ async fn columns_of_triggers_are_kept() {
     )
     .await;
 }
+
+#[tokio::test]
+async fn results_know_their_table() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = open(&dir).await;
+    run_script(c.as_mut(), SCHEMA).await;
+    let mut table_of = async |sql: &str| match c.execute(sql, 10).await.unwrap().remove(0) {
+        QueryOutcome::Rows { rows, .. } => {
+            sondasql_core::source_table(&rows.columns).map(|(d, t)| (d.to_owned(), t.to_owned()))
+        }
+        other => panic!("{sql}: {other:?}"),
+    };
+    let own = Some(("main".to_owned(), "orders".to_owned()));
+    assert_eq!(table_of("SELECT * FROM orders").await, own);
+    assert_eq!(
+        table_of("SELECT note, id FROM main.orders o WHERE id > 1").await,
+        own
+    );
+    assert_eq!(table_of("SELECT id AS number FROM orders").await, None);
+    assert_eq!(
+        table_of("SELECT id, upper(note) AS note FROM orders").await,
+        None
+    );
+    assert_eq!(
+        table_of("SELECT o.id, c.name FROM orders o JOIN customers c ON c.id = o.customer").await,
+        None
+    );
+    assert_eq!(table_of("SELECT 1 AS id").await, None);
+}

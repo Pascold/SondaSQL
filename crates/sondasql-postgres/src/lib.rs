@@ -18,9 +18,9 @@ use std::time::Duration;
 
 use futures_util::{pin_mut, TryStreamExt};
 use sondasql_core::{
-    BoxFuture, Column, ColumnInfo, ConnectParams, Connection, DbObject, Driver, DumpExtras, Error,
-    ForeignKeyInfo, IndexInfo, ObjectKind, Page, PageQuery, Product, QueryOutcome, ResultSet,
-    Schema, ServerInfo, TlsMode, Value,
+    BoxFuture, Column, ColumnInfo, ColumnSource, ConnectParams, Connection, DbObject, Driver,
+    DumpExtras, Error, ForeignKeyInfo, IndexInfo, ObjectKind, Page, PageQuery, Product,
+    QueryOutcome, ResultSet, Schema, ServerInfo, TlsMode, Value,
 };
 use tokio_postgres::types::Type;
 use tokio_postgres::{Client, SimpleQueryMessage};
@@ -358,6 +358,55 @@ fn setup_statements(setup: &sondasql_core::SessionSetup) -> Vec<String> {
 }
 
 /// Text cells of a query with text parameters.
+/// The table columns behind the columns of a statement (`origins` are
+/// their table and column numbers), where all of them come from one table:
+/// the only results whose rows can be edited.
+async fn column_sources(
+    client: &Client,
+    current: &str,
+    origins: &[Option<(u32, i16)>],
+    address: &str,
+) -> Vec<Option<ColumnSource>> {
+    let Some(Some((table, _))) = origins.first() else {
+        return Vec::new();
+    };
+    if origins.iter().any(|o| o.is_none_or(|(t, _)| t != *table)) {
+        return Vec::new();
+    }
+    let rows = match texts(
+        client,
+        "SELECT n.nspname::text, c.relname::text, a.attnum::text, a.attname::text \
+         FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
+         JOIN pg_attribute a ON a.attrelid = c.oid \
+         WHERE c.oid = $1::text::oid AND a.attnum > 0 AND NOT a.attisdropped",
+        &[&table.to_string()],
+        address,
+    )
+    .await
+    {
+        Ok(rows) => rows,
+        Err(error) => {
+            tracing::debug!("the table of a result is unknown: {error}");
+            return Vec::new();
+        }
+    };
+    let database = namespace::split(current).0;
+    origins
+        .iter()
+        .map(|origin| {
+            let (_, number) = (*origin)?;
+            let row = rows
+                .iter()
+                .find(|r| r[2].as_deref() == Some(number.to_string().as_str()))?;
+            Some(ColumnSource {
+                database: namespace::join(&database, row[0].as_deref()?),
+                table: row[1].clone()?,
+                column: row[3].clone()?,
+            })
+        })
+        .collect()
+}
+
 async fn texts(
     client: &Client,
     sql: &str,
@@ -518,12 +567,24 @@ impl PgConnection {
         let client = &self.server(&current).await?.client;
         // Statements with parameters or several commands cannot be prepared;
         // their columns are text then.
+        let mut origins: Vec<Option<(u32, i16)>> = Vec::new();
         let types: Vec<(String, Type)> = match client.prepare(sql).await {
-            Ok(statement) => statement
-                .columns()
-                .iter()
-                .map(|c| (c.name().to_owned(), c.type_().clone()))
-                .collect(),
+            Ok(statement) => {
+                origins = statement
+                    .columns()
+                    .iter()
+                    .map(|c| {
+                        c.table_oid()
+                            .zip(c.column_id())
+                            .filter(|(t, k)| *t != 0 && *k > 0)
+                    })
+                    .collect();
+                statement
+                    .columns()
+                    .iter()
+                    .map(|c| (c.name().to_owned(), c.type_().clone()))
+                    .collect()
+            }
             Err(error)
                 if error.as_db_error().is_some_and(|db| {
                     db.code().code() == "42601" || db.code().code() == "42P02"
@@ -535,6 +596,7 @@ impl PgConnection {
             }
             Err(_) => Vec::new(),
         };
+        let sources = column_sources(client, &current, &origins, &address).await;
         let stream = client
             .simple_query_raw(sql)
             .await
@@ -566,12 +628,17 @@ impl PgConnection {
                         described
                             .iter()
                             .zip(&kinds)
-                            .map(|(c, kind)| Column {
+                            .enumerate()
+                            .map(|(k, (c, kind))| Column {
                                 name: c.name().to_owned(),
                                 type_name: kind
                                     .as_ref()
                                     .map(|t| t.name().to_ascii_uppercase())
                                     .unwrap_or_default(),
+                                source: kind
+                                    .is_some()
+                                    .then(|| sources.get(k).cloned().flatten())
+                                    .flatten(),
                             })
                             .collect(),
                     );

@@ -564,6 +564,7 @@ mod tests {
                         columns: vec![Column {
                             name: "id".into(),
                             type_name: "INT".into(),
+                            source: None,
                         }],
                         rows: (from..to).map(|i| vec![Value::UInt(i)]).collect(),
                     },

@@ -14,9 +14,9 @@ use std::time::Duration;
 use rusqlite::types::ValueRef;
 use rusqlite::{functions::FunctionFlags, OpenFlags};
 use sondasql_core::{
-    BoxFuture, Column, ColumnInfo, ConnectParams, Connection, DbObject, Driver, DriverKind, Error,
-    ForeignKeyInfo, IndexInfo, ObjectKind, Page, PageQuery, Product, QueryOutcome, ResultSet,
-    ServerInfo, Value,
+    BoxFuture, Column, ColumnInfo, ColumnSource, ConnectParams, Connection, DbObject, Driver,
+    DriverKind, Error, ForeignKeyInfo, IndexInfo, ObjectKind, Page, PageQuery, Product,
+    QueryOutcome, ResultSet, ServerInfo, Value,
 };
 
 pub use sql::SqliteDialect;
@@ -218,11 +218,23 @@ fn run(
         return run_batch(conn, sql);
     }
     let mut statement = conn.prepare(sql)?;
+    let sources: Vec<Option<ColumnSource>> = statement
+        .columns_with_metadata()
+        .map(|c| {
+            Some(ColumnSource {
+                database: c.database_name()?.to_owned(),
+                table: c.table_name()?.to_owned(),
+                column: c.origin_name()?.to_owned(),
+            })
+        })
+        .collect();
     let columns: Vec<Column> = statement
         .columns()
-        .map(|c| Column {
+        .zip(sources)
+        .map(|(c, source)| Column {
             name: c.name().to_owned(),
             type_name: c.decl_type().unwrap_or_default().to_ascii_uppercase(),
+            source,
         })
         .collect();
     if columns.is_empty() {

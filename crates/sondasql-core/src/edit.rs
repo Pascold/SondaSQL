@@ -734,6 +734,7 @@ mod tests {
                 .map(|name| Column {
                     name: name.into(),
                     type_name: String::new(),
+                    source: None,
                 })
                 .to_vec(),
             rows: vec![

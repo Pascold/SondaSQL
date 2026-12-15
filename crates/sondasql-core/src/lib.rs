@@ -454,6 +454,41 @@ pub struct Column {
     pub name: String,
     /// Type as the server names it, for example `VARCHAR` or `INT UNSIGNED`.
     pub type_name: String,
+    /// The column of a table the values come from, where the server says
+    /// so; `None` for expressions and where it does not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<ColumnSource>,
+}
+
+/// The column of a table that a column of a result shows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ColumnSource {
+    /// The database of the table as the tree names it (in PostgreSQL its
+    /// database and schema, see [`Connection::list_objects`]).
+    pub database: String,
+    pub table: String,
+    /// The column's name in the table.
+    pub column: String,
+}
+
+/// The table whose rows a result shows, if its rows can be edited by the
+/// columns of that table: every column comes from the same table under its
+/// own name, and no column comes twice.
+pub fn source_table(columns: &[Column]) -> Option<(&str, &str)> {
+    let first = columns.first()?.source.as_ref()?;
+    let mut seen = std::collections::BTreeSet::new();
+    for column in columns {
+        let source = column.source.as_ref()?;
+        if source.database != first.database
+            || source.table != first.table
+            || !source.column.eq_ignore_ascii_case(&column.name)
+            || !seen.insert(source.column.to_lowercase())
+        {
+            return None;
+        }
+    }
+    Some((&first.database, &first.table))
 }
 
 /// Rows of a query.
@@ -780,6 +815,35 @@ mod tests {
     }
 
     #[test]
+    fn source_tables_of_results() {
+        let column = |name: &str, source: Option<(&str, &str, &str)>| Column {
+            name: name.into(),
+            type_name: String::new(),
+            source: source.map(|(database, table, column)| ColumnSource {
+                database: database.into(),
+                table: table.into(),
+                column: column.into(),
+            }),
+        };
+        let shop = |name: &str| column(name, Some(("shop", "orders", name)));
+        assert_eq!(
+            source_table(&[shop("id"), shop("total")]),
+            Some(("shop", "orders"))
+        );
+        // MySQL keeps the case written in the statement.
+        let id = column("ID", Some(("shop", "orders", "id")));
+        assert_eq!(source_table(&[id]), Some(("shop", "orders")));
+        // An expression, an alias, another table, a column twice, nothing.
+        assert_eq!(source_table(&[shop("id"), column("n", None)]), None);
+        let alias = column("sum", Some(("shop", "orders", "total")));
+        assert_eq!(source_table(&[shop("id"), alias]), None);
+        let other = column("name", Some(("shop", "customers", "name")));
+        assert_eq!(source_table(&[shop("id"), other]), None);
+        assert_eq!(source_table(&[shop("id"), shop("id")]), None);
+        assert_eq!(source_table(&[]), None);
+    }
+
+    #[test]
     fn debug_hides_the_password() {
         let text = format!("{:?}", params());
         assert!(!text.contains("secret-value"));
@@ -906,6 +970,7 @@ mod tests {
                 columns: vec![Column {
                     name: "id".into(),
                     type_name: "INT".into(),
+                    source: None,
                 }],
                 rows: vec![vec![Value::Int(1)], vec![Value::Null]],
             },

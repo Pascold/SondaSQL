@@ -795,10 +795,12 @@ mod tests {
                 Column {
                     name: "id".into(),
                     type_name: "INT".into(),
+                    source: None,
                 },
                 Column {
                     name: "name".into(),
                     type_name: "VARCHAR".into(),
+                    source: None,
                 },
             ],
             rows: vec![
