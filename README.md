@@ -69,7 +69,7 @@ and run it.
   a `WHERE` condition and copy cells or rows. `NULL` is shown in grey
   italics, so it never looks like the text "NULL". Copied rows are
   tab-separated and paste into spreadsheets.
-- **Query tabs** (Ctrl+T opens one more): SQL editor with syntax
+- **Query tabs** (Ctrl+T or the **+** after the tabs opens one more): SQL editor with syntax
   highlighting and line numbers. Run everything, the selection or the
   statement under the cursor; statements run in the database chosen in the
   tab (the one selected in the tree to start with). Each result opens in
@@ -308,12 +308,15 @@ says so in the status bar and keeps the old file as `config.toml.bak`.
 | **Enter**, **F3** / **Shift+Enter**, **Shift+F3** | Next or previous match of the search in a grid |
 | **PageDown**, **PageUp** | Next or previous row in the record view |
 | **Ctrl+Shift+F** | Format the selection or the whole query editor |
-| **Ctrl+,** | Settings (language, theme) |
+| **Ctrl+,** | Settings (language, theme, keyboard shortcuts) |
 | **Ctrl+Q** | Quit |
 | **Double-click**, **F2** or **Enter** on a cell | Edit it (Data tab); **Enter** keeps the text, **Esc** throws it away |
 | **Shift+Enter** on a cell | Open it in the cell window: the whole value, JSON or hex |
 
-On macOS, use **Cmd** instead of **Ctrl**.
+On macOS, use **Cmd** instead of **Ctrl**. These are the defaults: every
+shortcut of the table can be changed or removed in **Settings > Keyboard
+shortcuts**, except Ctrl+1 to Ctrl+9, completion and the keys of text
+fields.
 
 ## FAQ / Troubleshooting
 

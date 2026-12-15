@@ -66,7 +66,7 @@ oglądasz jej dane albo piszesz SQL i go uruchamiasz.
   kolumny, filtruj warunkiem `WHERE` i kopiuj komórki albo wiersze. `NULL`
   jest szarą kursywą, więc nigdy nie wygląda jak tekst „NULL”. Skopiowane
   wiersze są rozdzielone tabulatorami i wklejają się do arkuszy.
-- **Karty Zapytanie** (Ctrl+T otwiera kolejną): edytor SQL z podświetlaniem
+- **Karty Zapytanie** (Ctrl+T albo **+** za kartami otwiera kolejną): edytor SQL z podświetlaniem
   składni i numerami linii. Uruchom wszystko, zaznaczenie albo zapytanie pod
   kursorem; zapytania działają w bazie wybranej w karcie (na start tej
   zaznaczonej w drzewie). Każdy wynik otwiera się we własnej karcie, z
@@ -311,12 +311,15 @@ ustawieniami, informuje o tym na pasku stanu i zachowuje stary plik jako
 | **Enter**, **F3** / **Shift+Enter**, **Shift+F3** | Następny albo poprzedni wynik szukania w siatce |
 | **PageDown**, **PageUp** | Następny albo poprzedni wiersz w widoku rekordu |
 | **Ctrl+Shift+F** | Sformatuj zaznaczenie albo cały edytor zapytań |
-| **Ctrl+,** | Ustawienia (język, motyw) |
+| **Ctrl+,** | Ustawienia (język, motyw, skróty klawiszowe) |
 | **Ctrl+Q** | Zakończ |
 | **Dwuklik**, **F2** albo **Enter** na komórce | Edytuj ją (karta Dane); **Enter** zatwierdza tekst, **Esc** go odrzuca |
 | **Shift+Enter** na komórce | Otwórz ją w oknie komórki: cała wartość, JSON albo hex |
 
-Na macOS używaj **Cmd** zamiast **Ctrl**.
+Na macOS używaj **Cmd** zamiast **Ctrl**. To są skróty domyślne: każdy
+skrót z tabeli można zmienić albo usunąć w **Ustawienia > Skróty
+klawiszowe**, poza Ctrl+1 do Ctrl+9, podpowiadaniem i klawiszami pól
+tekstowych.
 
 ## FAQ / Rozwiązywanie problemów
 

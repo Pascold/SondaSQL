@@ -26,6 +26,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Columns of the grid** can be hidden and moved: drag a column name, or
   use **Hide** and **Columns…** in the right-click menu of a column name.
   The Data tab keeps the order and the hidden columns of each table.
+- **Keyboard shortcuts can be changed** in Settings > Keyboard shortcuts:
+  click a shortcut and press the new keys, or Backspace for none. Keys
+  that another command has move to the new one, letters alone are
+  refused, and every shortcut or all of them go back to their defaults.
+  Menus, tooltips and hints show the keys in use.
+- A **+** after the tabs opens a new query tab, like Ctrl+T.
+- The Start tab lists the shortcuts in use and has buttons for the
+  settings and the keyboard shortcuts.
 
 ### Fixed
 
