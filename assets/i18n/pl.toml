@@ -60,7 +60,9 @@ update_hint = "Dostępna jest nowa wersja {latest} (masz {current}). Kliknij, ab
 
 [welcome]
 tagline = "Lekki, szybki klient baz danych MariaDB, MySQL, PostgreSQL i SQLite."
-hint = "Język i motyw: Plik > Ustawienia (Ctrl+,)."
+hint = "Te i wszystkie inne skróty, język oraz motyw można zmienić w ustawieniach."
+open_settings = "Otwórz ustawienia"
+shortcuts = "Skróty klawiszowe…"
 
 [about]
 version = "Wersja {version}"

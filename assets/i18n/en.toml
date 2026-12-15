@@ -60,7 +60,9 @@ update_hint = "A new version {latest} is available (you have {current}). Click t
 
 [welcome]
 tagline = "A lightweight, fast database client for MariaDB, MySQL, PostgreSQL and SQLite."
-hint = "Language and theme: File > Settings (Ctrl+,)."
+hint = "These shortcuts and every other one, the language and the theme can be changed in the settings."
+open_settings = "Open settings"
+shortcuts = "Keyboard shortcuts…"
 
 [about]
 version = "Version {version}"
