@@ -972,6 +972,93 @@ fn query_tabs_get_answers(engine: &str) {
     }
 }
 
+/// A cancel that reaches the server after its statement ended must not
+/// stop the next statement of the connection.
+fn late_cancels_stop_nothing(engine: &str) {
+    use std::sync::{mpsc, Arc};
+    use std::time::Duration;
+
+    use sondasql_core::drivers::Drivers;
+    use sondasql_core::secrets::MemoryStore;
+    use sondasql_core::worker::{Command, Event, Worker};
+
+    let target = target(engine);
+    let (tx, events) = mpsc::channel();
+    let worker = Worker::start(
+        Drivers::new(vec![Arc::new(MySqlDriver)]),
+        Arc::new(MemoryStore::default()),
+        move |event| {
+            let _ = tx.send(event);
+        },
+    )
+    .expect("worker");
+    let next = || {
+        events
+            .recv_timeout(Duration::from_secs(15))
+            .expect("an answer")
+    };
+    worker.send(Command::Connect {
+        conn: 1,
+        driver: MySqlDriver.id().into(),
+        params: params(&target, TlsMode::Disabled),
+    });
+    loop {
+        if let Event::Connected { result, .. } = next() {
+            result.expect("connect");
+            break;
+        }
+    }
+    let run = |request: u64, sql: &str| {
+        worker.send(Command::Execute {
+            conn: 1,
+            request,
+            database: None,
+            statements: vec![sql.to_owned()],
+            max_rows: 10,
+        });
+    };
+    for round in 0..5u64 {
+        // The statement ends long before the KILL QUERY of the cancel
+        // reaches the server over a connection of its own, while the next
+        // statement runs.
+        run(round * 2 + 1, "SELECT 1");
+        worker.send(Command::Cancel { conn: 1 });
+        run(round * 2 + 2, "SELECT SLEEP(1)");
+        loop {
+            match next() {
+                Event::Statement {
+                    request,
+                    result: Err(error),
+                    ..
+                } if request == round * 2 + 2 => {
+                    panic!("round {round}: the next statement failed: {error}");
+                }
+                Event::Executed {
+                    request, cancelled, ..
+                } if request == round * 2 + 2 => {
+                    assert!(!cancelled, "round {round}");
+                    break;
+                }
+                Event::CancelFailed { error, .. } => panic!("cancel failed: {error}"),
+                _ => {}
+            }
+        }
+    }
+    worker.send(Command::Disconnect { conn: 1 });
+}
+
+#[test]
+#[ignore = "needs the DBDock MariaDB database"]
+fn mariadb_late_cancels_stop_nothing() {
+    late_cancels_stop_nothing("mariadb");
+}
+
+#[test]
+#[ignore = "needs the DBDock MySQL database"]
+fn mysql_late_cancels_stop_nothing() {
+    late_cancels_stop_nothing("mysql");
+}
+
 #[test]
 #[ignore = "needs the DBDock MariaDB database"]
 fn mariadb_query_tabs_get_answers() {

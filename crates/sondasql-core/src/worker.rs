@@ -445,6 +445,9 @@ struct Link {
     cancelled: AtomicBool,
     /// Number of the command the connection runs (0 when idle).
     busy: AtomicU64,
+    /// Cancels on their way to the server. The next command waits for
+    /// them: a cancel that arrives late would stop it instead.
+    cancels: std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>,
     /// Receives the number of a command to give up: a cancel that did not
     /// stop it in time. The connection is then opened anew, as nobody
     /// knows what it still waits for.
@@ -583,6 +586,13 @@ const CANCEL_GRACE: Duration = if cfg!(test) {
     Duration::from_millis(300)
 } else {
     Duration::from_secs(5)
+};
+
+/// How long the next command waits for a cancel on its way to the server.
+const CANCEL_WAIT: Duration = if cfg!(test) {
+    Duration::from_millis(300)
+} else {
+    Duration::from_secs(15)
 };
 
 /// How often the log notes that a command is still waiting.
@@ -799,7 +809,7 @@ async fn dispatch(
                     link.cancelled.store(true, Ordering::SeqCst);
                     let server_id = link.server_id.load(Ordering::SeqCst);
                     if server_id != 0 {
-                        tokio::spawn(cancel(
+                        let task = tokio::spawn(cancel(
                             drivers.clone(),
                             conn,
                             handle.driver.clone(),
@@ -807,6 +817,9 @@ async fn dispatch(
                             server_id,
                             emitter.clone(),
                         ));
+                        let mut cancels = lock(&link.cancels);
+                        cancels.retain(|task| !task.is_finished());
+                        cancels.push(task);
                     }
                     // A command that does not end after the cancel (it
                     // may wait for an answer that never comes) is given up.
@@ -1022,6 +1035,14 @@ async fn run_connection(
             }
             continue;
         };
+        // A cancel still on its way would stop this command instead of
+        // the one it was for (MySQL and MariaDB kill whatever runs).
+        let cancels = std::mem::take(&mut *lock(&link.cancels));
+        for task in cancels {
+            if tokio::time::timeout(CANCEL_WAIT, task).await.is_err() {
+                tracing::warn!(conn, "a cancel did not end in time");
+            }
+        }
         tracing::debug!(conn, command = name, "started");
         let started = Instant::now();
         link.busy.store(number, Ordering::SeqCst);
