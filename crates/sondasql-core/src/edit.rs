@@ -291,6 +291,16 @@ USE {name};
         Vec::new()
     }
 
+    /// What keeps the change of `original` into `design` from being saved
+    /// in this database, besides [`crate::design::problems`].
+    fn table_problems(
+        &self,
+        _original: &crate::design::TableDesign,
+        _design: &crate::design::TableDesign,
+    ) -> Vec<crate::design::DesignProblem> {
+        Vec::new()
+    }
+
     /// Columns and tables keep a comment.
     fn comments(&self) -> bool {
         true

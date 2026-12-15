@@ -328,6 +328,14 @@ impl Dialect for SqliteDialect {
         crate::design::statements(database, original, design)
     }
 
+    fn table_problems(
+        &self,
+        original: &TableDesign,
+        design: &TableDesign,
+    ) -> Vec<sondasql_core::design::DesignProblem> {
+        crate::design::problems(original, design)
+    }
+
     fn comments(&self) -> bool {
         false
     }

@@ -754,6 +754,8 @@ problem_index_unknown = "Index {name} uses the unknown column {column}."
 problem_fk_incomplete = "Foreign key {name} needs its columns, the referenced table and its columns."
 problem_fk_count = "Foreign key {name} needs as many referenced columns as columns."
 problem_fk_unknown = "Foreign key {name} uses the unknown column {column}."
+problem_trigger_dropped = "Trigger {trigger} uses the column {column}. Drop or change the trigger first."
+problem_trigger_renamed = "Trigger {trigger} uses the column {column}, and this change rebuilds the table. Rename the column on its own first."
 
 [maintenance]
 menu = "Maintenance…"

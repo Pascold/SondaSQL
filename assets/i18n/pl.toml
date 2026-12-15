@@ -754,6 +754,8 @@ problem_index_unknown = "Indeks {name} używa nieznanej kolumny {column}."
 problem_fk_incomplete = "Klucz obcy {name} potrzebuje kolumn, tabeli docelowej i jej kolumn."
 problem_fk_count = "Klucz obcy {name} potrzebuje tylu kolumn docelowych, ile ma kolumn."
 problem_fk_unknown = "Klucz obcy {name} używa nieznanej kolumny {column}."
+problem_trigger_dropped = "Wyzwalacz {trigger} używa kolumny {column}. Najpierw usuń lub zmień wyzwalacz."
+problem_trigger_renamed = "Wyzwalacz {trigger} używa kolumny {column}, a ta zmiana przebudowuje tabelę. Najpierw zmień samą nazwę kolumny."
 
 [maintenance]
 menu = "Konserwacja…"

@@ -7,8 +7,8 @@
 use std::collections::BTreeMap;
 
 use sondasql_core::design::{
-    renames, ColumnDesign, DefaultValue, ForeignKeyDesign, IndexColumn, IndexDesign, IndexKind,
-    TableDesign,
+    renames, ColumnDesign, DefaultValue, DesignProblem, ForeignKeyDesign, IndexColumn, IndexDesign,
+    IndexKind, TableDesign,
 };
 use sondasql_core::sql::split::split_with;
 use sondasql_core::sql::tokens::{tokenize_with, TokenKind};
@@ -768,6 +768,131 @@ fn addable(column: &ColumnDesign, design: &TableDesign) -> bool {
 
 /// The statements that make `design` in `database`, or change `original`
 /// into it.
+/// How a design differs from the table as it was.
+struct Changes<'a> {
+    renamed: BTreeMap<String, String>,
+    kept: Vec<&'a ColumnDesign>,
+    added: Vec<&'a ColumnDesign>,
+    dropped: Vec<&'a ColumnDesign>,
+    /// SQLite can make the change with `ALTER TABLE`; otherwise the table
+    /// is rebuilt.
+    in_place: bool,
+}
+
+impl<'a> Changes<'a> {
+    fn of(original: &'a TableDesign, design: &'a TableDesign) -> Self {
+        let renamed = renames(design);
+        let kept: Vec<&ColumnDesign> = design
+            .columns
+            .iter()
+            .filter(|c| c.original.is_some())
+            .collect();
+        let added: Vec<&ColumnDesign> = design
+            .columns
+            .iter()
+            .filter(|c| c.original.is_none())
+            .collect();
+        let dropped: Vec<&ColumnDesign> = original
+            .columns
+            .iter()
+            .filter(|o| !kept.iter().any(|c| c.original.as_ref() == Some(&o.name)))
+            .collect();
+        // Old and new without the added and dropped columns must match.
+        let mut before = original.clone();
+        before
+            .columns
+            .retain(|c| !dropped.iter().any(|d| d.name == c.name));
+        let mut after = design.clone();
+        after.columns.retain(|c| c.original.is_some());
+        let in_place = shape(&before, &renamed) == shape(&after, &BTreeMap::new())
+            && added.iter().all(|c| addable(c, design))
+            && design
+                .columns
+                .iter()
+                .position(|c| c.original.is_none())
+                .is_none_or(|first| design.columns[first..].iter().all(|c| c.original.is_none()))
+            && dropped.iter().all(|d| {
+                !before
+                    .indexes
+                    .iter()
+                    .filter(|i| in_table(i))
+                    .any(|i| i.columns.iter().any(|c| c.name == d.name))
+                    && !original
+                        .foreign_keys
+                        .iter()
+                        .any(|k| k.columns.contains(&d.name))
+            });
+        Self {
+            renamed,
+            kept,
+            added,
+            dropped,
+            in_place,
+        }
+    }
+}
+
+/// The name of a trigger from its `CREATE TRIGGER` statement.
+fn trigger_name(tokens: &Tokens<'_>) -> String {
+    let Some(mut k) = (0..tokens.len()).find(|&k| tokens.is(k, "TRIGGER")) else {
+        return String::new();
+    };
+    k += 1;
+    if tokens.is(k, "IF") {
+        k += 3;
+    }
+    if tokens.text(k + 1) == "." {
+        k += 2;
+    }
+    unquote(tokens.text(k))
+}
+
+/// Whether `tokens` name `column`, alone or as `new.column` and the like.
+fn names_column(tokens: &Tokens<'_>, column: &str) -> bool {
+    (0..tokens.len()).any(|k| {
+        let text = tokens.text(k);
+        let name = match tokens.kind(k) {
+            Some(TokenKind::Identifier | TokenKind::Keyword | TokenKind::QuotedIdentifier) => true,
+            // "name" and [name]; 'text' is a value.
+            Some(TokenKind::String) => text.starts_with(['"', '[']),
+            _ => false,
+        };
+        name && unquote(text).eq_ignore_ascii_case(column)
+    })
+}
+
+/// What keeps a change from being saved: triggers of the table that use a
+/// dropped column (SQLite refuses to drop it, or makes the trigger again
+/// unchanged after a rebuild, where it fails on the next change of a row),
+/// and triggers that use a renamed column of a table that is rebuilt.
+pub(crate) fn problems(original: &TableDesign, design: &TableDesign) -> Vec<DesignProblem> {
+    let changes = Changes::of(original, design);
+    let mut out = Vec::new();
+    for trigger in &original.triggers {
+        let tokens = Tokens::new(trigger);
+        let name = trigger_name(&tokens);
+        for column in &changes.dropped {
+            if names_column(&tokens, &column.name) {
+                out.push(DesignProblem::new(
+                    "design.problem_trigger_dropped",
+                    &[("trigger", &name), ("column", &column.name)],
+                ));
+            }
+        }
+        if !changes.in_place {
+            for old in changes.renamed.keys() {
+                if names_column(&tokens, old) {
+                    out.push(DesignProblem::new(
+                        "design.problem_trigger_renamed",
+                        &[("trigger", &name), ("column", old)],
+                    ));
+                }
+            }
+        }
+    }
+    out
+}
+
 pub(crate) fn statements(
     database: &str,
     original: Option<&TableDesign>,
@@ -793,47 +918,13 @@ pub(crate) fn statements(
         return out;
     };
 
-    let renamed = renames(design);
-    let kept: Vec<&ColumnDesign> = design
-        .columns
-        .iter()
-        .filter(|c| c.original.is_some())
-        .collect();
-    let added: Vec<&ColumnDesign> = design
-        .columns
-        .iter()
-        .filter(|c| c.original.is_none())
-        .collect();
-    let dropped: Vec<&ColumnDesign> = original
-        .columns
-        .iter()
-        .filter(|o| !kept.iter().any(|c| c.original.as_ref() == Some(&o.name)))
-        .collect();
-    // Old and new without the added and dropped columns must match.
-    let mut before = original.clone();
-    before
-        .columns
-        .retain(|c| !dropped.iter().any(|d| d.name == c.name));
-    let mut after = design.clone();
-    after.columns.retain(|c| c.original.is_some());
-    let in_place = shape(&before, &renamed) == shape(&after, &BTreeMap::new())
-        && added.iter().all(|c| addable(c, design))
-        && design
-            .columns
-            .iter()
-            .position(|c| c.original.is_none())
-            .is_none_or(|first| design.columns[first..].iter().all(|c| c.original.is_none()))
-        && dropped.iter().all(|d| {
-            !before
-                .indexes
-                .iter()
-                .filter(|i| in_table(i))
-                .any(|i| i.columns.iter().any(|c| c.name == d.name))
-                && !original
-                    .foreign_keys
-                    .iter()
-                    .any(|k| k.columns.contains(&d.name))
-        });
+    let Changes {
+        renamed,
+        kept,
+        added,
+        dropped,
+        in_place,
+    } = Changes::of(original, design);
 
     let old_indexes = named(original);
     let new_indexes = named(design);

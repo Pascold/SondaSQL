@@ -654,3 +654,99 @@ async fn read_only_sessions_do_not_write() {
     );
     assert!(reader.execute("DELETE FROM orders", 1).await.is_err());
 }
+
+#[tokio::test]
+async fn columns_of_triggers_are_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = open(&dir).await;
+    run_script(c.as_mut(), SCHEMA).await;
+    let dialect = SqliteDriver.dialect();
+    let create = c
+        .create_statement("main", "orders", ObjectKind::Table)
+        .await
+        .unwrap();
+    let mut original = dialect.parse_table(&create).unwrap();
+    original.triggers = c.table_triggers("main", "orders").await.unwrap();
+    let column = |design: &sondasql_core::design::TableDesign, name: &str| {
+        design.columns.iter().position(|c| c.name == name).unwrap()
+    };
+    let problems = |original: &sondasql_core::design::TableDesign,
+                    design: &sondasql_core::design::TableDesign|
+     -> Vec<String> {
+        dialect
+            .table_problems(original, design)
+            .iter()
+            .map(|p| format!("{} {:?}", p.key, p.args))
+            .collect()
+    };
+
+    // The trigger uses `note`: it cannot be dropped, in place or with a
+    // rebuild.
+    for rebuild in [false, true] {
+        let mut design = original.clone();
+        design.columns.retain(|c| c.name != "note");
+        if rebuild {
+            let total = column(&design, "total");
+            design.columns[total].data_type = "numeric".into();
+        }
+        assert_eq!(
+            problems(&original, &design),
+            [r#"design.problem_trigger_dropped {"column": "note", "trigger": "orders_note"}"#],
+            "rebuild {rebuild}"
+        );
+    }
+    // A rename in place changes the trigger too; one with a rebuild would
+    // keep the old name in it.
+    let mut design = original.clone();
+    let note = column(&design, "note");
+    design.columns[note].name = "remark".into();
+    let mut rebuilt = design.clone();
+    let total = column(&rebuilt, "total");
+    rebuilt.columns[total].data_type = "numeric".into();
+    assert_eq!(
+        problems(&original, &rebuilt),
+        [r#"design.problem_trigger_renamed {"column": "note", "trigger": "orders_note"}"#]
+    );
+    assert!(problems(&original, &design).is_empty());
+    for statement in dialect.table_statements("main", Some(&original), &design) {
+        c.execute(&statement, 1)
+            .await
+            .unwrap_or_else(|e| panic!("{statement}\n{e}"));
+    }
+    run_script(
+        c.as_mut(),
+        "INSERT INTO orders (customer, total) VALUES (3, 5)",
+    )
+    .await;
+    let remark = rows(
+        c.as_mut(),
+        "SELECT remark FROM orders ORDER BY id DESC LIMIT 1",
+    )
+    .await;
+    assert_eq!(remark[0][0], Value::Text("none; yet".into()));
+
+    // A column the trigger does not use goes, also with a rebuild.
+    original = dialect
+        .parse_table(
+            &c.create_statement("main", "orders", ObjectKind::Table)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+    original.triggers = c.table_triggers("main", "orders").await.unwrap();
+    let mut design = original.clone();
+    design.columns.retain(|c| c.name != "data");
+    let total = column(&design, "total");
+    design.columns[total].data_type = "numeric".into();
+    assert!(problems(&original, &design).is_empty());
+    for statement in dialect.table_statements("main", Some(&original), &design) {
+        c.execute(&statement, 1)
+            .await
+            .unwrap_or_else(|e| panic!("{statement}\n{e}"));
+    }
+    run_script(
+        c.as_mut(),
+        "INSERT INTO orders (customer, total) VALUES (3, 6)",
+    )
+    .await;
+}

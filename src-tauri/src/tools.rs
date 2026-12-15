@@ -157,9 +157,13 @@ pub fn design_statements(
     original: Option<TableDesign>,
     design: TableDesign,
 ) -> Result<DesignPlan, String> {
-    let problems = design::problems(&design);
+    let dialect = dialect(&state, &driver)?;
+    let mut problems = design::problems(&design);
+    if let Some(original) = &original {
+        problems.extend(dialect.table_problems(original, &design));
+    }
     let statements = if problems.is_empty() {
-        dialect(&state, &driver)?.table_statements(&database, original.as_ref(), &design)
+        dialect.table_statements(&database, original.as_ref(), &design)
     } else {
         Vec::new()
     };
