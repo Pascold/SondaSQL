@@ -22,6 +22,7 @@ import {
 } from "@/lib/worker";
 
 import { showError, useApp } from "./app";
+import { driverInfo, useDrivers } from "./drivers";
 
 /** Whether and how rows can be edited. */
 export type KeyState =
@@ -257,7 +258,11 @@ export const useData = create<DataStore>((set, get) => {
       if (!current?.preview || current.saving !== null) return;
       const request = requestId();
       patch(tab, { saving: request, saveError: null });
-      sendToWorker({ type: "applyEdits", conn: current.conn, request, statements: current.preview }).catch((error) =>
+      // Statements of PostgreSQL name only the schema: they run in the
+      // database of the table, wherever the connection was before.
+      const schemas = driverInfo(useDrivers.getState().list, current.driver)?.schemas ?? false;
+      const database = schemas ? current.database : null;
+      sendToWorker({ type: "applyEdits", conn: current.conn, request, database, statements: current.preview }).catch((error) =>
         patch(tab, { saving: null, preview: null, saveError: { kind: "text", text: String(error) } }),
       );
     },

@@ -122,11 +122,15 @@ pub enum Command {
         request: RequestId,
         database: String,
     },
-    /// Runs the statements of edited rows in one transaction. Each must
-    /// change exactly one row, or everything is rolled back.
+    /// Runs the statements of edited rows in one transaction, in
+    /// `database` (the one of the table: in PostgreSQL the statements name
+    /// only its schema). Each must change exactly one row, or everything is
+    /// rolled back.
     ApplyEdits {
         conn: ConnId,
         request: RequestId,
+        #[serde(default)]
+        database: Option<String>,
         statements: Vec<String>,
     },
     /// Stops the statement the connection runs and skips the rest of the
@@ -324,6 +328,7 @@ enum ConnCommand {
     },
     ApplyEdits {
         request: RequestId,
+        database: Option<String>,
         statements: Vec<String>,
     },
     Execute {
@@ -786,6 +791,7 @@ async fn dispatch(
             Command::ApplyEdits {
                 conn,
                 request,
+                database,
                 statements,
             } => {
                 if !queue(
@@ -793,6 +799,7 @@ async fn dispatch(
                     conn,
                     ConnCommand::ApplyEdits {
                         request,
+                        database,
                         statements,
                     },
                 ) {
@@ -1198,10 +1205,16 @@ async fn perform(
         }
         ConnCommand::ApplyEdits {
             request,
+            database,
             statements,
         } => {
             let result = if link.read_only {
                 Err(EditError::Other(READ_ONLY.into()))
+            } else if let Some(Err(error)) = match database {
+                Some(database) => Some(connection.use_database(database).await),
+                None => None,
+            } {
+                Err(EditError::Other(error.to_string()))
             } else {
                 if let Some(log) = &link.log {
                     for sql in statements {
@@ -2395,6 +2408,7 @@ mod tests {
         worker.send(Command::ApplyEdits {
             conn: 2,
             request: 2,
+            database: None,
             statements: vec!["UPDATE t SET a = 1 LIMIT 1".into()],
         });
         assert!(matches!(

@@ -138,7 +138,7 @@ export type WorkerCommand =
   | { type: "listSchemas"; conn: ConnId; request: RequestId; database: string }
   | { type: "selectPage"; conn: ConnId; request: RequestId; query: PageQuery }
   | { type: "loadStructure"; conn: ConnId; request: RequestId; database: string; name: string; kind: ObjectKind }
-  | { type: "applyEdits"; conn: ConnId; request: RequestId; statements: string[] }
+  | { type: "applyEdits"; conn: ConnId; request: RequestId; database: string | null; statements: string[] }
   | { type: "loadCompletions"; conn: ConnId; request: RequestId; database: string }
   | { type: "execute"; conn: ConnId; request: RequestId; database: string | null; statements: string[]; maxRows: number }
   | { type: "cancel"; conn: ConnId };
