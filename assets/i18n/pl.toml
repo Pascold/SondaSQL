@@ -386,6 +386,11 @@ unsaved_title = "Niezapisane zmiany w {table}"
 unsaved_text = "Karta Dane ma niezapisane zmiany. Odrzuć je albo zostań i najpierw je zapisz."
 discard_and_leave = "Odrzuć i wyjdź"
 stay = "Zostań"
+key_not_in_result = "Tylko do odczytu: w wyniku nie ma kolumny klucza {columns}. Wybierz też ją, aby edytować wiersze."
+result_key = "Tabela {table}, klucz: {columns}"
+saved_result_hint = "Wartości, które serwer ustawia sam, np. nowe identyfikatory, pokażą się po ponownym uruchomieniu zapytania."
+unsaved_result_text = "Wynik karty zapytania ma niezapisane zmiany. Odrzuć je albo zostań i najpierw je zapisz."
+result_unsaved = "Wyniki mają niezapisane zmiany. Zapisz je albo odrzuć, zanim znów uruchomisz zapytanie."
 
 [export]
 open = "Eksport…"

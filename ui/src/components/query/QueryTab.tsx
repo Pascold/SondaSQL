@@ -1,9 +1,8 @@
 import type { CompletionResult } from "@codemirror/autocomplete";
 import { CircleAlert, CircleCheck, Download, FolderOpen, History, ListTree, Loader2, Play, Save, Square, Star, StarPlus, TextCursorInput, TextSelect, WandSparkles } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-
-
+import { EditBar, PreviewDialog, RecordToggle, useGridEditing } from "@/components/data/DataView";
 import { ResultGrid } from "@/components/grid/ResultGrid";
 import { Button } from "@/components/ui/button";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
@@ -13,8 +12,9 @@ import { useI18n, type I18n } from "@/lib/i18n";
 import { shortcutLabel } from "@/lib/platform";
 import { queriesApi, type RunMode } from "@/lib/queries";
 import { cn } from "@/lib/utils";
-import { useApp } from "@/stores/app";
+import { showError, useApp } from "@/stores/app";
 import { connectionOf, useConnections } from "@/stores/connections";
+import { useData } from "@/stores/data";
 import { openFile, saveFile } from "@/stores/editors";
 import { formatQuery } from "@/stores/tools";
 import { rowsResults, useQueries, type QueryRun } from "@/stores/query";
@@ -81,6 +81,32 @@ export function QueryTab({ id }: { id: string }) {
     [t],
   );
 
+  // A result of one table with its key can be edited like a Data tab.
+  const shownResult = tab && typeof tab.view === "number" ? rowsResults(tab.run)[tab.view] : undefined;
+  const viewId = shownResult ? `${id}:${shownResult.result.id}` : "";
+  const resultView = useData((s) => (viewId ? s.views[viewId] : undefined));
+  const driver = connection?.session.driver;
+  const readOnly = connection?.session.read_only ?? false;
+  useEffect(() => {
+    const source = shownResult?.result.source;
+    if (!shownResult || !source || !driver || !tab || useData.getState().views[viewId]) return;
+    let live = true;
+    queriesApi.selectsOneTable(driver, shownResult.sql).then((one) => {
+      if (!live || !one) return;
+      const page = { result: shownResult.result, hasMore: false, seconds: 0 };
+      useData.getState().adopt(viewId, id, tab.conn, source.database, source.table, driver, readOnly, page);
+    }, showError);
+    return () => {
+      live = false;
+    };
+  }, [viewId, driver, readOnly]);
+  const editing = useGridEditing(viewId, resultView);
+  const selectedRows = useRef<number[]>([]);
+  const onSelectRows = useCallback((rows: number[]) => {
+    selectedRows.current = rows;
+  }, []);
+  const [record, setRecord] = useState(false);
+
   if (!tab) return null;
   const databases = connection?.databases.state === "loaded" ? connection.databases.value.map((d) => d.name) : [];
   const runState = tab.run;
@@ -92,7 +118,8 @@ export function QueryTab({ id }: { id: string }) {
     const target = results[k];
     if (!target || !connection) return;
     useApp.getState().setExportSource({
-      result: target.result,
+      // With its saved changes, if it is edited.
+      result: k === tab.view && resultView?.page ? resultView.page.result : target.result,
       database: tab.database,
       table: "result",
       driver: connection.session.driver,
@@ -200,9 +227,14 @@ export function QueryTab({ id }: { id: string }) {
                   {t("query.messages")}
                 </ResultTabButton>
                 {shown && typeof tab.view === "number" && (
+                  <span className="my-0.5 ml-auto">
+                    <RecordToggle record={record} onRecord={setRecord} />
+                  </span>
+                )}
+                {shown && typeof tab.view === "number" && (
                   <Tooltip>
                     <TooltipTrigger asChild>
-                      <Button size="sm" variant="ghost" className="my-0.5 ml-auto h-7 gap-1.5" onClick={() => exportResult(tab.view as number)}>
+                      <Button size="sm" variant="ghost" className="my-0.5 h-7 gap-1.5" onClick={() => exportResult(tab.view as number)}>
                         <Download className="size-3.5" />
                         {t("export.open")}
                       </Button>
@@ -220,9 +252,17 @@ export function QueryTab({ id }: { id: string }) {
                       {tf("query.truncated", { shown: shown.result.rowCount, total: shown.total })}
                     </p>
                   )}
+                  {resultView && <EditBar tab={viewId} view={resultView} selectedRows={() => selectedRows.current} />}
                   <div className="min-h-0 flex-1">
-                    <ResultGrid key={shown.result.id} result={shown.result} />
+                    <ResultGrid
+                      key={shown.result.id}
+                      result={resultView?.page?.result ?? shown.result}
+                      editing={editing}
+                      onSelectRows={onSelectRows}
+                      record={record}
+                    />
                   </div>
+                  {resultView && <PreviewDialog tab={viewId} view={resultView} />}
                 </div>
               ) : runState ? (
                 <Messages run={runState} i18n={i18n} />

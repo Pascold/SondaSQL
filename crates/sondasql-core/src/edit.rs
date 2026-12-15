@@ -442,6 +442,29 @@ impl Edits {
         self.changed.is_empty() && self.deleted.is_empty() && self.inserted.is_empty()
     }
 
+    /// Puts the saved changes into `result`, as the rows are now in the
+    /// table, and forgets them: changed values, without the deleted rows,
+    /// with the new rows last. A value left to its default is not known
+    /// here and shows as NULL.
+    pub fn apply(&mut self, result: &mut ResultSet) {
+        for ((row, column), value) in std::mem::take(&mut self.changed) {
+            if let Some(cell) = result.rows.get_mut(row).and_then(|r| r.get_mut(column)) {
+                *cell = value;
+            }
+        }
+        let deleted = std::mem::take(&mut self.deleted);
+        let mut row = 0;
+        result.rows.retain(|_| {
+            row += 1;
+            !deleted.contains(&(row - 1))
+        });
+        for new in std::mem::take(&mut self.inserted) {
+            result
+                .rows
+                .push(new.into_iter().map(|v| v.unwrap_or(Value::Null)).collect());
+        }
+    }
+
     /// Rows that will be updated, inserted or deleted.
     pub fn row_count(&self) -> usize {
         let updated: BTreeSet<usize> = self
@@ -746,6 +769,34 @@ mod tests {
                 vec![Value::Int(2), Value::Null, Value::Null],
             ],
         }
+    }
+
+    #[test]
+    fn saved_changes_go_into_the_rows() {
+        let mut result = loaded();
+        result
+            .rows
+            .push(vec![Value::Int(3), Value::Text("c".into()), Value::Null]);
+        let mut edits = Edits::default();
+        edits.set(&result, 2, 1, Some(Value::Text("changed".into())));
+        edits.deleted.insert(1);
+        edits
+            .inserted
+            .push(vec![Some(Value::Int(9)), None, Some(Value::Null)]);
+        edits.apply(&mut result);
+        assert!(edits.is_empty());
+        assert_eq!(
+            result.rows,
+            [
+                vec![
+                    Value::Int(1),
+                    Value::Text("a".into()),
+                    Value::Bytes(vec![1])
+                ],
+                vec![Value::Int(3), Value::Text("changed".into()), Value::Null],
+                vec![Value::Int(9), Value::Null, Value::Null],
+            ]
+        );
     }
 
     #[test]

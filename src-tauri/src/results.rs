@@ -106,6 +106,17 @@ pub struct ResultInfo {
     numeric: Vec<bool>,
     /// A good starting width of each column, in characters.
     widths: Vec<usize>,
+    /// The table whose rows the result shows, if they can be edited by
+    /// it (see [`sondasql_core::source_table`]).
+    source: Option<ResultSource>,
+}
+
+/// The table of a result.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResultSource {
+    database: String,
+    table: String,
 }
 
 impl ResultInfo {
@@ -145,6 +156,12 @@ impl ResultInfo {
             row_count: rows.rows.len(),
             numeric,
             widths,
+            source: sondasql_core::source_table(&rows.columns).map(|(database, table)| {
+                ResultSource {
+                    database: database.to_owned(),
+                    table: table.to_owned(),
+                }
+            }),
         }
     }
 }
@@ -584,6 +601,16 @@ pub fn edit_toggle_delete(
     store.with_kept(id, |kept| {
         kept.edits.toggle_delete(kept.rows.rows.len(), &rows);
         EditsSummary::of(kept)
+    })
+}
+
+/// The changes were saved: they go into the rows of the result, which
+/// cannot be loaded again like a page of a table.
+#[tauri::command]
+pub fn edit_commit(store: State<'_, ResultStore>, id: ResultId) -> Result<ResultInfo, String> {
+    store.with_kept(id, |kept| {
+        kept.edits.apply(&mut kept.rows);
+        ResultInfo::of(id, &kept.rows)
     })
 }
 

@@ -386,6 +386,11 @@ unsaved_title = "Unsaved changes in {table}"
 unsaved_text = "The Data tab has changes that are not saved. Discard them, or stay and save them first."
 discard_and_leave = "Discard and leave"
 stay = "Stay"
+key_not_in_result = "Read-only: the result does not have the key column {columns}. Select it too to edit the rows."
+result_key = "Table {table}, key: {columns}"
+saved_result_hint = "Values the server sets itself, such as new IDs, show when the query runs again."
+unsaved_result_text = "A result of the query tab has changes that are not saved. Discard them, or stay and save them first."
+result_unsaved = "The results have changes that are not saved. Save or discard them before you run the query again."
 
 [export]
 open = "Export…"

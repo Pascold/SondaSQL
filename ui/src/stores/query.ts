@@ -9,6 +9,7 @@ import { externalRequests, requestId, sendToWorker, type ConnId, type RequestId,
 
 import { showError, useApp } from "./app";
 import { connectionOf, useConnections } from "./connections";
+import { useData } from "./data";
 
 export interface QueryRun {
   request: RequestId;
@@ -34,6 +35,8 @@ export interface RowsResult {
   total: number;
   /** Editor line of its statement, from 0. */
   line: number;
+  /** The statement, as it ran. */
+  sql: string;
 }
 
 /** The SQL file an editor shows. */
@@ -67,13 +70,24 @@ export function isModified(tab: QueryTabState | undefined): boolean {
   return !!tab?.file && tab.text !== tab.savedText;
 }
 
+/** True if a result of query tab `id` has unsaved changes. */
+export function resultEdits(id: string): boolean {
+  return Object.values(useData.getState().views).some((v) => v.owner === id && v.edits.changes > 0);
+}
+
 /** Results with rows of a run, in order. */
 export function rowsResults(run: QueryRun | null): RowsResult[] {
   if (!run) return [];
   return run.done.flatMap(({ index, info }) =>
     info.outcomes
       .filter((o): o is Extract<OutcomeInfo, { kind: "rows" }> => o.kind === "rows")
-      .map((o) => ({ result: o.result, truncated: o.truncated, total: o.total, line: run.statements[index]?.line ?? 0 })),
+      .map((o) => ({
+        result: o.result,
+        truncated: o.truncated,
+        total: o.total,
+        line: run.statements[index]?.line ?? 0,
+        sql: run.statements[index]?.text ?? "",
+      })),
   );
 }
 
@@ -147,6 +161,11 @@ export const useQueries = create<QueryStore>((set, get) => {
     run(id, mode) {
       const tab = get().tabs[id];
       if (!tab || tab.run?.running) return;
+      // A new run replaces the results, and their changes with them.
+      if (resultEdits(id)) {
+        useApp.getState().setNotice({ key: "edit.result_unsaved", args: {} });
+        return;
+      }
       const { from, to } = tab.selection;
 
       const connection = connectionOf(useConnections.getState().list, tab.conn)?.session;
@@ -157,6 +176,7 @@ export const useQueries = create<QueryStore>((set, get) => {
       queriesApi
         .run({ conn: tab.conn, request, database: tab.database, session, driver, script: tab.text, mode, from, to })
         .then((plan) => {
+          useData.getState().closeOwned(id);
           release(get().tabs[id]?.run ?? null);
           const nothing = plan.statements.length === 0;
           patch(id, {
@@ -216,6 +236,7 @@ export const useQueries = create<QueryStore>((set, get) => {
       const tab = get().tabs[id];
       if (!tab) return;
       if (tab.run?.running) sendToWorker({ type: "cancel", conn: tab.conn }).catch(() => {});
+      useData.getState().closeOwned(id);
       release(tab.run);
       set((s) => {
         const tabs = { ...s.tabs };

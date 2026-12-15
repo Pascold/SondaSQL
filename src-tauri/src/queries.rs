@@ -369,6 +369,15 @@ pub fn complete(
 }
 
 /// `text` with `sql` added as a statement at its end.
+/// True if a result of `sql` can be edited when its columns come from one
+/// table (see [`run::selects_one_table`]).
+#[tauri::command]
+pub fn selects_one_table(driver: String, sql: String) -> bool {
+    crate::drivers::registry()
+        .find(&driver)
+        .is_some_and(|driver| run::selects_one_table(&sql, driver.dialect().syntax()))
+}
+
 #[tauri::command]
 pub fn append_statement(text: String, sql: String) -> String {
     run::append_statement(&text, &sql)

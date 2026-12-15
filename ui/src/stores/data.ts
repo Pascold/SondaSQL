@@ -31,6 +31,8 @@ export type KeyState =
   | { state: "primary"; columns: string[] }
   /** No usable primary key: read-only. */
   | { state: "none" }
+  /** A query result without these columns of the key: read-only. */
+  | { state: "notInResult"; columns: string[] }
   /** Views are read-only. */
   | { state: "view" }
   /** The session is read-only. */
@@ -44,6 +46,8 @@ export type SaveError =
   | { kind: "text"; text: string };
 
 export interface DataState {
+  /** The query tab whose result this is; `null` for a Data tab. */
+  owner: string | null;
   conn: ConnId;
   database: string;
   table: string;
@@ -78,6 +82,11 @@ interface DataStore {
   /** Creates the view of tab `tab`, loads its first page and, for a
    *  table, its primary key. */
   open: (tab: string, conn: ConnId, database: string, table: string, isView: boolean, driver: string, readOnly?: boolean) => void;
+  /** Edits the result `page` of the query tab `owner` like a page of
+   *  `table`: it is not loaded again, and its rows take what is saved. */
+  adopt: (id: string, owner: string, conn: ConnId, database: string, table: string, driver: string, readOnly: boolean, page: PageInfo) => void;
+  /** Closes the views of the results of query tab `owner`. */
+  closeOwned: (owner: string) => void;
   setFilterInput: (tab: string, text: string) => void;
   applyFilter: (tab: string) => void;
   clearFilter: (tab: string) => void;
@@ -128,7 +137,8 @@ export const useData = create<DataStore>((set, get) => {
    *  filtering wait until the changes are saved or discarded. */
   const load = (tab: string, change: Change = {}) => {
     const current = view(tab);
-    if (!current || current.edits.changes > 0) return;
+    // A query result has no pages.
+    if (!current || current.edits.changes > 0 || current.owner !== null) return;
     const next = { ...current, ...change };
     const request = requestId();
     set((s) => ({ views: { ...s.views, [tab]: { ...next, loading: request, saved: null } } }));
@@ -170,6 +180,7 @@ export const useData = create<DataStore>((set, get) => {
         views: {
           ...s.views,
           [tab]: {
+            owner: null,
             conn,
             database,
             table,
@@ -201,6 +212,46 @@ export const useData = create<DataStore>((set, get) => {
           .loadStructure(conn, keyRequest, database, table, "table")
           .catch((error) => patch(tab, { key: { state: "failed", error: String(error) } }));
       }
+    },
+
+    adopt(id, owner, conn, database, table, driver, readOnly, page) {
+      if (view(id)) return;
+      const keyRequest = readOnly ? null : requestId();
+      set((s) => ({
+        views: {
+          ...s.views,
+          [id]: {
+            owner,
+            conn,
+            database,
+            table,
+            driver,
+            offset: 0,
+            order: null,
+            filterInput: "",
+            filter: "",
+            loading: null,
+            page,
+            error: null,
+            key: keyRequest === null ? { state: "readOnly" } : { state: "loading", request: keyRequest },
+            edits: NO_EDITS(page),
+            version: 0,
+            preview: null,
+            saving: null,
+            saveError: null,
+            saved: null,
+          },
+        },
+      }));
+      if (keyRequest !== null) {
+        resultsApi
+          .loadStructure(conn, keyRequest, database, table, "table")
+          .catch((error) => patch(id, { key: { state: "failed", error: String(error) } }));
+      }
+    },
+
+    closeOwned(owner) {
+      for (const [id, v] of Object.entries(get().views)) if (v.owner === owner) get().close(id);
     },
 
     setFilterInput: (tab, filterInput) => patch(tab, { filterInput }),
@@ -270,7 +321,8 @@ export const useData = create<DataStore>((set, get) => {
     close(tab) {
       const current = view(tab);
       if (!current) return;
-      if (current.page) resultsApi.release(current.page.result.id);
+      // The rows of a query result belong to its query tab.
+      if (current.page && current.owner === null) resultsApi.release(current.page.result.id);
       set((s) => {
         const views = { ...s.views };
         delete views[tab];
@@ -305,12 +357,19 @@ export const useData = create<DataStore>((set, get) => {
           // Only the key is needed here.
           if ("Ok" in event.result) releaseLists(event.result.Ok);
 
-          const key: KeyState =
+          let key: KeyState =
             "Err" in event.result
               ? { state: "failed", error: event.result.Err }
               : event.result.Ok.primaryKey
                 ? { state: "primary", columns: event.result.Ok.primaryKey }
                 : { state: "none" };
+          // A query result finds its rows by the key only if it has it.
+          const shown = entry[1].owner !== null ? entry[1].page?.result.columns : undefined;
+          if (key.state === "primary" && shown) {
+            const names = new Set(shown.map((c) => c.name.toLowerCase()));
+            const missing = key.columns.filter((c) => !names.has(c.toLowerCase()));
+            if (missing.length > 0) key = { state: "notInResult", columns: missing };
+          }
           patch(entry[0], { key });
           return;
         }
@@ -323,6 +382,16 @@ export const useData = create<DataStore>((set, get) => {
             return;
           }
           const saved = event.result.Ok;
+          if (current.owner !== null && current.page) {
+            // A query result cannot be loaded again: its rows take the
+            // changes.
+            const page = current.page;
+            resultsApi.commit(page.result.id).then((result) => {
+              const next = { ...page, result };
+              patch(tab, { saving: null, preview: null, page: next, edits: NO_EDITS(next), version: (view(tab)?.version ?? 0) + 1, saved });
+            }, showError);
+            return;
+          }
           // The page is loaded again, so it shows what the server has now.
           patch(tab, { saving: null, preview: null, edits: NO_EDITS(current.page) });
           load(tab);

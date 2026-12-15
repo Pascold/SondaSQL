@@ -39,37 +39,7 @@ export function DataView({ tab, node }: Props) {
   }, []);
 
   const page = view?.page;
-  const keyColumns = view?.key.state === "primary" ? view.key.columns : null;
-  const editing = useMemo<GridEditing | undefined>(() => {
-    if (!view || !page || !keyColumns) return undefined;
-    const id = page.result.id;
-    const data = useData.getState();
-    // Working in a preview tab keeps it.
-    const touch = () => useTabs.getState().keep(tab);
-    return {
-      rowCount: view.edits.rowCount,
-      version: view.version,
-      enabled: view.saving === null,
-      start: (row, column) => resultsApi.editStart(id, row, column),
-      commit: (row, column, text) => {
-        touch();
-        data.editCell(tab, row, column, { kind: "text", text });
-      },
-      setNull: (row, column) => {
-        touch();
-        data.editCell(tab, row, column, { kind: "null" });
-      },
-      setDefault: (row, column) => data.editCell(tab, row, column, { kind: "default" }),
-      toggleDelete: (rows) => {
-        touch();
-        data.toggleDelete(tab, rows);
-      },
-      loadFile: (row, column) => {
-        touch();
-        return data.loadCellFile(tab, row, column);
-      },
-    };
-  }, [view, page, keyColumns, tab]);
+  const editing = useGridEditing(tab, view);
 
   if (!view) return null;
   const locked = view.edits.changes > 0;
@@ -113,6 +83,43 @@ function ErrorBox({ text }: { text: string }) {
       {text}
     </p>
   );
+}
+
+/** Editing in the grid for the view `tab` (a Data tab or a query result),
+ *  where its table has a key. */
+export function useGridEditing(tab: string, view: DataState | undefined): GridEditing | undefined {
+  const page = view?.page;
+  const keyColumns = view?.key.state === "primary" ? view.key.columns : null;
+  return useMemo<GridEditing | undefined>(() => {
+    if (!view || !page || !keyColumns) return undefined;
+    const id = page.result.id;
+    const data = useData.getState();
+    // Working in a preview tab keeps it.
+    const touch = () => useTabs.getState().keep(view.owner ?? tab);
+    return {
+      rowCount: view.edits.rowCount,
+      version: view.version,
+      enabled: view.saving === null,
+      start: (row, column) => resultsApi.editStart(id, row, column),
+      commit: (row, column, text) => {
+        touch();
+        data.editCell(tab, row, column, { kind: "text", text });
+      },
+      setNull: (row, column) => {
+        touch();
+        data.editCell(tab, row, column, { kind: "null" });
+      },
+      setDefault: (row, column) => data.editCell(tab, row, column, { kind: "default" }),
+      toggleDelete: (rows) => {
+        touch();
+        data.toggleDelete(tab, rows);
+      },
+      loadFile: (row, column) => {
+        touch();
+        return data.loadCellFile(tab, row, column);
+      },
+    };
+  }, [view, page, keyColumns, tab]);
 }
 
 function Toolbar(props: { tab: string; view: DataState; locked: boolean; record: boolean; onRecord: (record: boolean) => void }) {
@@ -212,7 +219,7 @@ function Toolbar(props: { tab: string; view: DataState; locked: boolean; record:
 
 /** Editing: add and delete rows, save or discard, or why the table is
  *  read-only. */
-function EditBar({ tab, view, selectedRows }: { tab: string; view: DataState; selectedRows: () => number[] }) {
+export function EditBar({ tab, view, selectedRows }: { tab: string; view: DataState; selectedRows: () => number[] }) {
   const i18n = useI18n();
   const { t, tf } = i18n;
   const data = useData.getState();
@@ -234,6 +241,8 @@ function EditBar({ tab, view, selectedRows }: { tab: string; view: DataState; se
       return notice(t("edit.read_only_session"));
     case "failed":
       return notice(tf("edit.key_failed", { error: key.error }), true);
+    case "notInResult":
+      return notice(tf("edit.key_not_in_result", { columns: key.columns.join(", ") }));
   }
   const ready = view.page !== null && view.saving === null;
   const changes = view.edits.changes;
@@ -246,7 +255,7 @@ function EditBar({ tab, view, selectedRows }: { tab: string; view: DataState; se
           className="h-7 gap-1.5"
           disabled={!ready}
           onClick={() => {
-            useTabs.getState().keep(tab);
+            useTabs.getState().keep(view.owner ?? tab);
             data.addRow(tab);
           }}
         >
@@ -263,7 +272,7 @@ function EditBar({ tab, view, selectedRows }: { tab: string; view: DataState; se
               onClick={() => {
                 const rows = selectedRows();
                 if (rows.length === 0) return;
-                useTabs.getState().keep(tab);
+                useTabs.getState().keep(view.owner ?? tab);
                 data.toggleDelete(tab, rows);
               }}
             >
@@ -289,16 +298,21 @@ function EditBar({ tab, view, selectedRows }: { tab: string; view: DataState; se
         </Button>
         {view.saving !== null && <Loader2 className="size-3.5 animate-spin text-muted-foreground" />}
         {view.saved !== null && changes === 0 && !view.saveError && (
-          <span className="flex items-center gap-1 text-xs text-success">
+          <span
+            className="flex items-center gap-1 text-xs whitespace-nowrap text-success"
+            title={view.owner !== null ? t("edit.saved_result_hint") : undefined}
+          >
             <CircleCheck className="size-3.5" />
             {tf("edit.saved", { count: view.saved })}
           </span>
         )}
         <Tooltip>
           <TooltipTrigger asChild>
-            <span className="ml-auto flex cursor-help items-center gap-1 text-xs text-muted-foreground">
+            <span className="ml-auto flex cursor-help items-center gap-1 text-xs whitespace-nowrap text-muted-foreground">
               <KeyRound className="size-3.5" />
-              {tf("edit.key", { columns: key.columns.join(", ") })}
+              {view.owner !== null
+                ? tf("edit.result_key", { table: view.table, columns: key.columns.join(", ") })
+                : tf("edit.key", { columns: key.columns.join(", ") })}
             </span>
           </TooltipTrigger>
           <TooltipContent className="max-w-sm">{t("edit.how")}</TooltipContent>
@@ -329,7 +343,7 @@ function saveErrorText(error: SaveError, { tf }: I18n): string {
 }
 
 /** The statements before they run. */
-function PreviewDialog({ tab, view }: { tab: string; view: DataState }) {
+export function PreviewDialog({ tab, view }: { tab: string; view: DataState }) {
   const { t, tf } = useI18n();
   const statements = view.preview;
   const saving = view.saving !== null;

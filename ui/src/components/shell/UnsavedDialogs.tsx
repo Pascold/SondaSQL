@@ -19,10 +19,12 @@ import { isObjectDirty, useObjectEditor } from "@/stores/objectEditor";
 import { closeQueryTab, flushEditors, releaseEditors, saveFile } from "@/stores/editors";
 import { tabConn, useTabs } from "@/stores/tabs";
 
-/** Tabs whose unsaved changes would be lost by closing `ids`. */
-function tablesWithEdits(ids: string[]): string[] {
-  const { views } = useData.getState();
-  return ids.filter((id) => (views[id]?.edits.changes ?? 0) > 0).map((id) => views[id].table);
+/** Tables whose unsaved changes would be lost by closing the tabs `ids`:
+ *  in their Data tabs or in the results of their query tabs. */
+function tablesWithEdits(ids: string[]): { table: string; result: boolean }[] {
+  return Object.entries(useData.getState().views)
+    .filter(([id, view]) => (ids.includes(id) || (view.owner !== null && ids.includes(view.owner))) && view.edits.changes > 0)
+    .map(([, view]) => ({ table: view.table, result: view.owner !== null }));
 }
 
 /** Tables, views, routines and triggers with unsaved changes in their
@@ -39,15 +41,19 @@ function designsWithChanges(ids: string[]): string[] {
 
 /** Closes a tab, or asks first when it has unsaved changes. */
 export function closeTab(id: string) {
+  // The changes of its results first; then a query tab asks about its file.
+  const edited = tablesWithEdits([id]);
+  if (edited.length > 0) {
+    useApp.setState({ leaving: { kind: "tab", id, ...edited[0] } });
+    return;
+  }
   if (closeQueryTab(id)) return;
   const designs = designsWithChanges([id]);
   if (designs.length > 0) {
     useApp.setState({ leaving: { kind: "tab", id, table: designs[0], design: true } });
     return;
   }
-  const tables = tablesWithEdits([id]);
-  if (tables.length > 0) useApp.setState({ leaving: { kind: "tab", id, table: tables[0] } });
-  else useTabs.getState().close(id);
+  useTabs.getState().close(id);
 }
 
 /** Closes a connection with its tabs, or asks first when one of them has
@@ -60,7 +66,7 @@ export function disconnect(conn: number) {
   const tables = tablesWithEdits(ids);
   const designs = designsWithChanges(ids);
   if (tables.length > 0) {
-    useApp.setState({ leaving: { kind: "disconnect", conn, table: tables[0] } });
+    useApp.setState({ leaving: { kind: "disconnect", conn, ...tables[0] } });
   } else if (designs.length > 0) {
     useApp.setState({ leaving: { kind: "disconnect", conn, table: designs[0], design: true } });
   } else {
@@ -107,14 +113,16 @@ export function UnsavedDialogs() {
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>{tf("edit.unsaved_title", { table: leaving?.table ?? "" })}</AlertDialogTitle>
-            <AlertDialogDescription>{t(leaving?.design ? "design.unsaved_text" : "edit.unsaved_text")}</AlertDialogDescription>
+            <AlertDialogDescription>
+              {t(leaving?.design ? "design.unsaved_text" : leaving?.result ? "edit.unsaved_result_text" : "edit.unsaved_text")}
+            </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>{t("edit.stay")}</AlertDialogCancel>
             <AlertDialogAction
               variant="destructive"
               onClick={() => {
-                if (leaving?.kind === "tab") useTabs.getState().close(leaving.id);
+                if (leaving?.kind === "tab" && !closeQueryTab(leaving.id)) useTabs.getState().close(leaving.id);
                 else if (leaving?.kind === "disconnect") doDisconnect(leaving.conn);
                 stay();
               }}

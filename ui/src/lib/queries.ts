@@ -73,6 +73,8 @@ export const queriesApi = {
   complete: (conn: ConnId, database: string | null, text: string, cursor: number, explicit: boolean) =>
     invoke<Completions | null>("complete", { conn, database, text, cursor, explicit }),
   append: (text: string, sql: string) => invoke<string>("append_statement", { text, sql }),
+  /** True if a result of `sql` shows one row of its table per row. */
+  selectsOneTable: (driver: string, sql: string) => invoke<boolean>("selects_one_table", { driver, sql }),
   history: (filter: string) => invoke<[HistoryItem[], number]>("history_entries", { filter }),
   clearHistory: () => invoke<void>("history_clear"),
 };

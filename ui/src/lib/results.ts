@@ -10,6 +10,12 @@ export interface Column {
   typeName: string;
 }
 
+/** The table whose rows a result shows, if they can be edited by it. */
+export interface ResultSource {
+  database: string;
+  table: string;
+}
+
 export interface ResultInfo {
   id: ResultId;
   columns: Column[];
@@ -18,6 +24,7 @@ export interface ResultInfo {
   numeric: boolean[];
   /** A good starting width of each column, in characters. */
   widths: number[];
+  source: ResultSource | null;
 }
 
 export interface PageInfo {
@@ -181,6 +188,8 @@ export const resultsApi = {
     invoke<EditsSummary>("cell_load_file", { id, row, column }),
   toggleDelete: (id: ResultId, rows: number[]) => invoke<EditsSummary>("edit_toggle_delete", { id, rows }),
   discard: (id: ResultId) => invoke<EditsSummary>("edit_discard", { id }),
+  /** The saved changes go into the rows; the result as it is now. */
+  commit: (id: ResultId) => invoke<ResultInfo>("edit_commit", { id }),
   /** Where the next or previous cell with `text` is. */
   find: (id: ResultId, text: string, columns: number[], from: GridCell | null, backwards: boolean) =>
     invoke<FindResult>("result_find", { id, text, columns, from, backwards }),
