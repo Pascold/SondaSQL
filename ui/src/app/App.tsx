@@ -411,6 +411,7 @@ function Shell({ startup }: { startup: Startup }) {
                 onSelect={activate}
                 onClose={closeTab}
                 onKeep={(id) => useTabs.getState().keep(id)}
+                onNew={openQuery}
                 leading={
                   sidebarCollapsed && (
                     <Button

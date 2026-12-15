@@ -1,4 +1,4 @@
-import { X } from "lucide-react";
+import { Plus, X } from "lucide-react";
 import type { ReactNode } from "react";
 
 import { cn } from "@/lib/utils";
@@ -24,19 +24,22 @@ interface Props {
   onClose: (id: string) => void;
   /** Keeps a preview tab (double click). */
   onKeep: (id: string) => void;
+  /** Opens a new query tab (the plus after the tabs). */
+  onNew: () => void;
   /** Shown on the left of the bar, for example the button that opens the
    *  side panel again. */
   leading?: ReactNode;
 }
 
 /** Tabs of the main area: query editors, table data and structure. */
-export function TabBar({ tabs, active, onSelect, onClose, onKeep, leading }: Props) {
+export function TabBar({ tabs, active, onSelect, onClose, onKeep, onNew, leading }: Props) {
   const { t } = useI18n();
   const keys = useKeysLabels();
   return (
     <div className="flex h-9 shrink-0 items-stretch border-b bg-sidebar">
       {leading}
-      <div className="flex min-w-0 flex-1 items-stretch overflow-x-auto" role="tablist">
+      {/* The plus follows the last tab and stays in view when the tabs scroll. */}
+      <div className="flex min-w-0 items-stretch overflow-x-auto" role="tablist">
         {tabs.map((tab) => {
           const selected = tab.id === active;
           return (
@@ -83,6 +86,16 @@ export function TabBar({ tabs, active, onSelect, onClose, onKeep, leading }: Pro
           );
         })}
       </div>
+      <button
+        type="button"
+        title={withKeys(t("shell.new_query"), keys("query.new"))}
+        aria-label={t("shell.new_query")}
+        onClick={onNew}
+        className="m-1 grid size-7 shrink-0 place-items-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground"
+      >
+        <Plus className="size-4" />
+      </button>
+      <div className="flex-1" />
     </div>
   );
 }
