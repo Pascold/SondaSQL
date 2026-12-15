@@ -120,10 +120,14 @@ function Shell({ startup }: { startup: Startup }) {
   useEffect(
     () =>
       onWorkerEvent((event) => {
-        useConnections.getState().handle(event);
-        useData.getState().handle(event);
-        useQueries.getState().handle(event);
-        useStructure.getState().handle(event);
+        // Each store gets the event, also when another one fails on it.
+        for (const store of [useConnections, useData, useQueries, useStructure]) {
+          try {
+            store.getState().handle(event);
+          } catch (error) {
+            console.error("a worker event could not be handled", event.type, error);
+          }
+        }
         if (event.type === "connected" && "Ok" in event.result) {
           const opened = useConnections.getState().list.some((c) => c.id === event.conn);
           if (opened) {

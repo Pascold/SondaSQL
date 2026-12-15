@@ -105,6 +105,11 @@ interface QueryStore {
 
 const namesKey = (conn: ConnId, database: string) => `${conn}/${database}`;
 
+/** Events of runs whose plan has not come back yet: a quick statement can
+ *  be done before the answer of `run_query`. They are handled with the
+ *  plan. */
+const early = new Map<RequestId, WorkerEvent[]>();
+
 function release(run: QueryRun | null) {
   for (const result of rowsResults(run)) resultsApi.release(result.result.id);
 }
@@ -148,6 +153,7 @@ export const useQueries = create<QueryStore>((set, get) => {
       const session = connection?.name ?? "";
       const driver = connection?.driver ?? "";
       const request = requestId();
+      early.set(request, []);
       queriesApi
         .run({ conn: tab.conn, request, database: tab.database, session, driver, script: tab.text, mode, from, to })
         .then((plan) => {
@@ -170,7 +176,13 @@ export const useQueries = create<QueryStore>((set, get) => {
             },
           });
           if (plan.historyError) useApp.getState().setNotice({ text: plan.historyError });
-        }, showError);
+          const waiting = early.get(request) ?? [];
+          early.delete(request);
+          for (const event of waiting) get().handle(event);
+        }, (error) => {
+          early.delete(request);
+          showError(error);
+        });
     },
 
     cancel(id) {
@@ -213,6 +225,11 @@ export const useQueries = create<QueryStore>((set, get) => {
     },
 
     handle(event) {
+      const waiting = "request" in event ? early.get(event.request) : undefined;
+      if (waiting) {
+        waiting.push(event);
+        return;
+      }
       switch (event.type) {
         case "statement": {
           const entry = Object.entries(get().tabs).find(([, tab]) => tab.run?.request === event.request);

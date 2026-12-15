@@ -176,7 +176,14 @@ let listening: Promise<unknown> | null = null;
 /** Starts passing worker events to the handlers; once per page. */
 export function listenToWorker() {
   listening ??= listen<WorkerEvent>("worker", ({ payload }) => {
-    for (const handler of handlers) handler(payload);
+    // A handler that fails must not keep the others from their events.
+    for (const handler of handlers) {
+      try {
+        handler(payload);
+      } catch (error) {
+        console.error("a worker event could not be handled", payload.type, error);
+      }
+    }
   });
 }
 
