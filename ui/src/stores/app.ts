@@ -42,6 +42,8 @@ export interface ObjectExport {
   table?: string;
 }
 
+export type SettingsPage = "general" | "shortcuts";
+
 interface AppStore {
 
   leaving: Leaving | null;
@@ -49,6 +51,8 @@ interface AppStore {
   closingFile: { id: string; name: string } | null;
   /** The query history window. */
   historyOpen: boolean;
+  /** The page of the settings window that is open, if it is. */
+  settingsPage: SettingsPage | null;
 
   /** Quitting waits for an answer about unsaved changes. */
   quitAsked: boolean;
@@ -89,6 +93,7 @@ export const useApp = create<AppStore>((set) => ({
   leaving: null,
   closingFile: null,
   historyOpen: false,
+  settingsPage: null,
   quitAsked: false,
 
   notice: null,

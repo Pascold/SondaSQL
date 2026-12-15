@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 
 import { cn } from "@/lib/utils";
 import { useI18n } from "@/lib/i18n";
-import { shortcutLabel } from "@/lib/platform";
+import { useKeysLabels, withKeys } from "@/lib/keymap";
 
 export interface TabInfo {
   id: string;
@@ -32,6 +32,7 @@ interface Props {
 /** Tabs of the main area: query editors, table data and structure. */
 export function TabBar({ tabs, active, onSelect, onClose, onKeep, leading }: Props) {
   const { t } = useI18n();
+  const keys = useKeysLabels();
   return (
     <div className="flex h-9 shrink-0 items-stretch border-b bg-sidebar">
       {leading}
@@ -68,7 +69,7 @@ export function TabBar({ tabs, active, onSelect, onClose, onKeep, leading }: Pro
               {tab.modified && <span className="size-1.5 shrink-0 rounded-full bg-primary" aria-label={t("file.modified")} />}
               <button
                 type="button"
-                title={`${t("shell.close_tab")} (${shortcutLabel("Ctrl+W")})`}
+                title={withKeys(t("shell.close_tab"), keys("tab.close"))}
                 onMouseDown={(e) => e.stopPropagation()}
                 onClick={() => onClose(tab.id)}
                 className={cn(

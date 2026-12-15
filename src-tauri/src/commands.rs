@@ -132,6 +132,10 @@ pub struct Settings {
     /// A session opens the tabs it had the last time.
     #[serde(default)]
     pub restore_tabs: bool,
+    /// Keyboard shortcuts changed from their defaults (see
+    /// [`AppConfig::shortcuts`]).
+    #[serde(default)]
+    pub shortcuts: BTreeMap<String, String>,
     /// Smallest and largest page size, for the settings window.
     #[serde(default, skip_deserializing)]
     pub page_sizes: (u32, u32),
@@ -145,6 +149,7 @@ impl Settings {
             page_size: config.page_size,
             check_updates: config.check_updates,
             restore_tabs: config.restore_tabs,
+            shortcuts: config.shortcuts.clone(),
             page_sizes: config::PAGE_SIZES,
         }
     }
@@ -242,6 +247,11 @@ fn save(state: &AppState, settings: Settings) -> Result<Settings, String> {
     config.theme = settings.theme;
     config.check_updates = settings.check_updates;
     config.restore_tabs = settings.restore_tabs;
+    config.shortcuts = settings
+        .shortcuts
+        .into_iter()
+        .filter(|(id, keys)| config::valid_shortcut(id, keys))
+        .collect();
     config.page_size = settings
         .page_size
         .clamp(config::PAGE_SIZES.0, config::PAGE_SIZES.1);
@@ -271,6 +281,10 @@ mod tests {
                 page_size: 5,
                 check_updates: false,
                 restore_tabs: true,
+                shortcuts: BTreeMap::from([
+                    ("query.new".to_string(), "mod+shift+n".to_string()),
+                    ("Bad Id".to_string(), "f5".to_string()),
+                ]),
                 page_sizes: (0, 0),
             },
         )
@@ -282,6 +296,11 @@ mod tests {
         assert_eq!(stored.theme, Theme::Light);
         assert!(!stored.check_updates);
         assert!(stored.restore_tabs);
+        assert_eq!(
+            stored.shortcuts,
+            BTreeMap::from([("query.new".to_string(), "mod+shift+n".to_string())]),
+            "odd ids are not kept"
+        );
         assert_eq!(stored.sessions.len(), 1);
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -313,6 +332,27 @@ mod tests {
         assert_eq!(notice.key, "status.config_backup");
         assert_eq!(notice.args["backup"], "/data/config.toml.bak");
         assert!(notice.args["error"].contains("version 9"));
+    }
+
+    /// Every command of the keymap of the web view has its name in both
+    /// languages, as `shortcuts.<id with "_" for ".">`.
+    #[test]
+    fn commands_of_the_keymap_have_names() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ui/src/lib/keymap.ts");
+        let source = std::fs::read_to_string(path).unwrap();
+        let ids: Vec<&str> = source
+            .split("{ id: \"")
+            .skip(1)
+            .filter_map(|rest| rest.split('"').next())
+            .collect();
+        assert!(ids.len() > 20, "{ids:?}");
+        for language in [Language::En, Language::Pl] {
+            let texts = i18n::texts(language);
+            for id in &ids {
+                let key = format!("shortcuts.{}", id.replace('.', "_"));
+                assert!(texts.contains_key(key.as_str()), "{key} in {language:?}");
+            }
+        }
     }
 
     /// Every `t("…")` / `tf("…")` key used by the web view exists.

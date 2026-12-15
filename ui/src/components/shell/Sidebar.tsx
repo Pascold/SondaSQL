@@ -4,7 +4,7 @@ import { ObjectTree } from "@/components/tree/ObjectTree";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useI18n } from "@/lib/i18n";
-import { shortcutLabel } from "@/lib/platform";
+import { useKeysLabels, withKeys } from "@/lib/keymap";
 import { useApp } from "@/stores/app";
 import { useConnections } from "@/stores/connections";
 
@@ -15,6 +15,7 @@ interface Props {
 /** The left panel with the tree of open connections. */
 export function Sidebar({ onCollapse }: Props) {
   const { t } = useI18n();
+  const keys = useKeysLabels();
   const empty = useConnections((s) => s.list.length === 0);
   const openSessions = () => useApp.getState().setSessionManagerOpen(true);
   return (
@@ -24,10 +25,10 @@ export function Sidebar({ onCollapse }: Props) {
           {t("shell.connections")}
         </span>
         <div className="flex items-center">
-          <IconButton label={`${t("menu.sessions")} (${shortcutLabel("Ctrl+O")})`} onClick={openSessions}>
+          <IconButton label={withKeys(t("menu.sessions"), keys("sessions.open"))} onClick={openSessions}>
             <Plus className="size-4" />
           </IconButton>
-          <IconButton label={`${t("shell.toggle_sidebar")} (${shortcutLabel("Ctrl+B")})`} onClick={onCollapse}>
+          <IconButton label={withKeys(t("shell.toggle_sidebar"), keys("sidebar.toggle"))} onClick={onCollapse}>
             <PanelLeftClose className="size-4" />
           </IconButton>
         </div>

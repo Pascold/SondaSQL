@@ -24,6 +24,7 @@ import {
 import { tags } from "@lezer/highlight";
 import { useEffect, useRef } from "react";
 
+import { commandOf, eventKeys } from "@/lib/keymap";
 import type { RunMode } from "@/lib/queries";
 import { useDialect } from "./syntax";
 
@@ -166,16 +167,29 @@ export function SqlEditor(props: SqlEditorProps) {
     const state = EditorState.create({
       doc: latest.current.value,
       extensions: [
+        // The keys of the settings run and cancel, before the keys of the
+        // editor itself.
         Prec.highest(
-          keymap.of([
-            { key: "F9", run: run("all") },
-            { key: "Mod-F9", run: run("selection") },
-            { key: "Mod-Enter", run: run("current") },
-            { key: "Escape", run: () => latest.current.onCancel() },
-            // Like Enter, Tab takes the chosen name; without the list it indents.
-            { key: "Tab", run: acceptCompletion },
-          ]),
+          EditorView.domEventHandlers({
+            keydown: (event, target) => {
+              const command = commandOf(eventKeys(event), "query");
+              const done =
+                command === "query.run_all"
+                  ? run("all")(target)
+                  : command === "query.run_selection"
+                    ? run("selection")(target)
+                    : command === "query.run_current"
+                      ? run("current")(target)
+                      : command === "query.cancel"
+                        ? latest.current.onCancel()
+                        : false;
+              if (done) event.preventDefault();
+              return done;
+            },
+          }),
         ),
+        // Like Enter, Tab takes the chosen name; without the list it indents.
+        Prec.highest(keymap.of([{ key: "Tab", run: acceptCompletion }])),
         lineNumbers(),
         highlightActiveLineGutter(),
         highlightActiveLine(),

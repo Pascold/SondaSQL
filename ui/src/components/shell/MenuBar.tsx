@@ -16,7 +16,7 @@ import {
 } from "@/components/ui/menubar";
 import type { Language, Theme } from "@/lib/api";
 import { LANGUAGE_NAMES, useI18n } from "@/lib/i18n";
-import { shortcutLabel } from "@/lib/platform";
+import { useKeysLabels } from "@/lib/keymap";
 import { useApp } from "@/stores/app";
 
 export interface MenuActions {
@@ -57,6 +57,7 @@ const LANGUAGES: Language[] = ["en", "pl"];
  *  disabled until they work. */
 export function MenuBar({ theme, language, repositoryUrl, actions }: Props) {
   const { t } = useI18n();
+  const keys = useKeysLabels();
   const recentFiles = useApp((s) => s.recentFiles);
   const open = (url: string) => {
     openUrl(url).catch(() => {});
@@ -68,23 +69,23 @@ export function MenuBar({ theme, language, repositoryUrl, actions }: Props) {
         <MenubarContent>
           <MenubarItem onSelect={actions.openSessions}>
             {t("menu.sessions")}
-            <MenubarShortcut>{shortcutLabel("Ctrl+O")}</MenubarShortcut>
+            <MenubarShortcut>{keys("sessions.open")}</MenubarShortcut>
           </MenubarItem>
           <MenubarItem disabled={!actions.disconnect} onSelect={() => actions.disconnect?.()}>
             {t("menu.disconnect")}
           </MenubarItem>
           <MenubarItem disabled={!actions.refresh} onSelect={() => actions.refresh?.()}>
             {t("menu.refresh")}
-            <MenubarShortcut>F5</MenubarShortcut>
+            <MenubarShortcut>{keys("refresh")}</MenubarShortcut>
           </MenubarItem>
           <MenubarSeparator />
           <MenubarItem onSelect={actions.openQuery}>
             {t("menu.query")}
-            <MenubarShortcut>{shortcutLabel("Ctrl+T")}</MenubarShortcut>
+            <MenubarShortcut>{keys("query.new")}</MenubarShortcut>
           </MenubarItem>
           <MenubarItem onSelect={actions.openFile}>
             {t("file.open_menu")}
-            <MenubarShortcut>{shortcutLabel("Ctrl+Shift+O")}</MenubarShortcut>
+            <MenubarShortcut>{keys("file.open")}</MenubarShortcut>
           </MenubarItem>
           <MenubarSub>
             <MenubarSubTrigger disabled={recentFiles.length === 0}>{t("file.recent_menu")}</MenubarSubTrigger>
@@ -101,11 +102,11 @@ export function MenuBar({ theme, language, repositoryUrl, actions }: Props) {
           </MenubarSub>
           <MenubarItem disabled={!actions.saveFile} onSelect={() => actions.saveFile?.(false)}>
             {t("file.save_menu")}
-            <MenubarShortcut>{shortcutLabel("Ctrl+S")}</MenubarShortcut>
+            <MenubarShortcut>{keys("file.save")}</MenubarShortcut>
           </MenubarItem>
           <MenubarItem disabled={!actions.saveFile} onSelect={() => actions.saveFile?.(true)}>
             {t("file.save_as_menu")}
-            <MenubarShortcut>{shortcutLabel("Ctrl+Shift+S")}</MenubarShortcut>
+            <MenubarShortcut>{keys("file.save_as")}</MenubarShortcut>
           </MenubarItem>
           <MenubarItem disabled={!actions.importFile} onSelect={() => actions.importFile?.()}>
             {t("import.menu")}
@@ -113,18 +114,18 @@ export function MenuBar({ theme, language, repositoryUrl, actions }: Props) {
           <MenubarItem onSelect={actions.openHistory}>
             {t("history.menu")}
 
-            <MenubarShortcut>{shortcutLabel("Ctrl+H")}</MenubarShortcut>
+            <MenubarShortcut>{keys("history.open")}</MenubarShortcut>
           </MenubarItem>
           <MenubarItem onSelect={actions.openFavorites}>{t("favorites.menu")}</MenubarItem>
           <MenubarSeparator />
           <MenubarItem onSelect={actions.openSettings}>
             {t("menu.settings")}
-            <MenubarShortcut>{shortcutLabel("Ctrl+,")}</MenubarShortcut>
+            <MenubarShortcut>{keys("settings.open")}</MenubarShortcut>
           </MenubarItem>
           <MenubarSeparator />
           <MenubarItem onSelect={actions.quit}>
             {t("menu.quit")}
-            <MenubarShortcut>{shortcutLabel("Ctrl+Q")}</MenubarShortcut>
+            <MenubarShortcut>{keys("app.quit")}</MenubarShortcut>
           </MenubarItem>
         </MenubarContent>
       </MenubarMenu>
@@ -163,7 +164,7 @@ export function MenuBar({ theme, language, repositoryUrl, actions }: Props) {
           <MenubarSeparator />
           <MenubarItem onSelect={actions.toggleSidebar}>
             {t("shell.toggle_sidebar")}
-            <MenubarShortcut>{shortcutLabel("Ctrl+B")}</MenubarShortcut>
+            <MenubarShortcut>{keys("sidebar.toggle")}</MenubarShortcut>
           </MenubarItem>
         </MenubarContent>
       </MenubarMenu>

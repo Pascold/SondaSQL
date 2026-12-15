@@ -15,6 +15,9 @@ export interface Settings {
   checkUpdates: boolean;
   /** A session opens the tabs it had the last time. */
   restoreTabs: boolean;
+  /** Keyboard shortcuts changed from their defaults, by command id; ""
+   *  for none (see `lib/keymap.ts`). */
+  shortcuts: Record<string, string>;
   /** Smallest and largest page size. */
   pageSizes: [number, number];
 }

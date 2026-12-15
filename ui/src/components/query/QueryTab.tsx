@@ -9,7 +9,7 @@ import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/componen
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useI18n, type I18n } from "@/lib/i18n";
-import { shortcutLabel } from "@/lib/platform";
+import { useKeysLabels, withKeys } from "@/lib/keymap";
 import { queriesApi, type RunMode } from "@/lib/queries";
 import { cn } from "@/lib/utils";
 import { showError, useApp } from "@/stores/app";
@@ -30,6 +30,14 @@ const DEFAULT_DATABASE = "\u0000default";
 export function QueryTab({ id }: { id: string }) {
   const i18n = useI18n();
   const { t, tf } = i18n;
+  const keys = useKeysLabels();
+  const named = (id: Parameters<typeof keys>[0]) => keys(id) || t("shortcuts.none");
+  const runKeys = {
+    run_all: named("query.run_all"),
+    run_current: named("query.run_current"),
+    run_selection: named("query.run_selection"),
+    cancel: named("query.cancel"),
+  };
   const tab = useQueries((s) => s.tabs[id]);
   const connection = useConnections((s) => connectionOf(s.list, tab?.conn));
   const queries = useQueries.getState();
@@ -131,19 +139,19 @@ export function QueryTab({ id }: { id: string }) {
     <div className="flex h-full flex-col">
       {/* Run, cancel, database, history. */}
       <div className="flex h-10 shrink-0 items-center gap-1 border-b px-2">
-        <ToolButton label={`${t("query.run_all")} (F9)`} disabled={running} onClick={() => run("all")} primary>
+        <ToolButton label={withKeys(t("query.run_all"), keys("query.run_all"))} disabled={running} onClick={() => run("all")} primary>
           <Play className="size-3.5" />
           {t("query.run_all")}
         </ToolButton>
-        <ToolButton label={`${t("query.run_current")} (${shortcutLabel("Ctrl+Enter")})`} disabled={running} onClick={() => run("current")}>
+        <ToolButton label={withKeys(t("query.run_current"), keys("query.run_current"))} disabled={running} onClick={() => run("current")}>
           <TextCursorInput className="size-3.5" />
           <span className="hidden lg:inline">{t("query.run_current")}</span>
         </ToolButton>
-        <ToolButton label={`${t("query.run_selection")} (${shortcutLabel("Ctrl+F9")})`} disabled={running} onClick={() => run("selection")}>
+        <ToolButton label={withKeys(t("query.run_selection"), keys("query.run_selection"))} disabled={running} onClick={() => run("selection")}>
           <TextSelect className="size-3.5" />
           <span className="hidden lg:inline">{t("query.run_selection")}</span>
         </ToolButton>
-        <ToolButton label={`${t("query.explain_hint")} (${shortcutLabel("Ctrl+E")})`} disabled={running} onClick={() => run("explain")}>
+        <ToolButton label={withKeys(t("query.explain_hint"), keys("query.explain"))} disabled={running} onClick={() => run("explain")}>
           <ListTree className="size-3.5" />
           <span className="hidden xl:inline">{t("query.explain")}</span>
         </ToolButton>
@@ -169,7 +177,7 @@ export function QueryTab({ id }: { id: string }) {
             ))}
           </SelectContent>
         </Select>
-        <ToolButton label={`${t("history.open_hint")} (${shortcutLabel("Ctrl+H")})`} onClick={() => useApp.setState({ historyOpen: true })}>
+        <ToolButton label={withKeys(t("history.open_hint"), keys("history.open"))} onClick={() => useApp.setState({ historyOpen: true })}>
           <History className="size-3.5" />
           <span className="hidden xl:inline">{t("history.open")}</span>
         </ToolButton>
@@ -184,14 +192,14 @@ export function QueryTab({ id }: { id: string }) {
         >
           <StarPlus className="size-3.5" />
         </ToolButton>
-        <ToolButton label={`${t("format.hint")} (${shortcutLabel("Ctrl+Shift+F")})`} onClick={() => formatQuery(id)}>
+        <ToolButton label={withKeys(t("format.hint"), keys("query.format"))} onClick={() => formatQuery(id)}>
           <WandSparkles className="size-3.5" />
         </ToolButton>
         <div className="mx-1 h-4 w-px bg-border" />
-        <ToolButton label={`${t("file.open_hint")} (${shortcutLabel("Ctrl+Shift+O")})`} onClick={() => openFile(tab.conn, tab.database)}>
+        <ToolButton label={withKeys(t("file.open_hint"), keys("file.open"))} onClick={() => openFile(tab.conn, tab.database)}>
           <FolderOpen className="size-3.5" />
         </ToolButton>
-        <ToolButton label={`${t("file.save_hint")} (${shortcutLabel("Ctrl+S")})`} onClick={() => saveFile(id)}>
+        <ToolButton label={withKeys(t("file.save_hint"), keys("file.save"))} onClick={() => saveFile(id)}>
           <Save className="size-3.5" />
         </ToolButton>
         <span className="ml-auto truncate pl-2 text-xs text-muted-foreground">{connection?.session.name}</span>
@@ -207,7 +215,7 @@ export function QueryTab({ id }: { id: string }) {
             onCancel={() => queries.cancel(id)}
             complete={complete}
             errorMark={runState?.error ? { line: runState.error.line, key: runState.request } : null}
-            placeholder={t("query.hint")}
+            placeholder={tf("query.hint", runKeys)}
             phrases={phrases}
             autoFocus
           />
@@ -267,7 +275,7 @@ export function QueryTab({ id }: { id: string }) {
               ) : runState ? (
                 <Messages run={runState} i18n={i18n} />
               ) : (
-                <p className="p-4 text-xs text-muted-foreground">{t("query.shortcuts")}</p>
+                <p className="p-4 text-xs text-muted-foreground">{tf("query.shortcuts", runKeys)}</p>
               )}
             </div>
           </div>

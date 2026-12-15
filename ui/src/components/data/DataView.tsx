@@ -7,6 +7,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Input } from "@/components/ui/input";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useI18n, type I18n } from "@/lib/i18n";
+import { keysLabel, useKeymap } from "@/lib/keymap";
 import { resultsApi } from "@/lib/results";
 import { showError, useApp } from "@/stores/app";
 import { connectionOf, useConnections, type Node } from "@/stores/connections";
@@ -315,7 +316,7 @@ export function EditBar({ tab, view, selectedRows }: { tab: string; view: DataSt
                 : tf("edit.key", { columns: key.columns.join(", ") })}
             </span>
           </TooltipTrigger>
-          <TooltipContent className="max-w-sm">{t("edit.how")}</TooltipContent>
+          <TooltipContent className="max-w-sm">{tf("edit.how", { edit: keysLabel(useKeymap.getState().keymap["grid.edit"]) || t("shortcuts.none") })}</TooltipContent>
         </Tooltip>
       </div>
       {view.saveError && (
@@ -325,7 +326,7 @@ export function EditBar({ tab, view, selectedRows }: { tab: string; view: DataSt
   );
 }
 
-function saveErrorText(error: SaveError, { tf }: I18n): string {
+function saveErrorText(error: SaveError, { t, tf }: I18n): string {
   switch (error.kind) {
     case "text":
       return tf("edit.failed", { message: error.text });
@@ -336,7 +337,11 @@ function saveErrorText(error: SaveError, { tf }: I18n): string {
     case "edit": {
       const e = error.error;
       if (e.kind === "statement") return tf("edit.failed_statement", { number: e.detail.index + 1, message: e.detail.message });
-      if (e.kind === "rowCount") return tf("edit.failed_rows", { number: e.detail.index + 1, rows: e.detail.rows });
+      if (e.kind === "rowCount") return tf("edit.failed_rows", {
+        number: e.detail.index + 1,
+        rows: e.detail.rows,
+        refresh: keysLabel(useKeymap.getState().keymap.refresh) || t("shortcuts.none"),
+      });
       return tf("edit.failed", { message: e.detail });
     }
   }

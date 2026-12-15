@@ -57,6 +57,7 @@ import { ObjectTab } from "@/components/tabs/ObjectTab";
 import { Button } from "@/components/ui/button";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { useShortcuts } from "@/hooks/useShortcuts";
+import { keymapOf, useKeymap } from "@/lib/keymap";
 import { api, type Release, type Settings, type Startup } from "@/lib/api";
 import { filesApi } from "@/lib/files";
 import { I18nContext, makeI18n, type I18n } from "@/lib/i18n";
@@ -100,8 +101,9 @@ export function App() {
 function Shell({ startup }: { startup: Startup }) {
   const { app, dataFolder } = startup;
   const [settings, setSettings] = useState<Settings>(startup.settings);
+  useEffect(() => useKeymap.getState().set(keymapOf(settings.shortcuts)), [settings.shortcuts]);
   const [i18n, setI18n] = useState<I18n>(() => makeI18n(startup.texts.language, startup.texts.texts));
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const settingsPage = useApp((s) => s.settingsPage);
   const [aboutOpen, setAboutOpen] = useState(false);
   const notice = useApp((s) => s.notice);
   const setNotice = useApp((s) => s.setNotice);
@@ -313,7 +315,7 @@ function Shell({ startup }: { startup: Startup }) {
     openFavorites: () => useApp.setState({ favoritesOpen: true }),
     disconnect,
     refresh,
-    openSettings: () => setSettingsOpen(true),
+    openSettings: () => useApp.setState({ settingsPage: "general" }),
     openAbout: () => setAboutOpen(true),
     toggleSidebar,
     quit,
@@ -332,33 +334,35 @@ function Shell({ startup }: { startup: Startup }) {
     if (tab) activate(tab.id);
   };
 
-  useShortcuts({
-    "mod+,": actions.openSettings,
-    "mod+q": quit,
-    "mod+b": toggleSidebar,
-    "mod+o": actions.openSessions,
-    "mod+w": () => active && closeTab(active),
-    "mod+tab": () => switchTab(1),
-    "mod+shift+tab": () => switchTab(-1),
-    ...Object.fromEntries(
+  useShortcuts(
+    {
+      "settings.open": actions.openSettings,
+      "app.quit": quit,
+      "sidebar.toggle": toggleSidebar,
+      "sessions.open": actions.openSessions,
+      "tab.close": () => active && closeTab(active),
+      "tab.next": () => switchTab(1),
+      "tab.previous": () => switchTab(-1),
+      "query.new": openQuery,
+      "file.open": () => openSqlFile(),
+      "file.save": () => saveSqlFile?.(false),
+      "file.save_as": () => saveSqlFile?.(true),
+      "query.format": () => queryTab && formatQuery(queryTab),
+      "history.open": actions.openHistory,
+      refresh: () => refresh?.(),
+      // The editor handles these itself; here they work when the focus is
+      // elsewhere in a query tab.
+      "query.run_all": () => queryTab && useQueries.getState().run(queryTab, "all"),
+      "query.run_selection": () => queryTab && useQueries.getState().run(queryTab, "selection"),
+      "query.run_current": () => queryTab && useQueries.getState().run(queryTab, "current"),
+      "query.explain": () => queryTab && useQueries.getState().run(queryTab, "explain"),
+      "query.cancel": () => queryTab && useQueries.getState().cancel(queryTab),
+    },
+    Object.fromEntries(
       // Ctrl+1 to Ctrl+8 choose a tab, Ctrl+9 the last one, as in browsers.
       [1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => [`mod+${n}`, () => chooseTab(n === 9 ? tabs.length - 1 : n - 1)]),
     ),
-    "mod+t": openQuery,
-    "mod+shift+o": () => openSqlFile(),
-    "mod+s": () => saveSqlFile?.(false),
-    "mod+shift+f": () => queryTab && formatQuery(queryTab),
-    "mod+shift+s": () => saveSqlFile?.(true),
-    "mod+h": actions.openHistory,
-    f5: () => refresh?.(),
-    // The editor handles these itself; here they work when the focus is
-    // elsewhere in a query tab.
-    f9: () => queryTab && useQueries.getState().run(queryTab, "all"),
-    "mod+f9": () => queryTab && useQueries.getState().run(queryTab, "selection"),
-    "mod+enter": () => queryTab && useQueries.getState().run(queryTab, "current"),
-    "mod+e": () => queryTab && useQueries.getState().run(queryTab, "explain"),
-    escape: () => queryTab && useQueries.getState().cancel(queryTab),
-  });
+  );
 
   const queryTabs = useQueries((s) => s.tabs);
   const tabInfos: TabInfo[] = useMemo(
@@ -474,8 +478,8 @@ function Shell({ startup }: { startup: Startup }) {
       <UnsavedDialogs />
       <HistoryDialog />
       <SettingsDialog
-        open={settingsOpen}
-        onOpenChange={setSettingsOpen}
+        page={settingsPage}
+        onPage={(settingsPage) => useApp.setState({ settingsPage })}
         settings={settings}
         dataFolder={dataFolder}
         onChange={changeSettings}

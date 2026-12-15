@@ -18,7 +18,7 @@ import {
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
 import { useI18n } from "@/lib/i18n";
-import { hasCommandKey, shortcutLabel } from "@/lib/platform";
+import { commandOf, eventKeys, useKeysLabel, withKeys } from "@/lib/keymap";
 import { resultsApi, type CopyWhat, type FindResult, type GridCell, type ResultInfo, type Row } from "@/lib/results";
 import { cn } from "@/lib/utils";
 import type { SortOrder } from "@/lib/worker";
@@ -356,6 +356,12 @@ export function ResultGrid({ result, sort, firstRowNumber = 1, editing, onSelect
   // The right-click menu of a column name.
   const [menuColumn, setMenuColumn] = useState<number | null>(null);
 
+  const findKeys = useKeysLabel("grid.find");
+  const viewCellKeys = useKeysLabel("grid.view_cell");
+  const copyKeys = useKeysLabel("grid.copy");
+  const recordNextKeys = useKeysLabel("grid.record_next");
+  const recordPreviousKeys = useKeysLabel("grid.record_previous");
+
   // ---- One row as a list (record view) ----
   const recordRow = Math.min(Math.max(cell?.[0] ?? anchor ?? 0, 0), Math.max(rowCount - 1, 0));
   useEffect(() => {
@@ -444,31 +450,32 @@ export function ResultGrid({ result, sort, firstRowNumber = 1, editing, onSelect
             className="relative h-full overflow-auto font-mono text-[12px] outline-none"
             onKeyDown={(event) => {
               if (editor) return;
-              const command = hasCommandKey(event.nativeEvent);
-              if (command && event.key.toLowerCase() === "c") {
+              const keys = eventKeys(event.nativeEvent);
+              const command = commandOf(keys, "grid");
+              if (command === "grid.copy") {
                 event.preventDefault();
                 copySelection();
-              } else if (command && event.key.toLowerCase() === "f") {
+              } else if (command === "grid.find") {
                 event.preventDefault();
                 openFind();
-              } else if (event.key === "F3") {
+              } else if (command === "grid.find_next" || command === "grid.find_previous") {
                 event.preventDefault();
                 if (needle) {
                   setFinding(true);
-                  findNext(event.shiftKey);
+                  findNext(command === "grid.find_previous");
                 } else openFind();
               } else if (event.key === "Escape" && finding) {
                 event.preventDefault();
                 closeFind();
-              } else if (event.key === "Enter" && event.shiftKey && cell) {
+              } else if (command === "grid.view_cell" && cell) {
                 event.preventDefault();
                 setViewer(cell);
-              } else if ((event.key === "F2" || event.key === "Enter") && cell && editing) {
+              } else if ((command === "grid.edit" || keys === "enter") && cell && editing) {
                 event.preventDefault();
                 startEdit(cell[0], cell[1]);
-              } else if (record && (event.key === "PageDown" || event.key === "PageUp")) {
+              } else if (record && (command === "grid.record_next" || command === "grid.record_previous")) {
                 event.preventDefault();
-                showRecord(recordRow + (event.key === "PageDown" ? 1 : -1));
+                showRecord(recordRow + (command === "grid.record_next" ? 1 : -1));
               }
             }}
           >
@@ -478,7 +485,7 @@ export function ResultGrid({ result, sort, firstRowNumber = 1, editing, onSelect
                 <div className="sticky top-0 z-20 flex h-7 items-center gap-1 border-b bg-sidebar px-2 text-xs">
                   <button
                     type="button"
-                    title={`${t("grid.record_previous")} (PageUp)`}
+                    title={withKeys(t("grid.record_previous"), recordPreviousKeys)}
                     disabled={recordRow <= 0}
                     onClick={() => showRecord(recordRow - 1)}
                     className="grid size-6 place-items-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40"
@@ -487,7 +494,7 @@ export function ResultGrid({ result, sort, firstRowNumber = 1, editing, onSelect
                   </button>
                   <button
                     type="button"
-                    title={`${t("grid.record_next")} (PageDown)`}
+                    title={withKeys(t("grid.record_next"), recordNextKeys)}
                     disabled={recordRow >= rowCount - 1}
                     onClick={() => showRecord(recordRow + 1)}
                     className="grid size-6 place-items-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40"
@@ -713,14 +720,14 @@ export function ResultGrid({ result, sort, firstRowNumber = 1, editing, onSelect
               <ContextMenuItem onSelect={() => setColumnsOpen(true)}>{t("grid.columns")}</ContextMenuItem>
               <ContextMenuItem onSelect={openFind}>
                 {t("grid.find")}
-                <ContextMenuShortcut>{shortcutLabel("Ctrl+F")}</ContextMenuShortcut>
+                <ContextMenuShortcut>{findKeys}</ContextMenuShortcut>
               </ContextMenuItem>
             </>
           ) : (
             <>
               <ContextMenuItem disabled={!cell} onSelect={() => cell && setViewer(cell)}>
                 {t("cell.open")}
-                <ContextMenuShortcut>{shortcutLabel("Shift+Enter")}</ContextMenuShortcut>
+                <ContextMenuShortcut>{viewCellKeys}</ContextMenuShortcut>
               </ContextMenuItem>
               <ContextMenuSeparator />
               {editing && (
@@ -789,7 +796,7 @@ export function ResultGrid({ result, sort, firstRowNumber = 1, editing, onSelect
                 onSelect={() => cell && copy({ kind: "cell", row: cell[0], column: cell[1] })}
               >
                 {t("data.copy_value")}
-                {copiesCell && <ContextMenuShortcut>{shortcutLabel("Ctrl+C")}</ContextMenuShortcut>}
+                {copiesCell && copyKeys && <ContextMenuShortcut>{copyKeys}</ContextMenuShortcut>}
               </ContextMenuItem>
               <ContextMenuItem
                 disabled={menuRow === null || !loaded(menuRow)}
@@ -802,7 +809,7 @@ export function ResultGrid({ result, sort, firstRowNumber = 1, editing, onSelect
                 onSelect={() => copy({ kind: "rows", rows: [...selected].filter(loaded).sort((a, b) => a - b) })}
               >
                 {t("data.copy_selection")}
-                {!copiesCell && selected.size > 0 && <ContextMenuShortcut>{shortcutLabel("Ctrl+C")}</ContextMenuShortcut>}
+                {!copiesCell && selected.size > 0 && copyKeys && <ContextMenuShortcut>{copyKeys}</ContextMenuShortcut>}
               </ContextMenuItem>
               <ContextMenuItem disabled={result.rowCount === 0} onSelect={() => copy({ kind: "all" })}>
                 {t("data.copy_all")}
@@ -810,7 +817,7 @@ export function ResultGrid({ result, sort, firstRowNumber = 1, editing, onSelect
               <ContextMenuSeparator />
               <ContextMenuItem onSelect={openFind}>
                 {t("grid.find")}
-                <ContextMenuShortcut>{shortcutLabel("Ctrl+F")}</ContextMenuShortcut>
+                <ContextMenuShortcut>{findKeys}</ContextMenuShortcut>
               </ContextMenuItem>
               <ContextMenuItem onSelect={() => setColumnsOpen(true)}>{t("grid.columns")}</ContextMenuItem>
             </>

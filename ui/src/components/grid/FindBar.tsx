@@ -2,6 +2,7 @@ import { ChevronDown, ChevronUp, Search, X } from "lucide-react";
 import { useEffect, useRef } from "react";
 
 import { useI18n } from "@/lib/i18n";
+import { commandOf, eventKeys, useKeysLabel, withKeys } from "@/lib/keymap";
 import type { FindResult } from "@/lib/results";
 import { cn } from "@/lib/utils";
 
@@ -20,6 +21,8 @@ interface Props {
 export function FindBar({ text, found, focusKey, onText, onNext, onClose }: Props) {
   const { t, tf } = useI18n();
   const input = useRef<HTMLInputElement>(null);
+  const nextKeys = useKeysLabel("grid.find_next");
+  const previousKeys = useKeysLabel("grid.find_previous");
   useEffect(() => {
     input.current?.focus();
     input.current?.select();
@@ -40,9 +43,11 @@ export function FindBar({ text, found, focusKey, onText, onNext, onClose }: Prop
         aria-label={t("grid.find_hint")}
         onChange={(e) => onText(e.target.value)}
         onKeyDown={(e) => {
-          if (e.key === "Enter" || e.key === "F3") {
+          // Enter and Shift+Enter always; the keys of the settings too.
+          const command = commandOf(eventKeys(e.nativeEvent), "grid");
+          if (e.key === "Enter" || command === "grid.find_next" || command === "grid.find_previous") {
             e.preventDefault();
-            onNext(e.shiftKey);
+            onNext(e.key === "Enter" ? e.shiftKey : command === "grid.find_previous");
           } else if (e.key === "Escape") {
             e.preventDefault();
             onClose();
@@ -62,7 +67,7 @@ export function FindBar({ text, found, focusKey, onText, onNext, onClose }: Prop
       </span>
       <button
         type="button"
-        title={`${t("grid.find_previous")} (Shift+Enter)`}
+        title={withKeys(t("grid.find_previous"), ["Shift+Enter", previousKeys].filter(Boolean).join(", "))}
         disabled={!found || found.count === 0}
         onClick={() => onNext(true)}
         className="grid size-6 place-items-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40"
@@ -71,7 +76,7 @@ export function FindBar({ text, found, focusKey, onText, onNext, onClose }: Prop
       </button>
       <button
         type="button"
-        title={`${t("grid.find_next")} (Enter, F3)`}
+        title={withKeys(t("grid.find_next"), ["Enter", nextKeys].filter(Boolean).join(", "))}
         disabled={!found || found.count === 0}
         onClick={() => onNext(false)}
         className="grid size-6 place-items-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40"

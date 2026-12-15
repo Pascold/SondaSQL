@@ -651,6 +651,11 @@ pub struct AppConfig {
     /// How often each session connected, by session id.
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub session_stats: std::collections::BTreeMap<String, SessionStats>,
+    /// Keyboard shortcuts changed from their defaults: the id of a command
+    /// and its keys, such as `"query.new" = "mod+shift+n"`. Empty keys
+    /// mean the command has no shortcut.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub shortcuts: std::collections::BTreeMap<String, String>,
 }
 
 impl Default for AppConfig {
@@ -665,8 +670,21 @@ impl Default for AppConfig {
             recent_files: Vec::new(),
             sessions: Vec::new(),
             session_stats: Default::default(),
+            shortcuts: Default::default(),
         }
     }
+}
+
+/// True if `id` and `keys` can be a changed shortcut: an id such as
+/// `query.new` and keys such as `mod+shift+n` or none. The web view
+/// knows the commands; this only keeps odd text out of the file.
+pub fn valid_shortcut(id: &str, keys: &str) -> bool {
+    let id_ok = !id.is_empty()
+        && id.len() <= 64
+        && id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '_');
+    id_ok && keys.chars().count() <= 40 && !keys.chars().any(char::is_control)
 }
 
 impl AppConfig {
@@ -987,6 +1005,39 @@ theme = \"light\"
         assert_eq!(config.language, None);
         assert_eq!(config.config_version, CONFIG_VERSION);
         assert!(!config.to_toml().unwrap().contains("future_option"));
+    }
+
+    #[test]
+    fn shortcuts_are_stored_when_changed() {
+        assert!(!AppConfig::default()
+            .to_toml()
+            .unwrap()
+            .contains("shortcuts"));
+        let mut config = AppConfig::default();
+        config.sessions.push(Session {
+            id: "abc".into(),
+            ..Session::default()
+        });
+        config
+            .shortcuts
+            .insert("query.new".into(), "mod+shift+n".into());
+        config
+            .shortcuts
+            .insert("query.explain".into(), String::new());
+        let text = config.to_toml().unwrap();
+        assert!(text.contains("\"query.new\" = \"mod+shift+n\""), "{text}");
+        assert_eq!(AppConfig::from_toml(&text).unwrap(), config);
+    }
+
+    #[test]
+    fn valid_shortcuts() {
+        assert!(valid_shortcut("query.new", "mod+shift+n"));
+        assert!(valid_shortcut("grid.find_next", ""));
+        assert!(valid_shortcut("tab.close", "mod+,"));
+        assert!(!valid_shortcut("", "f5"));
+        assert!(!valid_shortcut("Query New", "f5"));
+        assert!(!valid_shortcut("query.new", "mod+\n"));
+        assert!(!valid_shortcut("query.new", &"a".repeat(41)));
     }
 
     #[test]
