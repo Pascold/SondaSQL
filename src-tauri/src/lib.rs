@@ -81,6 +81,7 @@ pub fn run() {
             sessions::worker_send,
             results::result_rows,
             results::result_copy,
+            results::result_find,
             results::filter_by_cell,
             results::release_result,
             results::export_text,

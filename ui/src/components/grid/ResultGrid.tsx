@@ -1,6 +1,12 @@
-import { getCoreRowModel, useReactTable, type ColumnDef, type ColumnSizingState } from "@tanstack/react-table";
+import {
+  getCoreRowModel,
+  useReactTable,
+  type ColumnDef,
+  type ColumnSizingState,
+  type VisibilityState,
+} from "@tanstack/react-table";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { ArrowDown, ArrowUp } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronDown, ChevronUp } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
@@ -13,12 +19,15 @@ import {
 } from "@/components/ui/context-menu";
 import { useI18n } from "@/lib/i18n";
 import { hasCommandKey, shortcutLabel } from "@/lib/platform";
-import { resultsApi, type CopyWhat, type ResultInfo, type Row } from "@/lib/results";
+import { resultsApi, type CopyWhat, type FindResult, type GridCell, type ResultInfo, type Row } from "@/lib/results";
 import { cn } from "@/lib/utils";
 import type { SortOrder } from "@/lib/worker";
 import { showError } from "@/stores/app";
 
 import { CellViewer } from "./CellViewer";
+import { ColumnsDialog } from "./ColumnsDialog";
+import { FindBar } from "./FindBar";
+import { loadLayout, moveColumn, saveLayout, type ColumnLayout } from "./gridLayout";
 
 /** Rows fetched from the Rust side at once. */
 const CHUNK = 200;
@@ -54,6 +63,11 @@ interface Props {
   onSelectRows?: (rows: number[]) => void;
   /** Filters the table by the value of a loaded cell (Data tab). */
   onFilter?: (row: number, column: number, kind: "equal" | "notEqual") => void;
+  /** Where the order and the hidden columns are kept, such as the table
+   *  of a Data tab; without it they last as long as the grid. */
+  layoutKey?: string;
+  /** One row at a time, as a list of its columns and values. */
+  record?: boolean;
 }
 
 interface Editor {
@@ -62,10 +76,19 @@ interface Editor {
   text: string;
 }
 
+/** A column name being dragged to another place. */
+interface Drag {
+  id: string;
+  startX: number;
+  moved: boolean;
+  /** The column it goes before; `null` for the end. */
+  before: string | null;
+}
+
 /** Rows of a result, drawn only where they are visible: tens of thousands
  *  of rows scroll smoothly. The parent gives it a new `key` per result. */
-export function ResultGrid({ result, sort, firstRowNumber = 1, editing, onSelectRows, onFilter }: Props) {
-  const { t } = useI18n();
+export function ResultGrid({ result, sort, firstRowNumber = 1, editing, onSelectRows, onFilter, layoutKey, record = false }: Props) {
+  const { t, tf } = useI18n();
   const scrollRef = useRef<HTMLDivElement>(null);
   const rowCount = editing?.rowCount ?? result.rowCount;
   const rows = useRows(result.id, rowCount, editing?.version ?? 0);
@@ -82,6 +105,19 @@ export function ResultGrid({ result, sort, firstRowNumber = 1, editing, onSelect
     const rows = selected.size > 0 ? [...selected].sort((a, b) => a - b) : cell ? [cell[0]] : [];
     onSelectRows?.(rows);
   }, [selected, cell, onSelectRows]);
+
+  // Which columns show, in what order; kept for the table.
+  const names = useMemo(() => result.columns.map((c) => c.name), [result]);
+  const [layout, setLayoutState] = useState<ColumnLayout>(() => loadLayout(layoutKey, names));
+  const setLayout = (next: ColumnLayout) => {
+    setLayoutState(next);
+    saveLayout(layoutKey, names, next);
+  };
+  const [columnsOpen, setColumnsOpen] = useState(false);
+  const visibility = useMemo<VisibilityState>(
+    () => Object.fromEntries([...layout.hidden].map((id) => [id, false])),
+    [layout.hidden],
+  );
 
   const clickRow = (row: number, event: React.MouseEvent) => {
     setCell(null);
@@ -180,7 +216,7 @@ export function ResultGrid({ result, sort, firstRowNumber = 1, editing, onSelect
   const table = useReactTable({
     data,
     columns,
-    state: { columnSizing: sizing },
+    state: { columnSizing: sizing, columnOrder: layout.order, columnVisibility: visibility },
     onColumnSizingChange: setSizing,
     columnResizeMode: "onChange",
     getCoreRowModel: getCoreRowModel(),
@@ -203,7 +239,7 @@ export function ResultGrid({ result, sort, firstRowNumber = 1, editing, onSelect
     if (rowCount > previousCount.current && editing) {
       const row = rowCount - 1;
       virtualizer.scrollToIndex(row);
-      selectCell(row, 0);
+      selectCell(row, Number(layout.order.find((id) => !layout.hidden.has(id)) ?? 0));
     }
     previousCount.current = rowCount;
   }, [rowCount]);
@@ -211,13 +247,170 @@ export function ResultGrid({ result, sort, firstRowNumber = 1, editing, onSelect
   const numberWidth = Math.max(44, String(firstRowNumber + rowCount).length * 8 + 20);
   const headers = table.getHeaderGroups()[0].headers;
   const totalWidth = numberWidth + table.getTotalSize();
+  /** The indexes of the shown columns, in their order. */
+  const shown = headers.map((header) => Number(header.column.id));
+
+  // ---- Finding text (Ctrl+F) ----
+  const [finding, setFinding] = useState(false);
+  const [needle, setNeedle] = useState("");
+  const [found, setFound] = useState<FindResult | null>(null);
+  const [focusKey, setFocusKey] = useState(0);
+  const lowerNeedle = finding ? needle.toLowerCase() : "";
+  const shownKey = shown.join(",");
+
+  /** Selects a found cell and scrolls to it. */
+  const goTo = (at: GridCell) => {
+    const column = shown[at.column];
+    if (column === undefined) return;
+    selectCell(at.row, column);
+    if (!record) virtualizer.scrollToIndex(at.row, { align: "auto" });
+    const scroller = scrollRef.current;
+    if (!scroller || record) return;
+    let left = numberWidth;
+    for (const header of headers.slice(0, at.column)) left += header.getSize();
+    const width = headers[at.column]?.getSize() ?? 0;
+    if (left - numberWidth < scroller.scrollLeft) scroller.scrollLeft = left - numberWidth;
+    else if (left + width > scroller.scrollLeft + scroller.clientWidth) scroller.scrollLeft = left + width - scroller.clientWidth;
+  };
+
+  /** Where the next search starts: the selected cell among the shown. */
+  const findFrom = (): GridCell | null => {
+    if (!cell) return null;
+    const place = shown.indexOf(cell[1]);
+    return place < 0 ? null : { row: cell[0], column: place };
+  };
+
+  const findNext = (backwards: boolean) => {
+    if (!needle) return;
+    resultsApi.find(result.id, needle, shown, findFrom(), backwards).then((answer) => {
+      setFound(answer);
+      if (answer.found) goTo(answer.found);
+    }, showError);
+  };
+
+  // While typing: the first match from the top, a moment after the last key.
+  // Opening the bar again with the same text keeps the shown match.
+  const searched = useRef("");
+  useEffect(() => {
+    if (!finding) return;
+    const query = `${result.id}/${shownKey}/${needle}`;
+    if (query === searched.current) return;
+    searched.current = query;
+    if (!needle) {
+      setFound(null);
+      return;
+    }
+    const timer = setTimeout(() => {
+      resultsApi.find(result.id, needle, shown, null, false).then((answer) => {
+        setFound(answer);
+        if (answer.found) goTo(answer.found);
+      }, showError);
+    }, 150);
+    return () => clearTimeout(timer);
+    // `shown` and `goTo` follow `shownKey` and the result.
+  }, [finding, needle, result.id, shownKey]);
+
+  // Changed rows count again; the shown match stays.
+  useEffect(() => {
+    if (!finding || !needle) return;
+    resultsApi.find(result.id, needle, shown, null, false).then(
+      (answer) => setFound((old) => (old ? { ...old, count: answer.count, number: Math.min(old.number, answer.count) } : answer)),
+      () => {},
+    );
+  }, [editing?.version]);
+
+  const openFind = () => {
+    setFinding(true);
+    setFocusKey((k) => k + 1);
+  };
+  const closeFind = () => {
+    setFinding(false);
+    scrollRef.current?.focus();
+  };
+
+  /** True if the text of a cell holds what is searched. */
+  const matches = (value: string | null | undefined) => lowerNeedle !== "" && value != null && value.toLowerCase().includes(lowerNeedle);
+
+  // ---- Moving columns by their names ----
+  const [drag, setDrag] = useState<Drag | null>(null);
+  const headerCells = useRef(new Map<string, HTMLDivElement>());
+  const dragged = useRef(false);
+
+  const dragTo = (x: number): string | null => {
+    for (const header of headers) {
+      const element = headerCells.current.get(header.column.id);
+      if (!element) continue;
+      const box = element.getBoundingClientRect();
+      if (x < box.left + box.width / 2) return header.column.id;
+    }
+    return null;
+  };
+
+  const hideColumn = (column: number) => {
+    const id = String(column);
+    if (headers.length <= 1) return;
+    setLayout({ ...layout, hidden: new Set([...layout.hidden, id]) });
+    if (cell?.[1] === column) setCell(null);
+  };
+
+  // The right-click menu of a column name.
+  const [menuColumn, setMenuColumn] = useState<number | null>(null);
+
+  // ---- One row as a list (record view) ----
+  const recordRow = Math.min(Math.max(cell?.[0] ?? anchor ?? 0, 0), Math.max(rowCount - 1, 0));
+  useEffect(() => {
+    if (record && rowCount > 0) rows.need(recordRow, recordRow);
+  }, [record, rows, recordRow, rowCount]);
+  // The toggle keeps the focus, so PageDown and PageUp would go nowhere.
+  const shownRecord = useRef(record);
+  useEffect(() => {
+    if (shownRecord.current === record) return;
+    shownRecord.current = record;
+    scrollRef.current?.focus({ preventScroll: true });
+  }, [record]);
+  const showRecord = (row: number) => {
+    if (row < 0 || row >= rowCount) return;
+    const column = cell?.[1] ?? shown[0] ?? 0;
+    setSelected(new Set([row]));
+    setAnchor(row);
+    setCell([row, column]);
+  };
 
   const menuRow = cell?.[0] ?? anchor;
   const menuValues = menuRow !== null ? rows.get(menuRow) : undefined;
   const menuChanged = cell !== null && (menuValues?.changed?.includes(cell[1]) ?? false);
 
+  /** A cell's value as the grid and the record view show it. */
+  const valueOf = (row: Row | undefined, column: number, editingHere: boolean, wrap = false) => {
+    const value = row?.cells[column];
+    const isDefault = row?.defaults?.includes(column) ?? false;
+    if (editingHere && editor) {
+      return (
+        <input
+          autoFocus
+          value={editor.text}
+          spellCheck={false}
+          onChange={(e) => setEditor({ ...editor, text: e.target.value })}
+          onBlur={() => finishEdit(true)}
+          onKeyDown={(e) => {
+            e.stopPropagation();
+            if (e.key === "Enter") finishEdit(true);
+            else if (e.key === "Escape") finishEdit(false);
+          }}
+          className="h-full w-full bg-background px-2 font-mono text-[12px] outline-2 -outline-offset-2 outline-primary"
+        />
+      );
+    }
+    if (row === undefined) return <span className="h-2 w-3/5 rounded bg-muted" />;
+    if (isDefault) return <span className="font-sans text-[11px] text-null italic">DEFAULT</span>;
+    if (value === null || value === undefined) return <span className="font-sans text-[11px] text-null italic">NULL</span>;
+    return <span className={wrap ? "break-all whitespace-pre-wrap" : "truncate"}>{value}</span>;
+  };
+
+  const record_ = record ? rows.get(recordRow) : undefined;
+
   return (
-    <>
+    <div className="relative h-full">
       {viewer && (
         <CellViewer
           resultId={result.id}
@@ -230,6 +423,19 @@ export function ResultGrid({ result, sort, firstRowNumber = 1, editing, onSelect
           }}
         />
       )}
+      <ColumnsDialog
+        open={columnsOpen}
+        columns={result.columns}
+        layout={layout}
+        onChange={setLayout}
+        onClose={() => {
+          setColumnsOpen(false);
+          scrollRef.current?.focus();
+        }}
+      />
+      {finding && (
+        <FindBar text={needle} found={found} focusKey={focusKey} onText={setNeedle} onNext={findNext} onClose={closeFind} />
+      )}
       <ContextMenu>
         <ContextMenuTrigger asChild>
           <div
@@ -238,250 +444,380 @@ export function ResultGrid({ result, sort, firstRowNumber = 1, editing, onSelect
             className="relative h-full overflow-auto font-mono text-[12px] outline-none"
             onKeyDown={(event) => {
               if (editor) return;
-              if (hasCommandKey(event.nativeEvent) && event.key.toLowerCase() === "c") {
+              const command = hasCommandKey(event.nativeEvent);
+              if (command && event.key.toLowerCase() === "c") {
                 event.preventDefault();
                 copySelection();
+              } else if (command && event.key.toLowerCase() === "f") {
+                event.preventDefault();
+                openFind();
+              } else if (event.key === "F3") {
+                event.preventDefault();
+                if (needle) {
+                  setFinding(true);
+                  findNext(event.shiftKey);
+                } else openFind();
+              } else if (event.key === "Escape" && finding) {
+                event.preventDefault();
+                closeFind();
               } else if (event.key === "Enter" && event.shiftKey && cell) {
                 event.preventDefault();
                 setViewer(cell);
               } else if ((event.key === "F2" || event.key === "Enter") && cell && editing) {
                 event.preventDefault();
                 startEdit(cell[0], cell[1]);
+              } else if (record && (event.key === "PageDown" || event.key === "PageUp")) {
+                event.preventDefault();
+                showRecord(recordRow + (event.key === "PageDown" ? 1 : -1));
               }
             }}
           >
-            <div style={{ width: totalWidth, minWidth: "100%" }}>
-              {/* Column names. */}
-              <div className="sticky top-0 z-20 flex h-7 border-b bg-sidebar font-sans text-xs font-medium">
-                <div className="sticky left-0 z-10 shrink-0 border-r bg-sidebar" style={{ width: numberWidth }} />
-                {headers.map((header) => {
-                  const column = result.columns[Number(header.column.id)];
-                  const order = sort?.order?.column === column.name ? sort.order : null;
-                  return (
-                    <div
-                      key={header.id}
-                      className="relative flex shrink-0 items-center border-r"
-                      style={{ width: header.getSize() }}
-                    >
-                      <button
-                        type="button"
-                        disabled={!sort || sort.disabled}
-                        title={`${column.typeName}${sort ? ` – ${t("data.sort_hint")}` : ""}`}
-                        onClick={() => sort?.onSort(column.name)}
-                        className="flex h-full min-w-0 flex-1 items-center gap-1 px-2 text-left enabled:hover:bg-accent/60"
-                      >
-                        <span className="truncate">{column.name}</span>
-                        {order &&
-                          (order.descending ? (
-                            <ArrowDown className="size-3 shrink-0 text-primary" />
-                          ) : (
-                            <ArrowUp className="size-3 shrink-0 text-primary" />
-                          ))}
-                      </button>
-                      <div
-                        onMouseDown={header.getResizeHandler()}
-                        onDoubleClick={() => header.column.resetSize()}
-                        className={cn(
-                          "absolute top-0 right-0 z-10 h-full w-1.5 translate-x-1/2 cursor-col-resize",
-                          header.column.getIsResizing() ? "bg-primary" : "hover:bg-primary/50",
-                        )}
-                      />
-                    </div>
-                  );
-                })}
-              </div>
-
-              {/* Rows. */}
-              <div className="relative" style={{ height: virtualizer.getTotalSize() }}>
-                {items.map((item) => {
-                  const index = item.index;
-                  const row = rows.get(index);
-                  const rowSelected = selected.has(index);
-                  const state = row?.state ?? "loaded";
-                  return (
-                    <div
-                      key={item.key}
-                      className={cn(
-                        "absolute left-0 flex w-full border-b border-border/60",
-                        state === "deleted" && "bg-destructive/12 text-muted-foreground line-through",
-                        state === "new" && "bg-success/10",
-                        rowSelected ? "bg-primary/15" : state === "loaded" && index % 2 === 1 && "bg-muted/30",
-                      )}
-                      style={{ height: ROW_HEIGHT, transform: `translateY(${item.start}px)` }}
-                    >
-                      <div
-                        onMouseDown={(event) => {
-                          if (event.button === 0) clickRow(index, event);
-                        }}
-                        onContextMenu={() => {
-                          if (!selected.has(index)) {
-                            setSelected(new Set([index]));
-                            setAnchor(index);
-                            setCell(null);
-                          }
-                        }}
-                        className={cn(
-                          "sticky left-0 z-10 flex shrink-0 cursor-default items-center justify-end border-r px-2 font-sans text-[11px] text-muted-foreground tabular-nums no-underline",
-                          rowSelected ? "bg-primary/25 text-foreground" : "bg-sidebar",
-                        )}
-                        style={{ width: numberWidth }}
-                      >
-                        {state === "new" ? "+" : firstRowNumber + index}
-                      </div>
-                      {headers.map((header) => {
-                        const column = Number(header.column.id);
-                        const value = row?.cells[column];
-                        const isCell = cell?.[0] === index && cell[1] === column;
-                        const isDefault = row?.defaults?.includes(column) ?? false;
-                        const changed = row?.changed?.includes(column) ?? false;
-                        const editingHere = editor?.row === index && editor.column === column;
-                        return (
+            {record ? (
+              <div className="min-w-full font-sans">
+                {/* The row shown, and the way to the others. */}
+                <div className="sticky top-0 z-20 flex h-7 items-center gap-1 border-b bg-sidebar px-2 text-xs">
+                  <button
+                    type="button"
+                    title={`${t("grid.record_previous")} (PageUp)`}
+                    disabled={recordRow <= 0}
+                    onClick={() => showRecord(recordRow - 1)}
+                    className="grid size-6 place-items-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40"
+                  >
+                    <ChevronUp className="size-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    title={`${t("grid.record_next")} (PageDown)`}
+                    disabled={recordRow >= rowCount - 1}
+                    onClick={() => showRecord(recordRow + 1)}
+                    className="grid size-6 place-items-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40"
+                  >
+                    <ChevronDown className="size-3.5" />
+                  </button>
+                  <span className="text-muted-foreground tabular-nums">
+                    {rowCount === 0
+                      ? t("data.no_rows")
+                      : record_?.state === "new"
+                        ? tf("grid.record_new", { count: rowCount })
+                        : tf("grid.record_of", { number: firstRowNumber + recordRow, count: rowCount })}
+                  </span>
+                  {record_?.state === "deleted" && <span className="ml-2 text-destructive">{t("grid.record_deleted")}</span>}
+                </div>
+                {rowCount > 0 && (
+                  <div className={cn("grid grid-cols-[minmax(8rem,max-content)_1fr]", record_?.state === "deleted" && "text-muted-foreground line-through")}>
+                    {shown.map((column) => {
+                      const info = result.columns[column];
+                      const isCell = cell?.[0] === recordRow && cell[1] === column;
+                      const editingHere = editor?.row === recordRow && editor.column === column;
+                      const changed = record_?.changed?.includes(column) ?? false;
+                      return (
+                        <div key={column} className="contents">
                           <div
-                            key={header.id}
+                            className="flex min-h-7 items-center gap-2 border-r border-b border-border/60 bg-sidebar px-2 text-xs"
+                            title={info.typeName}
+                          >
+                            <span className="font-medium">{info.name}</span>
+                            <span className="text-[11px] text-muted-foreground">{info.typeName}</span>
+                          </div>
+                          <div
                             onMouseDown={(event) => {
-                              if (event.button === 0 && !editingHere) selectCell(index, column, event);
+                              if (event.button === 0 && !editingHere) selectCell(recordRow, column);
                             }}
-                            onDoubleClick={() => startEdit(index, column)}
+                            onDoubleClick={() => startEdit(recordRow, column)}
                             onContextMenu={() => {
-                              if (!selected.has(index)) selectCell(index, column);
+                              setMenuColumn(null);
+                              selectCell(recordRow, column);
                             }}
                             className={cn(
-                              "flex shrink-0 items-center overflow-hidden border-r border-border/60 whitespace-pre",
-                              editingHere ? "p-0" : "px-2",
-                              result.numeric[column] && "justify-end tabular-nums",
+                              "flex min-h-7 items-center border-b border-border/60 font-mono text-[12px]",
+                              editingHere ? "p-0" : "px-2 py-0.5",
                               changed && "bg-warning/20",
+                              matches(record_?.cells[column]) && !isCell && "bg-highlight",
                               isCell && !editingHere && "bg-primary/20 outline-1 -outline-offset-1 outline-primary",
                             )}
-                            style={{ width: header.getSize() }}
                           >
-                            {editingHere ? (
-                              <input
-                                autoFocus
-                                value={editor.text}
-                                spellCheck={false}
-                                onChange={(e) => setEditor({ ...editor, text: e.target.value })}
-                                onBlur={() => finishEdit(true)}
-                                onKeyDown={(e) => {
-                                  e.stopPropagation();
-                                  if (e.key === "Enter") finishEdit(true);
-                                  else if (e.key === "Escape") finishEdit(false);
-                                }}
-                                className="h-full w-full bg-background px-2 font-mono text-[12px] outline-2 -outline-offset-2 outline-primary"
-                              />
-                            ) : row === undefined ? (
-                              <span className="h-2 w-3/5 rounded bg-muted" />
-                            ) : isDefault ? (
-                              <span className="font-sans text-[11px] text-null italic">DEFAULT</span>
-                            ) : value === null ? (
-                              <span className="font-sans text-[11px] text-null italic">NULL</span>
-                            ) : (
-                              <span className="truncate">{value}</span>
-                            )}
+                            {valueOf(record_, column, editingHere, true)}
                           </div>
-                        );
-                      })}
-                    </div>
-                  );
-                })}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
-            </div>
+            ) : (
+              <div style={{ width: totalWidth, minWidth: "100%" }}>
+                {/* Column names. */}
+                <div className="sticky top-0 z-20 flex h-7 border-b bg-sidebar font-sans text-xs font-medium">
+                  <div className="sticky left-0 z-10 shrink-0 border-r bg-sidebar" style={{ width: numberWidth }} />
+                  {headers.map((header) => {
+                    const index = Number(header.column.id);
+                    const column = result.columns[index];
+                    const order = sort?.order?.column === column.name ? sort.order : null;
+                    const dropHere = drag?.moved && drag.before === header.column.id && drag.id !== header.column.id;
+                    return (
+                      <div
+                        key={header.id}
+                        ref={(element) => {
+                          if (element) headerCells.current.set(header.column.id, element);
+                          else headerCells.current.delete(header.column.id);
+                        }}
+                        className={cn("relative flex shrink-0 items-center border-r", drag?.moved && drag.id === header.column.id && "opacity-50")}
+                        style={{ width: header.getSize() }}
+                        onContextMenu={() => setMenuColumn(index)}
+                      >
+                        {dropHere && <span className="absolute inset-y-0 left-0 z-20 w-0.5 bg-primary" />}
+                        <button
+                          type="button"
+                          aria-disabled={!sort || sort.disabled}
+                          title={`${column.typeName}${sort ? ` – ${t("data.sort_hint")}` : ""}\n${t("grid.drag_hint")}`}
+                          onPointerDown={(event) => {
+                            if (event.button !== 0) return;
+                            dragged.current = false;
+                            setDrag({ id: header.column.id, startX: event.clientX, moved: false, before: null });
+                          }}
+                          onPointerMove={(event) => {
+                            if (!drag || drag.id !== header.column.id) return;
+                            const moved = drag.moved || Math.abs(event.clientX - drag.startX) > 5;
+                            if (moved && !drag.moved) event.currentTarget.setPointerCapture(event.pointerId);
+                            if (moved) setDrag({ ...drag, moved, before: dragTo(event.clientX) });
+                          }}
+                          onPointerUp={() => {
+                            if (drag?.moved) {
+                              dragged.current = true;
+                              if (drag.before !== drag.id) setLayout({ ...layout, order: moveColumn(layout.order, drag.id, drag.before) });
+                            }
+                            setDrag(null);
+                          }}
+                          onPointerCancel={() => setDrag(null)}
+                          onClick={() => {
+                            // The end of a drag is no click.
+                            if (dragged.current) {
+                              dragged.current = false;
+                              return;
+                            }
+                            if (sort && !sort.disabled) sort.onSort(column.name);
+                          }}
+                          className={cn(
+                            "flex h-full min-w-0 flex-1 cursor-default items-center gap-1 px-2 text-left",
+                            sort && !sort.disabled && "hover:bg-accent/60",
+                          )}
+                        >
+                          <span className="truncate">{column.name}</span>
+                          {order &&
+                            (order.descending ? (
+                              <ArrowDown className="size-3 shrink-0 text-primary" />
+                            ) : (
+                              <ArrowUp className="size-3 shrink-0 text-primary" />
+                            ))}
+                        </button>
+                        <div
+                          onMouseDown={header.getResizeHandler()}
+                          onDoubleClick={() => header.column.resetSize()}
+                          className={cn(
+                            "absolute top-0 right-0 z-10 h-full w-1.5 translate-x-1/2 cursor-col-resize",
+                            header.column.getIsResizing() ? "bg-primary" : "hover:bg-primary/50",
+                          )}
+                        />
+                      </div>
+                    );
+                  })}
+                  {drag?.moved && drag.before === null && <span className="w-0.5 shrink-0 bg-primary" />}
+                </div>
+
+                {/* Rows. */}
+                <div className="relative" style={{ height: virtualizer.getTotalSize() }}>
+                  {items.map((item) => {
+                    const index = item.index;
+                    const row = rows.get(index);
+                    const rowSelected = selected.has(index);
+                    const state = row?.state ?? "loaded";
+                    return (
+                      <div
+                        key={item.key}
+                        className={cn(
+                          "absolute left-0 flex w-full border-b border-border/60",
+                          state === "deleted" && "bg-destructive/12 text-muted-foreground line-through",
+                          state === "new" && "bg-success/10",
+                          rowSelected ? "bg-primary/15" : state === "loaded" && index % 2 === 1 && "bg-muted/30",
+                        )}
+                        style={{ height: ROW_HEIGHT, transform: `translateY(${item.start}px)` }}
+                      >
+                        <div
+                          onMouseDown={(event) => {
+                            if (event.button === 0) clickRow(index, event);
+                          }}
+                          onContextMenu={() => {
+                            setMenuColumn(null);
+                            if (!selected.has(index)) {
+                              setSelected(new Set([index]));
+                              setAnchor(index);
+                              setCell(null);
+                            }
+                          }}
+                          className={cn(
+                            "sticky left-0 z-10 flex shrink-0 cursor-default items-center justify-end border-r px-2 font-sans text-[11px] text-muted-foreground tabular-nums no-underline",
+                            rowSelected ? "bg-primary/25 text-foreground" : "bg-sidebar",
+                          )}
+                          style={{ width: numberWidth }}
+                        >
+                          {state === "new" ? "+" : firstRowNumber + index}
+                        </div>
+                        {headers.map((header) => {
+                          const column = Number(header.column.id);
+                          const isCell = cell?.[0] === index && cell[1] === column;
+                          const changed = row?.changed?.includes(column) ?? false;
+                          const editingHere = editor?.row === index && editor.column === column;
+                          return (
+                            <div
+                              key={header.id}
+                              onMouseDown={(event) => {
+                                if (event.button === 0 && !editingHere) selectCell(index, column, event);
+                              }}
+                              onDoubleClick={() => startEdit(index, column)}
+                              onContextMenu={() => {
+                                setMenuColumn(null);
+                                if (!selected.has(index)) selectCell(index, column);
+                              }}
+                              className={cn(
+                                "flex shrink-0 items-center overflow-hidden border-r border-border/60 whitespace-pre",
+                                editingHere ? "p-0" : "px-2",
+                                result.numeric[column] && "justify-end tabular-nums",
+                                changed && "bg-warning/20",
+                                matches(row?.cells[column]) && !isCell && "bg-highlight",
+                                isCell && !editingHere && "bg-primary/20 outline-1 -outline-offset-1 outline-primary",
+                              )}
+                              style={{ width: header.getSize() }}
+                            >
+                              {valueOf(row, column, editingHere)}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
         </ContextMenuTrigger>
         <ContextMenuContent>
-          <ContextMenuItem disabled={!cell} onSelect={() => cell && setViewer(cell)}>
-            {t("cell.open")}
-            <ContextMenuShortcut>{shortcutLabel("Shift+Enter")}</ContextMenuShortcut>
-          </ContextMenuItem>
-          <ContextMenuSeparator />
-          {editing && (
+          {menuColumn !== null ? (
             <>
-              <ContextMenuItem
-                disabled={!editing.enabled || !cell}
-                onSelect={() => cell && startEdit(cell[0], cell[1])}
-              >
-                {t("edit.edit_value")}
-                <ContextMenuShortcut>F2</ContextMenuShortcut>
+              <ContextMenuItem disabled={headers.length <= 1} onSelect={() => hideColumn(menuColumn)}>
+                {tf("grid.hide_column", { column: result.columns[menuColumn]?.name ?? "" })}
               </ContextMenuItem>
-              <ContextMenuItem
-                disabled={!editing.enabled || !cell || menuValues?.state === "deleted"}
-                onSelect={() => cell && editing.setNull(cell[0], cell[1])}
-              >
-                {t("edit.set_null")}
-              </ContextMenuItem>
-              {menuValues?.state === "new" && (
-                <ContextMenuItem
-                  disabled={!editing.enabled || !cell}
-                  onSelect={() => cell && editing.setDefault(cell[0], cell[1])}
-                >
-                  {t("edit.set_default")}
-                </ContextMenuItem>
-              )}
-              {menuChanged && (
-                <ContextMenuItem
-                  disabled={!editing.enabled}
-                  onSelect={() => cell && editing.setDefault(cell[0], cell[1])}
-                >
-                  {t("edit.revert_value")}
-                </ContextMenuItem>
-              )}
-              <ContextMenuItem
-                disabled={!editing.enabled || menuRow === null}
-                onSelect={() => {
-                  const target = selected.size > 0 ? [...selected] : menuRow !== null ? [menuRow] : [];
-                  editing.toggleDelete(target);
-                  setSelected(new Set());
-                }}
-              >
-                {menuValues?.state === "deleted" ? t("edit.restore_row") : t("edit.delete_row")}
+              <ContextMenuItem disabled={layout.hidden.size === 0} onSelect={() => setLayout({ ...layout, hidden: new Set() })}>
+                {t("grid.show_all")}
               </ContextMenuItem>
               <ContextMenuSeparator />
-            </>
-          )}
-          {onFilter && (
-            <>
-              <ContextMenuItem
-                disabled={!cell || !loaded(cell[0]) || menuValues?.state !== "loaded"}
-                onSelect={() => cell && onFilter(cell[0], cell[1], "equal")}
-              >
-                {t("data.filter_equal")}
+              <ContextMenuItem onSelect={() => setColumnsOpen(true)}>{t("grid.columns")}</ContextMenuItem>
+              <ContextMenuItem onSelect={openFind}>
+                {t("grid.find")}
+                <ContextMenuShortcut>{shortcutLabel("Ctrl+F")}</ContextMenuShortcut>
               </ContextMenuItem>
-              <ContextMenuItem
-                disabled={!cell || !loaded(cell[0]) || menuValues?.state !== "loaded"}
-                onSelect={() => cell && onFilter(cell[0], cell[1], "notEqual")}
-              >
-                {t("data.filter_not_equal")}
+            </>
+          ) : (
+            <>
+              <ContextMenuItem disabled={!cell} onSelect={() => cell && setViewer(cell)}>
+                {t("cell.open")}
+                <ContextMenuShortcut>{shortcutLabel("Shift+Enter")}</ContextMenuShortcut>
               </ContextMenuItem>
               <ContextMenuSeparator />
+              {editing && (
+                <>
+                  <ContextMenuItem
+                    disabled={!editing.enabled || !cell}
+                    onSelect={() => cell && startEdit(cell[0], cell[1])}
+                  >
+                    {t("edit.edit_value")}
+                    <ContextMenuShortcut>F2</ContextMenuShortcut>
+                  </ContextMenuItem>
+                  <ContextMenuItem
+                    disabled={!editing.enabled || !cell || menuValues?.state === "deleted"}
+                    onSelect={() => cell && editing.setNull(cell[0], cell[1])}
+                  >
+                    {t("edit.set_null")}
+                  </ContextMenuItem>
+                  {menuValues?.state === "new" && (
+                    <ContextMenuItem
+                      disabled={!editing.enabled || !cell}
+                      onSelect={() => cell && editing.setDefault(cell[0], cell[1])}
+                    >
+                      {t("edit.set_default")}
+                    </ContextMenuItem>
+                  )}
+                  {menuChanged && (
+                    <ContextMenuItem
+                      disabled={!editing.enabled}
+                      onSelect={() => cell && editing.setDefault(cell[0], cell[1])}
+                    >
+                      {t("edit.revert_value")}
+                    </ContextMenuItem>
+                  )}
+                  <ContextMenuItem
+                    disabled={!editing.enabled || menuRow === null}
+                    onSelect={() => {
+                      const target = selected.size > 0 ? [...selected] : menuRow !== null ? [menuRow] : [];
+                      editing.toggleDelete(target);
+                      setSelected(new Set());
+                    }}
+                  >
+                    {menuValues?.state === "deleted" ? t("edit.restore_row") : t("edit.delete_row")}
+                  </ContextMenuItem>
+                  <ContextMenuSeparator />
+                </>
+              )}
+              {onFilter && (
+                <>
+                  <ContextMenuItem
+                    disabled={!cell || !loaded(cell[0]) || menuValues?.state !== "loaded"}
+                    onSelect={() => cell && onFilter(cell[0], cell[1], "equal")}
+                  >
+                    {t("data.filter_equal")}
+                  </ContextMenuItem>
+                  <ContextMenuItem
+                    disabled={!cell || !loaded(cell[0]) || menuValues?.state !== "loaded"}
+                    onSelect={() => cell && onFilter(cell[0], cell[1], "notEqual")}
+                  >
+                    {t("data.filter_not_equal")}
+                  </ContextMenuItem>
+                  <ContextMenuSeparator />
+                </>
+              )}
+              <ContextMenuItem
+                disabled={!cell || !loaded(cell[0])}
+                onSelect={() => cell && copy({ kind: "cell", row: cell[0], column: cell[1] })}
+              >
+                {t("data.copy_value")}
+                {copiesCell && <ContextMenuShortcut>{shortcutLabel("Ctrl+C")}</ContextMenuShortcut>}
+              </ContextMenuItem>
+              <ContextMenuItem
+                disabled={menuRow === null || !loaded(menuRow)}
+                onSelect={() => menuRow !== null && copy({ kind: "rows", rows: [menuRow] })}
+              >
+                {t("data.copy_row")}
+              </ContextMenuItem>
+              <ContextMenuItem
+                disabled={selected.size === 0}
+                onSelect={() => copy({ kind: "rows", rows: [...selected].filter(loaded).sort((a, b) => a - b) })}
+              >
+                {t("data.copy_selection")}
+                {!copiesCell && selected.size > 0 && <ContextMenuShortcut>{shortcutLabel("Ctrl+C")}</ContextMenuShortcut>}
+              </ContextMenuItem>
+              <ContextMenuItem disabled={result.rowCount === 0} onSelect={() => copy({ kind: "all" })}>
+                {t("data.copy_all")}
+              </ContextMenuItem>
+              <ContextMenuSeparator />
+              <ContextMenuItem onSelect={openFind}>
+                {t("grid.find")}
+                <ContextMenuShortcut>{shortcutLabel("Ctrl+F")}</ContextMenuShortcut>
+              </ContextMenuItem>
+              <ContextMenuItem onSelect={() => setColumnsOpen(true)}>{t("grid.columns")}</ContextMenuItem>
             </>
           )}
-          <ContextMenuItem
-            disabled={!cell || !loaded(cell[0])}
-            onSelect={() => cell && copy({ kind: "cell", row: cell[0], column: cell[1] })}
-          >
-            {t("data.copy_value")}
-            {copiesCell && <ContextMenuShortcut>{shortcutLabel("Ctrl+C")}</ContextMenuShortcut>}
-
-          </ContextMenuItem>
-          <ContextMenuItem
-            disabled={menuRow === null || !loaded(menuRow)}
-            onSelect={() => menuRow !== null && copy({ kind: "rows", rows: [menuRow] })}
-          >
-            {t("data.copy_row")}
-          </ContextMenuItem>
-          <ContextMenuItem
-            disabled={selected.size === 0}
-            onSelect={() => copy({ kind: "rows", rows: [...selected].filter(loaded).sort((a, b) => a - b) })}
-          >
-            {t("data.copy_selection")}
-            {!copiesCell && selected.size > 0 && <ContextMenuShortcut>{shortcutLabel("Ctrl+C")}</ContextMenuShortcut>}
-
-          </ContextMenuItem>
-          <ContextMenuItem disabled={result.rowCount === 0} onSelect={() => copy({ kind: "all" })}>
-            {t("data.copy_all")}
-          </ContextMenuItem>
         </ContextMenuContent>
       </ContextMenu>
-    </>
+    </div>
   );
 }
 

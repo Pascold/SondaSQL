@@ -1,5 +1,5 @@
-import { ChevronLeft, ChevronRight, ChevronsLeft, CircleCheck, Download, KeyRound, Loader2, Plus, Trash2, X } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { ChevronLeft, ChevronRight, ChevronsLeft, CircleCheck, Download, KeyRound, Loader2, Plus, Table2, TableProperties, Trash2, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { ResultGrid, type GridEditing } from "@/components/grid/ResultGrid";
 import { Button } from "@/components/ui/button";
@@ -24,6 +24,8 @@ export function DataView({ tab, node }: Props) {
   const view = useData((s) => s.views[tab]);
   const driver = useConnections((s) => connectionOf(s.list, node.conn)?.session.driver);
   const readOnly = useConnections((s) => connectionOf(s.list, node.conn)?.session.read_only ?? false);
+  const session = useConnections((s) => connectionOf(s.list, node.conn)?.session.id);
+  const [record, setRecord] = useState(false);
   useEffect(() => {
     if (!driver) return;
     useData
@@ -73,7 +75,7 @@ export function DataView({ tab, node }: Props) {
   const locked = view.edits.changes > 0;
   return (
     <div className="flex h-full flex-col">
-      <Toolbar tab={tab} view={view} locked={locked} />
+      <Toolbar tab={tab} view={view} locked={locked} record={record} onRecord={setRecord} />
       <EditBar tab={tab} view={view} selectedRows={() => selectedRows.current} />
       <div className="relative min-h-0 flex-1">
         {view.error && <ErrorBox text={view.error} />}
@@ -85,6 +87,8 @@ export function DataView({ tab, node }: Props) {
             sort={{ order: view.order, onSort: (column) => useData.getState().sort(tab, column), disabled: locked }}
             editing={editing}
             onSelectRows={onSelectRows}
+            layoutKey={session ? `${session}/${node.database}/${node.object.name}` : undefined}
+            record={record}
             onFilter={locked || !driver ? undefined : (row, column, kind) => {
               resultsApi
                 .filterByCell(page.result.id, row, column, kind, driver, view.filter)
@@ -111,7 +115,8 @@ function ErrorBox({ text }: { text: string }) {
   );
 }
 
-function Toolbar({ tab, view, locked }: { tab: string; view: DataState; locked: boolean }) {
+function Toolbar(props: { tab: string; view: DataState; locked: boolean; record: boolean; onRecord: (record: boolean) => void }) {
+  const { tab, view, locked } = props;
   const { t, tf } = useI18n();
   const pageSize = useApp((s) => s.pageSize);
   const data = useData.getState();
@@ -191,6 +196,7 @@ function Toolbar({ tab, view, locked }: { tab: string; view: DataState; locked: 
       )}
       {view.loading !== null && page && <Loader2 className="size-3.5 animate-spin text-muted-foreground" />}
 
+      <RecordToggle record={props.record} onRecord={props.onRecord} />
       <Tooltip>
         <TooltipTrigger asChild>
           <Button size="sm" variant="ghost" className="h-7 gap-1.5" disabled={count === 0} onClick={exportRows}>
@@ -352,6 +358,28 @@ function PreviewDialog({ tab, view }: { tab: string; view: DataState }) {
         </div>
       </DialogContent>
     </Dialog>
+  );
+}
+
+/** Rows in the grid, or one row as a list of its columns. */
+export function RecordToggle({ record, onRecord }: { record: boolean; onRecord: (record: boolean) => void }) {
+  const { t } = useI18n();
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Button
+          size="sm"
+          variant="ghost"
+          className="h-7 gap-1.5"
+          aria-pressed={record}
+          onClick={() => onRecord(!record)}
+        >
+          {record ? <Table2 className="size-3.5" /> : <TableProperties className="size-3.5" />}
+          {record ? t("grid.show_grid") : t("grid.show_record")}
+        </Button>
+      </TooltipTrigger>
+      <TooltipContent>{t("grid.record_hint")}</TooltipContent>
+    </Tooltip>
   );
 }
 

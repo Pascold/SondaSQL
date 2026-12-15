@@ -97,6 +97,19 @@ export function releaseLists(info: StructureInfo) {
   for (const list of info.lists) resultsApi.release(list.id);
 }
 
+/** A cell: its row and the place of its column among the shown ones. */
+export interface GridCell {
+  row: number;
+  column: number;
+}
+
+export interface FindResult {
+  count: number;
+  found: GridCell | null;
+  /** The number of `found` among the matches, from 1. */
+  number: number;
+}
+
 export type CopyWhat =
   | { kind: "cell"; row: number; column: number }
   | { kind: "rows"; rows: number[] }
@@ -168,6 +181,9 @@ export const resultsApi = {
     invoke<EditsSummary>("cell_load_file", { id, row, column }),
   toggleDelete: (id: ResultId, rows: number[]) => invoke<EditsSummary>("edit_toggle_delete", { id, rows }),
   discard: (id: ResultId) => invoke<EditsSummary>("edit_discard", { id }),
+  /** Where the next or previous cell with `text` is. */
+  find: (id: ResultId, text: string, columns: number[], from: GridCell | null, backwards: boolean) =>
+    invoke<FindResult>("result_find", { id, text, columns, from, backwards }),
   preview: (id: ResultId, database: string, table: string, driver: string, key: string[]) =>
     invoke<string[]>("edit_preview", { id, database, table, driver, key }),
 

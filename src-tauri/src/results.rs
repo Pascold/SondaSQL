@@ -713,6 +713,93 @@ fn copy_text(result: &ResultSet, what: &CopyWhat) -> Result<String, String> {
     })
 }
 
+/// The cell of a search, as `row` and the column's place among the shown
+/// columns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GridCell {
+    row: usize,
+    column: usize,
+}
+
+/// What a search in a result found.
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FindResult {
+    /// Cells that hold the text.
+    count: usize,
+    /// The next of them after the cell searched from (the first one
+    /// without it, the last one going back), around the end.
+    found: Option<GridCell>,
+    /// Its number among the matches, from 1.
+    number: usize,
+}
+
+/// Finds `text` in the cells of the shown rows, without regard to case:
+/// `columns` are the indexes of the shown columns in their order, and the
+/// rows are searched by these columns.
+#[tauri::command]
+pub fn result_find(
+    store: State<'_, ResultStore>,
+    id: ResultId,
+    text: String,
+    columns: Vec<usize>,
+    from: Option<GridCell>,
+    backwards: bool,
+) -> Result<FindResult, String> {
+    store.with_kept(id, |kept| find(kept, &text, &columns, from, backwards))
+}
+
+fn find(
+    kept: &Kept,
+    text: &str,
+    columns: &[usize],
+    from: Option<GridCell>,
+    backwards: bool,
+) -> FindResult {
+    let needle = text.to_lowercase();
+    let mut matches = Vec::new();
+    if !needle.is_empty() {
+        let shown = kept.rows.rows.len() + kept.edits.inserted.len();
+        for row in 0..shown {
+            for (place, &column) in columns.iter().enumerate() {
+                let Some(Shown::Value(value)) = kept.edits.shown(&kept.rows, row, column) else {
+                    continue;
+                };
+                if value.is_null() {
+                    continue;
+                }
+                let haystack = match value {
+                    Value::Bytes(_) => value.to_cell_text(CELL_CHARS),
+                    other => other.to_text(),
+                };
+                if haystack.to_lowercase().contains(&needle) {
+                    matches.push(GridCell { row, column: place });
+                }
+            }
+        }
+    }
+    let key = |c: &GridCell| (c.row, c.column);
+    let at = match (from, backwards) {
+        (None, false) => Some(0),
+        (None, true) => matches.len().checked_sub(1),
+        (Some(from), false) => {
+            let after = matches.partition_point(|c| key(c) <= key(&from));
+            Some(if after < matches.len() { after } else { 0 })
+        }
+        (Some(from), true) => {
+            let before = matches.partition_point(|c| key(c) < key(&from));
+            before.checked_sub(1).or(matches.len().checked_sub(1))
+        }
+    };
+    let found = at.and_then(|k| matches.get(k).copied());
+    FindResult {
+        count: matches.len(),
+        found,
+        number: found.map_or(0, |_| at.unwrap_or(0) + 1),
+    }
+}
+
 /// The web view no longer shows the result.
 #[tauri::command]
 pub fn release_result(store: State<'_, ResultStore>, id: ResultId) {
@@ -924,5 +1011,57 @@ mod tests {
         assert!(store.with(b, |_| ()).is_ok());
         store.release(b);
         assert!(store.with(b, |_| ()).is_err());
+    }
+
+    #[test]
+    fn finding_text() {
+        let mut kept = kept();
+        let cell = |row, column| Some(GridCell { row, column });
+        let find = |kept: &Kept, text: &str, columns: &[usize], from, backwards| {
+            let r = find(kept, text, columns, from, backwards);
+            (r.count, r.found.map(|c| (c.row, c.column)), r.number)
+        };
+        // Case does not matter, NULL is not text, and the whole value
+        // counts, beyond what the grid shows.
+        assert_eq!(
+            find(&kept, "zoË", &[0, 1], None, false),
+            (1, Some((0, 1)), 1)
+        );
+        assert_eq!(find(&kept, "null", &[0, 1], None, false), (0, None, 0));
+        assert_eq!(
+            find(&kept, &"x".repeat(250), &[0, 1], None, false),
+            (1, Some((2, 1)), 1)
+        );
+        // Next and back, around the end.
+        assert_eq!(find(&kept, "3", &[0, 1], None, false), (1, Some((2, 0)), 1));
+        kept.rows.rows[1][1] = Value::Text("b3".into());
+        assert_eq!(find(&kept, "b", &[0, 1], None, false), (2, Some((0, 1)), 1));
+        assert_eq!(
+            find(&kept, "b", &[0, 1], cell(0, 1), false),
+            (2, Some((1, 1)), 2)
+        );
+        assert_eq!(
+            find(&kept, "b", &[0, 1], cell(1, 1), false),
+            (2, Some((0, 1)), 1)
+        );
+        assert_eq!(
+            find(&kept, "b", &[0, 1], cell(0, 1), true),
+            (2, Some((1, 1)), 2)
+        );
+        assert_eq!(find(&kept, "b", &[0, 1], None, true), (2, Some((1, 1)), 2));
+        assert_eq!(
+            find(&kept, "3", &[0, 1], cell(1, 0), false),
+            (2, Some((1, 1)), 1)
+        );
+        // Only the shown columns, by their place.
+        assert_eq!(find(&kept, "b", &[1], None, false), (2, Some((0, 0)), 1));
+        assert_eq!(find(&kept, "3", &[1, 0], None, false), (2, Some((1, 0)), 1));
+        assert_eq!(find(&kept, "b", &[0], None, false), (0, None, 0));
+        // Typed changes and new rows count.
+        let rows = kept.rows.clone();
+        kept.edits
+            .set(&rows, 0, 0, Some(Value::Text("found".into())));
+        assert_eq!(find(&kept, "found", &[0, 1], None, false).0, 1);
+        assert_eq!(find(&kept, "", &[0, 1], None, false), (0, None, 0));
     }
 }
