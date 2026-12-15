@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.4] - 2026-12-15
+
+Query results of one table can be edited like the Data tab. Grids find
+text with Ctrl+F, show one row as a record and keep the order and the
+hidden columns of each table. Every keyboard shortcut can be changed in
+the settings, and a plus after the tabs opens a query tab. A late cancel
+no longer stops the next statement, scripts of SQLite and PostgreSQL
+split by their own rules, and the SQLite designer keeps triggers whole.
+
 ### Added
 
 - **Find in the rows** (Ctrl+F in a Data tab or a query result): the
@@ -607,7 +616,8 @@ Everything SondaSQL could do before is still there.
 - Release builds for Windows x86_64, Linux x86_64 and macOS (x86_64,
   aarch64) with SHA-256 checksums and build provenance attestations.
 
-[Unreleased]: https://github.com/Pascold/SondaSQL/compare/v0.3.3...HEAD
+[Unreleased]: https://github.com/Pascold/SondaSQL/compare/v0.3.4...HEAD
+[0.3.4]: https://github.com/Pascold/SondaSQL/compare/v0.3.3...v0.3.4
 [0.3.3]: https://github.com/Pascold/SondaSQL/compare/v0.3.2...v0.3.3
 [0.3.2]: https://github.com/Pascold/SondaSQL/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/Pascold/SondaSQL/compare/v0.3.0...v0.3.1
