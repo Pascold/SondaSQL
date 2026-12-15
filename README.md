@@ -106,6 +106,16 @@ and run it.
   transaction. Binary values are typed as hex (`0x0AFF`). Tables without a
   primary key and views are read-only.
   Closing a tab or SondaSQL with unsaved changes asks first.
+  A query result that shows the rows of one table with its primary key
+  (such as `SELECT * FROM orders WHERE total > 100`) is edited the same
+  way; results of joins, expressions or grouping are read-only.
+- **Find in the rows** (Ctrl+F in a grid): the cells that hold the text are
+  marked, and **Enter** or **F3** goes from one to the next.
+- **Record view**: one row as a list of its columns and values, for wide
+  tables, with **PageUp** and **PageDown** to the other rows.
+- **Columns of the grid**: drag a column name to move it, hide columns
+  with the right-click menu of a column name or **Columns…**. The Data tab
+  keeps the order and the hidden columns of each table.
 - **Cell window** (Shift+Enter or the right-click menu): a long value
   whole, JSON formatted and checked, binary values in hex; save a value to
   a file, and in the Data tab edit it or load it from a file.
@@ -294,7 +304,9 @@ says so in the status bar and keeps the old file as `config.toml.bak`.
 | **Ctrl+O** | Session manager |
 | **Ctrl+C** | Copy the selected cell or rows |
 | **Click**, **Shift+click**, **Ctrl+click** on a cell or row number | Select rows |
-| **Ctrl+F** | Search and replace in the query editor |
+| **Ctrl+F** | Search and replace in the query editor; in a grid, find a text in the rows |
+| **Enter**, **F3** / **Shift+Enter**, **Shift+F3** | Next or previous match of the search in a grid |
+| **PageDown**, **PageUp** | Next or previous row in the record view |
 | **Ctrl+Shift+F** | Format the selection or the whole query editor |
 | **Ctrl+,** | Settings (language, theme) |
 | **Ctrl+Q** | Quit |

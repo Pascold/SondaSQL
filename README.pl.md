@@ -103,6 +103,16 @@ oglądasz jej dane albo piszesz SQL i go uruchamiasz.
   jednej transakcji. Wartości binarne wpisuje się szesnastkowo (`0x0AFF`).
   Tabele bez klucza głównego i widoki są tylko do odczytu.
   Zamknięcie karty albo SondaSQL z niezapisanymi zmianami najpierw pyta.
+  Wynik zapytania, który pokazuje wiersze jednej tabeli z jej kluczem
+  głównym (np. `SELECT * FROM orders WHERE total > 100`), edytuje się tak
+  samo; wyniki złączeń, wyrażeń albo grupowania są tylko do odczytu.
+- **Szukanie w wierszach** (Ctrl+F w siatce): komórki z tekstem są
+  zaznaczone, a **Enter** albo **F3** przechodzi do następnej.
+- **Widok rekordu**: jeden wiersz jako lista kolumn i wartości, dla szerokich
+  tabel, z **PageUp** i **PageDown** do pozostałych wierszy.
+- **Kolumny siatki**: przeciągnij nazwę kolumny, aby ją przesunąć, ukrywaj
+  kolumny menu pod prawym przyciskiem na nazwie kolumny albo **Kolumny…**.
+  Karta Dane zapamiętuje kolejność i ukryte kolumny każdej tabeli.
 - **Okno komórki** (Shift+Enter albo menu pod prawym przyciskiem): długa
   wartość w całości, JSON sformatowany i sprawdzony, wartości binarne
   szesnastkowo; zapis wartości do pliku, a w karcie Dane jej edycja i
@@ -297,7 +307,9 @@ ustawieniami, informuje o tym na pasku stanu i zachowuje stary plik jako
 | **Ctrl+O** | Menedżer sesji |
 | **Ctrl+C** | Kopiuj zaznaczoną komórkę albo wiersze |
 | **Klik**, **Shift+klik**, **Ctrl+klik** na komórce albo numerze wiersza | Zaznacz wiersze |
-| **Ctrl+F** | Szukaj i zamieniaj w edytorze zapytań |
+| **Ctrl+F** | Szukaj i zamieniaj w edytorze zapytań; w siatce szukaj tekstu w wierszach |
+| **Enter**, **F3** / **Shift+Enter**, **Shift+F3** | Następny albo poprzedni wynik szukania w siatce |
+| **PageDown**, **PageUp** | Następny albo poprzedni wiersz w widoku rekordu |
 | **Ctrl+Shift+F** | Sformatuj zaznaczenie albo cały edytor zapytań |
 | **Ctrl+,** | Ustawienia (język, motyw) |
 | **Ctrl+Q** | Zakończ |

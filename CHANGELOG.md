@@ -7,6 +7,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Find in the rows** (Ctrl+F in a Data tab or a query result): the
+  cells that hold the text are marked, **Enter** and **F3** go to the
+  next one, **Shift+Enter** and **Shift+F3** to the previous one, with
+  how many there are. The case does not matter, and the whole value
+  counts.
+- **Query results can be edited** like the Data tab when they show the
+  rows of one table with its primary key, such as
+  `SELECT * FROM orders WHERE total > 100`: the same editing, preview and
+  save. Results of joins, expressions, aliases, `DISTINCT` or grouping
+  stay read-only, and a result without the key columns says which are
+  missing. A new run waits until the changes are saved or discarded.
+- **Record view**: the **Record** button shows one row as a list of its
+  columns and values, for wide tables; **PageUp** and **PageDown** go to
+  the other rows, and the values can be edited there too.
+- **Columns of the grid** can be hidden and moved: drag a column name, or
+  use **Hide** and **Columns…** in the right-click menu of a column name.
+  The Data tab keeps the order and the hidden columns of each table.
+
+### Fixed
+
+- Query tabs split a script by the rules of their database again:
+  SQLite triggers (`BEGIN … END`) and PostgreSQL functions with `$$`
+  bodies were cut at their first semicolon.
+- A quick statement could leave its query tab showing it as running,
+  when its answer came before the tab knew of the run.
+- A cancel that reached MariaDB or MySQL late stopped the next statement
+  of the connection instead ("Query execution was interrupted").
+- **PostgreSQL**: saving changes in a Data tab ran them in the database
+  the connection used last, which is another one after a table of another
+  database was opened.
+- **SQLite**: the table designer refuses to drop a column that a trigger
+  of the table uses, and to rename one in a change that rebuilds the
+  table, and names the trigger. Before, dropping it failed with an error
+  of SQLite, and with a rebuild the trigger was made again unchanged and
+  failed on the next insert.
+
 ## [0.3.3] - 2026-12-13
 
 The About dialog lists the license of every library SondaSQL is built
