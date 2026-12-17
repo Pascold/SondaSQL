@@ -230,6 +230,11 @@ export const useConnections = create<ConnectionsStore>((set, get) => {
 
     handle(event) {
       switch (event.type) {
+        case "reconnected": {
+          const session = connectionOf(get().list, event.conn)?.session.name ?? "";
+          useApp.getState().setNotice({ key: "status.reconnected", args: { session }, ok: true });
+          return;
+        }
         case "connected": {
           const pending = get().connecting;
           if (pending?.id !== event.conn) return;

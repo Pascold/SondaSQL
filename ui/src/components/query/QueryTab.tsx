@@ -432,7 +432,15 @@ function Messages({ run, i18n }: { run: QueryRun; i18n: I18n }) {
       }
     }
   }
-  if (run.error) lines.push({ text: tf("query.error", { line: run.error.line + 1, message: run.error.message }), error: true });
+  if (run.error) {
+    lines.push({ text: tf("query.error", { line: run.error.line + 1, message: run.error.message }), error: true });
+    // The limit of the session stopped it: here or on the server
+    // (MariaDB 1969, MySQL 3024, PostgreSQL 57014).
+    const limit = connectionTimeout(run);
+    if (limit !== null) {
+      lines.push({ text: limit > 0 ? tf("query.timed_out", { seconds: limit }) : t("query.timed_out_server"), error: true });
+    }
+  }
   else if (run.cancelled && !run.running) {
     const seconds = (run.seconds ?? 0).toFixed(3);
     lines.push({ text: tf("query.cancelled", { done: run.done.length, count: run.statements.length, seconds }) });
@@ -447,6 +455,13 @@ function Messages({ run, i18n }: { run: QueryRun; i18n: I18n }) {
       ))}
     </div>
   );
+}
+
+/** The query timeout that stopped the failed statement of `run`, if one did. */
+function connectionTimeout(run: QueryRun): number | null {
+  if (!run.error) return null;
+  if (run.timedOut && run.timedOut.index === run.error.index) return run.timedOut.seconds;
+  return /\(error (1969|3024)\)|\[57014\]/.test(run.error.message) ? 0 : null;
 }
 
 function ResultTabButton(props: { selected: boolean; onClick: () => void; children: React.ReactNode }) {

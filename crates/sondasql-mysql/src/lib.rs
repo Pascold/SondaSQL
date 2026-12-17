@@ -254,6 +254,13 @@ fn map_error(error: mysql_async::Error, address: &str) -> Error {
             address: address.to_owned(),
             message: e.to_string(),
         },
+        // The server or the network closed the connection.
+        mysql_async::Error::Driver(e @ mysql_async::DriverError::ConnectionClosed) => {
+            Error::Connect {
+                address: address.to_owned(),
+                message: e.to_string(),
+            }
+        }
         other => Error::Other(other.to_string()),
     }
 }

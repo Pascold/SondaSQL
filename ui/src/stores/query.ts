@@ -26,6 +26,8 @@ export interface QueryRun {
   /** Finished statements in order. */
   done: { index: number; info: StatementInfo }[];
   error: (StatementError & { index: number }) | null;
+  /** The statement stopped by the query timeout of the session. */
+  timedOut?: { index: number; seconds: number };
 }
 
 /** A result with rows of a run. */
@@ -310,6 +312,9 @@ export const useQueries = create<QueryStore>((set, get) => {
           });
           return;
         }
+        case "statementTimedOut":
+          patchRun(event.request, (run) => ({ run: { ...run, timedOut: { index: event.index, seconds: event.seconds } } }));
+          return;
         case "executed": {
           const entry = Object.entries(get().tabs).find(([, tab]) => tab.run?.request === event.request);
           patchRun(event.request, (run) => ({

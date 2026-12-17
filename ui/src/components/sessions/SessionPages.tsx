@@ -168,15 +168,15 @@ export function AdvancedPage({ session, edit, driver }: PageProps) {
         onChange={(startup_script) => edit({ startup_script })}
       />
       <Hint>{t("sessions.startup_script_note")}</Hint>
+      <SecondsField
+        id="s-timeout"
+        label={t("sessions.query_timeout")}
+        value={session.query_timeout ?? 0}
+        onChange={(query_timeout) => edit({ query_timeout })}
+      />
+      <Hint>{t("sessions.query_timeout_hint")}</Hint>
       {server && (
         <>
-          <SecondsField
-            id="s-timeout"
-            label={t("sessions.query_timeout")}
-            value={session.query_timeout ?? 0}
-            onChange={(query_timeout) => edit({ query_timeout })}
-          />
-          <Hint>{t(mysql ? "sessions.query_timeout_hint_mysql" : "sessions.query_timeout_hint")}</Hint>
           <SecondsField
             id="s-keepalive"
             label={t("sessions.keepalive")}

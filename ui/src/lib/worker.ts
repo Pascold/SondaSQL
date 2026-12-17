@@ -61,6 +61,10 @@ export type WorkerEvent =
   | { type: "editsApplied"; conn: ConnId; request: RequestId; result: { Ok: number } | { Err: EditError } }
   | { type: "statement"; conn: ConnId; request: RequestId; index: number; result: { Ok: StatementInfo } | { Err: StatementError } }
   | { type: "executed"; conn: ConnId; request: RequestId; cancelled: boolean }
+  /** A statement ran past the query timeout of the session and was cancelled. */
+  | { type: "statementTimedOut"; conn: ConnId; request: RequestId; index: number; seconds: number }
+  /** A broken connection was opened again. */
+  | { type: "reconnected"; conn: ConnId }
   | { type: "completions"; conn: ConnId; request: RequestId; database: string; result: Result<number> }
   | { type: "exportProgress"; request: RequestId; progress: ExportProgress }
   | { type: "exported"; request: RequestId; result: Result<ExportSummary>; cancelled: boolean }

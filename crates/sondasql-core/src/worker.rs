@@ -231,6 +231,19 @@ pub enum Event {
         index: usize,
         result: Result<(Vec<QueryOutcome>, Duration), String>,
     },
+    /// The connection was found broken (after sleep, a restart of the
+    /// server or a dropped network) and was opened again.
+    Reconnected {
+        conn: ConnId,
+    },
+    /// Statement `index` ran longer than the query timeout of the session
+    /// and was cancelled; its error follows.
+    StatementTimedOut {
+        conn: ConnId,
+        request: RequestId,
+        index: usize,
+        seconds: u32,
+    },
     /// An [`Command::Execute`] is over.
     Executed {
         conn: ConnId,
@@ -354,6 +367,19 @@ impl ConnCommand {
         }
     }
 
+    /// The command only reads, so it can run again on a new connection
+    /// when the old one turns out broken: the lists, structures and pages,
+    /// and a single statement that reads.
+    fn retryable(&self) -> bool {
+        match self {
+            Self::Execute { statements, .. } => {
+                statements.len() == 1 && crate::sql::run::reads_only(&statements[0])
+            }
+            Self::ApplyEdits { .. } => false,
+            _ => true,
+        }
+    }
+
     /// How long the server may take. Reading the server's lists must be
     /// quick; what the user runs may take as long as it takes and is
     /// stopped with a cancel instead.
@@ -463,7 +489,24 @@ struct Link {
     keepalive: Option<Duration>,
     /// Where the statements it runs are written down.
     log: Option<crate::log::QueryLog>,
+    /// The query timeout of the session, in seconds (0 for none). The
+    /// server stops statements itself where it can; the connection
+    /// cancels those it does not stop a moment later.
+    query_timeout: u32,
+    /// Sends a cancel for the server-side id of the connection.
+    stopper: Option<Stopper>,
 }
+
+/// Starts a cancel of the statement running on a server-side connection.
+type Stopper = Arc<dyn Fn(u64) -> tokio::task::JoinHandle<()> + Send + Sync>;
+
+/// How long after the query timeout the connection cancels a statement
+/// the server did not stop.
+const TIMEOUT_GRACE: Duration = if cfg!(test) {
+    Duration::from_millis(200)
+} else {
+    Duration::from_secs(2)
+};
 
 /// Hands events to the sink of the user interface.
 #[derive(Clone)]
@@ -593,6 +636,41 @@ const CANCEL_GRACE: Duration = if cfg!(test) {
     Duration::from_secs(5)
 };
 
+/// A connection idle this long is checked before its next command, so a
+/// connection that broke meanwhile (sleep, a restart of the server) is
+/// opened again instead of failing the command.
+const IDLE_CHECK: Duration = if cfg!(test) {
+    Duration::from_millis(300)
+} else {
+    Duration::from_secs(60)
+};
+
+/// How long that check may take.
+const CHECK_LIMIT: Duration = if cfg!(test) {
+    Duration::from_millis(300)
+} else {
+    Duration::from_secs(5)
+};
+
+/// The start of the message of [`crate::Error::Connect`]: the connection
+/// broke.
+const BROKEN: &str = "cannot connect to ";
+
+/// True if `event` reports that the connection broke.
+fn reports_broken(event: &Event) -> bool {
+    let error = match event {
+        Event::Statement { result: Err(e), .. }
+        | Event::Page { result: Err(e), .. }
+        | Event::Structure { result: Err(e), .. }
+        | Event::Completions { result: Err(e), .. }
+        | Event::Databases { result: Err(e), .. }
+        | Event::Schemas { result: Err(e), .. }
+        | Event::Objects { result: Err(e), .. } => e,
+        _ => return false,
+    };
+    error.starts_with(BROKEN)
+}
+
 /// How long the next command waits for a cancel on its way to the server.
 const CANCEL_WAIT: Duration = if cfg!(test) {
     Duration::from_millis(300)
@@ -640,6 +718,25 @@ async fn dispatch(
                         keepalive: (route.params.setup.keepalive > 0)
                             .then(|| Duration::from_secs(u64::from(route.params.setup.keepalive))),
                         log: route.params.setup.log.clone(),
+                        query_timeout: route.params.setup.query_timeout,
+                        stopper: Some({
+                            let (drivers, driver, route, emitter) = (
+                                drivers.clone(),
+                                driver.clone(),
+                                route.clone(),
+                                emitter.clone(),
+                            );
+                            Arc::new(move |server_id| {
+                                tokio::spawn(cancel(
+                                    drivers.clone(),
+                                    conn,
+                                    driver.clone(),
+                                    route.clone(),
+                                    server_id,
+                                    emitter.clone(),
+                                ))
+                            })
+                        }),
                         ..Link::default()
                     }),
                 };
@@ -1012,6 +1109,18 @@ async fn run_connection(
     }
     let mut abort = link.abort.subscribe();
     let mut number = 0;
+    let mut last_used = Instant::now();
+    // The last command reported a broken connection.
+    let broken = Arc::new(AtomicBool::new(false));
+    let watched = {
+        let (emitter, broken) = (emitter.clone(), broken.clone());
+        Emitter(Arc::new(move |event| {
+            if reports_broken(&event) {
+                broken.store(true, Ordering::SeqCst);
+            }
+            emitter.emit(event);
+        }))
+    };
     loop {
         // An idle connection is checked now and then, so servers and
         // firewalls do not close it; one that does not answer is opened
@@ -1033,15 +1142,33 @@ async fn run_connection(
         let Some(work) = work else { break };
         number += 1;
         let name = work.name();
+        // A connection idle for a while, or one that broke with the last
+        // command, is checked first and opened again if it does not answer.
+        let suspect = broken.swap(false, Ordering::SeqCst) || last_used.elapsed() >= IDLE_CHECK;
+        if let (true, Some(open)) = (suspect, connection.as_mut()) {
+            let alive = tokio::time::timeout(CHECK_LIMIT, open.execute("SELECT 1", 1)).await;
+            if !matches!(alive, Ok(Ok(_))) {
+                tracing::info!(conn, "the connection did not answer; it opens again");
+                link.server_id.store(0, Ordering::SeqCst);
+                drop(connection.take());
+                connection = reopen(conn, &opening, &link).await;
+                if connection.is_some() {
+                    emitter.emit(Event::Reconnected { conn });
+                }
+            }
+        }
         if connection.is_none() {
             connection = reopen(conn, &opening, &link).await;
+            if connection.is_some() {
+                emitter.emit(Event::Reconnected { conn });
+            }
         }
-        let Some(open) = connection.as_mut() else {
+        if connection.is_none() {
             for event in work.failed(conn, NOT_CONNECTED, false) {
                 emitter.emit(event);
             }
             continue;
-        };
+        }
         // A cancel still on its way would stop this command instead of
         // the one it was for (MySQL and MariaDB kill whatever runs).
         let cancels = std::mem::take(&mut *lock(&link.cancels));
@@ -1053,29 +1180,73 @@ async fn run_connection(
         tracing::debug!(conn, command = name, "started");
         let started = Instant::now();
         link.busy.store(number, Ordering::SeqCst);
-        let stop = {
-            let running = perform(conn, open.as_mut(), &work, &link, &emitter);
-            tokio::pin!(running);
-            let deadline = work
-                .limit()
-                .map(|limit| tokio::time::Instant::now() + limit);
-            let mut notes =
-                tokio::time::interval_at(tokio::time::Instant::now() + SLOW_NOTE, SLOW_NOTE);
-            loop {
-                tokio::select! {
-                    () = &mut running => break None,
-                    _ = notes.tick() => tracing::warn!(
-                        conn,
-                        command = name,
-                        seconds = started.elapsed().as_secs(),
-                        "still waiting for the server"
-                    ),
-                    Ok(_) = abort.wait_for(|given_up| *given_up == number) => break Some(GIVEN_UP),
-                    () = sleep_until(deadline) => break Some(TIMED_OUT),
+        // A command that only reads is held back while it runs: if the
+        // connection turns out broken, it runs once more on a new one, and
+        // the failed try is never shown.
+        let retryable = work.retryable();
+        let held: Arc<std::sync::Mutex<Vec<Event>>> = Arc::default();
+        let holding = {
+            let held = held.clone();
+            Emitter(Arc::new(move |event| lock(&held).push(event)))
+        };
+        let mut first = true;
+        let stop = loop {
+            let Some(open) = connection.as_mut() else {
+                for event in work.failed(conn, NOT_CONNECTED, false) {
+                    emitter.emit(event);
+                }
+                break None;
+            };
+            let held_back = retryable && first;
+            let target = if held_back { &holding } else { &watched };
+            let stop = {
+                let running = perform(conn, open.as_mut(), &work, &link, target);
+                tokio::pin!(running);
+                let deadline = work
+                    .limit()
+                    .map(|limit| tokio::time::Instant::now() + limit);
+                let mut notes =
+                    tokio::time::interval_at(tokio::time::Instant::now() + SLOW_NOTE, SLOW_NOTE);
+                loop {
+                    tokio::select! {
+                        () = &mut running => break None,
+                        _ = notes.tick() => tracing::warn!(
+                            conn,
+                            command = name,
+                            seconds = started.elapsed().as_secs(),
+                            "still waiting for the server"
+                        ),
+                        Ok(_) = abort.wait_for(|given_up| *given_up == number) => break Some(GIVEN_UP),
+                        () = sleep_until(deadline) => break Some(TIMED_OUT),
+                    }
+                }
+            };
+            if !held_back {
+                break stop;
+            }
+            first = false;
+            let events = std::mem::take(&mut *lock(&held));
+            if stop.is_none() && events.iter().any(reports_broken) {
+                tracing::info!(
+                    conn,
+                    command = name,
+                    "the connection broke; the command runs again"
+                );
+                link.server_id.store(0, Ordering::SeqCst);
+                drop(connection.take());
+                connection = reopen(conn, &opening, &link).await;
+                if connection.is_some() {
+                    emitter.emit(Event::Reconnected { conn });
+                    continue;
                 }
             }
+            for event in events {
+                watched.emit(event);
+            }
+            break stop;
         };
         link.busy.store(0, Ordering::SeqCst);
+        last_used = Instant::now();
         match stop {
             None => tracing::debug!(
                 conn,
@@ -1145,7 +1316,7 @@ async fn perform(
     conn: ConnId,
     connection: &mut dyn Connection,
     work: &ConnCommand,
-    link: &Link,
+    link: &Arc<Link>,
     emitter: &Emitter,
 ) {
     match work {
@@ -1257,6 +1428,7 @@ async fn perform(
                 read_only: link.read_only,
                 log: link.log.as_ref(),
                 emitter,
+                link,
             };
             run.execute(connection, database.as_deref(), statements, *max_rows)
                 .await;
@@ -1339,6 +1511,7 @@ struct Run<'a> {
     read_only: bool,
     log: Option<&'a crate::log::QueryLog>,
     emitter: &'a Emitter,
+    link: &'a Arc<Link>,
 }
 
 impl Run<'_> {
@@ -1367,9 +1540,22 @@ impl Run<'_> {
                 if let Some(log) = self.log {
                     log.write(sql);
                 }
-                connection
-                    .execute(sql, max_rows)
-                    .await
+                let running = connection.execute(sql, max_rows);
+                let outcome = match self.link.query_timeout {
+                    0 => running.await,
+                    seconds => {
+                        tokio::pin!(running);
+                        let limit = Duration::from_secs(u64::from(seconds)) + TIMEOUT_GRACE;
+                        tokio::select! {
+                            outcome = &mut running => outcome,
+                            () = tokio::time::sleep(limit) => {
+                                self.time_out(index, seconds);
+                                running.await
+                            }
+                        }
+                    }
+                };
+                outcome
                     .map(|outcomes| (outcomes, started.elapsed()))
                     .map_err(|e| e.to_string())
             };
@@ -1388,6 +1574,41 @@ impl Run<'_> {
             request: self.request,
             cancelled: self.cancelled.load(Ordering::SeqCst),
         });
+    }
+
+    /// The statement ran past the query timeout: it is cancelled like a
+    /// cancel of the user would, and given up if it does not end then.
+    fn time_out(&self, index: usize, seconds: u32) {
+        tracing::warn!(
+            conn = self.conn,
+            seconds,
+            "a statement ran past the query timeout"
+        );
+        self.emitter.emit(Event::StatementTimedOut {
+            conn: self.conn,
+            request: self.request,
+            index,
+            seconds,
+        });
+        let link = self.link;
+        let server_id = link.server_id.load(Ordering::SeqCst);
+        if let (Some(stopper), true) = (&link.stopper, server_id != 0) {
+            let task = stopper(server_id);
+            let mut cancels = lock(&link.cancels);
+            cancels.retain(|task| !task.is_finished());
+            cancels.push(task);
+        }
+        let busy = link.busy.load(Ordering::SeqCst);
+        if busy != 0 {
+            let link = link.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(CANCEL_GRACE).await;
+                if link.busy.load(Ordering::SeqCst) == busy {
+                    tracing::warn!("a statement goes on after the cancel of its timeout");
+                    link.abort.send_replace(busy);
+                }
+            });
+        }
     }
 
     fn statement(&self, index: usize, result: Result<(Vec<QueryOutcome>, Duration), String>) {
@@ -2077,6 +2298,9 @@ mod tests {
         number: usize,
         info: ServerInfo,
         interrupt: Arc<tokio::sync::Notify>,
+        /// `UPDATE drop` or `UPDATE quietly` broke it: everything fails
+        /// from then on.
+        dead: bool,
     }
 
     impl crate::Driver for Stuck {
@@ -2109,6 +2333,7 @@ mod tests {
                     number,
                     info,
                     interrupt,
+                    dead: false,
                 }) as Box<dyn Connection>)
             })
         }
@@ -2172,6 +2397,18 @@ mod tests {
             _max_rows: usize,
         ) -> BoxFuture<'a, Result<Vec<QueryOutcome>, crate::Error>> {
             Box::pin(async move {
+                // The server goes away after it answers.
+                if sql == "UPDATE quietly" {
+                    self.dead = true;
+                    return Ok(Vec::new());
+                }
+                if sql == "UPDATE drop" || self.dead {
+                    self.dead = true;
+                    return Err(crate::Error::Connect {
+                        address: "127.0.0.1:1".into(),
+                        message: "connection reset".into(),
+                    });
+                }
                 if sql == "SELECT fail" {
                     return Err(crate::Error::Server {
                         code: 1064,
@@ -2242,6 +2479,10 @@ mod tests {
     }
 
     fn stuck_worker() -> (Worker, Arc<AtomicUsize>) {
+        stuck_worker_with(crate::SessionSetup::default())
+    }
+
+    fn stuck_worker_with(setup: crate::SessionSetup) -> (Worker, Arc<AtomicUsize>) {
         let opened = Arc::new(AtomicUsize::new(0));
         let drivers = Drivers::new(vec![Arc::new(Stuck {
             opened: opened.clone(),
@@ -2260,6 +2501,7 @@ mod tests {
                 database: None,
                 tls: TlsMode::Disabled,
                 read_only: false,
+                setup,
                 ..ConnectParams::default()
             },
         });
@@ -2271,6 +2513,118 @@ mod tests {
             }
         ));
         (worker, opened)
+    }
+
+    #[test]
+    fn a_broken_connection_is_opened_again() {
+        let (worker, opened) = stuck_worker();
+        execute(&worker, 1, "UPDATE drop");
+        assert!(matches!(
+            worker.wait(),
+            Event::Statement {
+                result: Err(e),
+                ..
+            } if e.starts_with(BROKEN)
+        ));
+        assert!(matches!(worker.wait(), Event::Executed { .. }));
+        // The next command finds it broken and opens it again first.
+        execute(&worker, 2, "SELECT 2");
+        assert_eq!(worker.wait(), Event::Reconnected { conn: 1 });
+        assert!(matches!(
+            worker.wait(),
+            Event::Statement {
+                request: 2,
+                result: Ok(_),
+                ..
+            }
+        ));
+        assert_eq!(opened.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn a_reading_command_runs_again_on_a_new_connection() {
+        let (worker, opened) = stuck_worker();
+        // The server goes away unnoticed; the next read fails on the old
+        // connection and runs again on a new one, without the error.
+        execute(&worker, 1, "UPDATE quietly");
+        assert!(matches!(
+            worker.wait(),
+            Event::Statement { result: Ok(_), .. }
+        ));
+        assert!(matches!(worker.wait(), Event::Executed { .. }));
+        execute(&worker, 2, "SELECT 2");
+        assert_eq!(worker.wait(), Event::Reconnected { conn: 1 });
+        assert!(matches!(
+            worker.wait(),
+            Event::Statement {
+                request: 2,
+                result: Ok(_),
+                ..
+            }
+        ));
+        assert!(matches!(worker.wait(), Event::Executed { request: 2, .. }));
+        assert_eq!(opened.load(Ordering::SeqCst), 2);
+        // A write is never run twice: its error shows.
+        execute(&worker, 3, "UPDATE quietly");
+        assert!(matches!(
+            worker.wait(),
+            Event::Statement { result: Ok(_), .. }
+        ));
+        assert!(matches!(worker.wait(), Event::Executed { .. }));
+        execute(&worker, 4, "UPDATE x");
+        assert!(matches!(
+            worker.wait(),
+            Event::Statement {
+                request: 4,
+                result: Err(_),
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn statements_past_the_query_timeout_are_cancelled() {
+        let (worker, opened) = stuck_worker_with(crate::SessionSetup {
+            query_timeout: 1,
+            ..crate::SessionSetup::default()
+        });
+        execute(&worker, 1, "SELECT interruptible");
+        assert_eq!(
+            worker.wait(),
+            Event::StatementTimedOut {
+                conn: 1,
+                request: 1,
+                index: 0,
+                seconds: 1
+            }
+        );
+        // The error of the statement is shown: it was no cancel of the user.
+        assert!(matches!(
+            worker.wait(),
+            Event::Statement {
+                index: 0,
+                result: Err(_),
+                ..
+            }
+        ));
+        assert!(matches!(
+            worker.wait(),
+            Event::Executed {
+                cancelled: false,
+                ..
+            }
+        ));
+        // Quick statements do not time out, and the connection stays.
+        execute(&worker, 2, "SELECT 2");
+        assert!(matches!(
+            worker.wait(),
+            Event::Statement {
+                request: 2,
+                result: Ok(_),
+                ..
+            }
+        ));
+        assert_eq!(opened.load(Ordering::SeqCst), 1);
     }
 
     fn execute(worker: &Worker, request: RequestId, sql: &str) {
