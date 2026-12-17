@@ -54,6 +54,8 @@ pub fn run() {
             commands::startup,
             commands::texts,
             commands::save_settings,
+            commands::export_settings,
+            commands::import_settings,
             updates::latest_release,
             sessions::drivers,
             sessions::sessions,

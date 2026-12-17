@@ -488,6 +488,13 @@ function Shell({ startup }: { startup: Startup }) {
         settings={settings}
         dataFolder={dataFolder}
         onChange={changeSettings}
+        onImported={(next) => {
+          // Saved already; the language may be another one now.
+          if (next.language !== settings.language) {
+            api.texts(next.language).then((reply) => setI18n(makeI18n(reply.language, reply.texts)));
+          }
+          setSettings(next);
+        }}
       />
       <AboutDialog open={aboutOpen} onOpenChange={setAboutOpen} app={app} />
     </I18nContext.Provider>

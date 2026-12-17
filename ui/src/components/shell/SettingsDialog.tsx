@@ -2,11 +2,13 @@ import { Keyboard, SlidersHorizontal } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
-import type { Language, Settings, Theme } from "@/lib/api";
+import { api, type Language, type Settings, type Theme } from "@/lib/api";
 import { LANGUAGE_NAMES, useI18n } from "@/lib/i18n";
 import { keymapChanges, keymapOf } from "@/lib/keymap";
 import { cn } from "@/lib/utils";
@@ -22,9 +24,11 @@ interface Props {
   dataFolder: string | null;
   /** Saves at once, like every other change of a setting. */
   onChange: (settings: Settings) => void;
+  /** Settings read from an imported file, already saved. */
+  onImported: (settings: Settings) => void;
 }
 
-export function SettingsDialog({ page, onPage, settings, dataFolder, onChange }: Props) {
+export function SettingsDialog({ page, onPage, settings, dataFolder, onChange, onImported }: Props) {
   const { t, tf } = useI18n();
   const open = page !== null;
   // Esc ends the wait for the keys of a shortcut, not the window.
@@ -141,9 +145,59 @@ export function SettingsDialog({ page, onPage, settings, dataFolder, onChange }:
             />
             <span />
             <p className="-mt-1 text-xs text-muted-foreground">{t("settings.restore_tabs_hint")}</p>
+
+            <Label>{t("settings.transfer")}</Label>
+            <Transfer onImported={onImported} />
           </div>
         )}
       </DialogContent>
     </Dialog>
+  );
+}
+
+/** Settings and sessions to and from a file, for another computer. */
+function Transfer({ onImported }: { onImported: (settings: Settings) => void }) {
+  const { t, tf } = useI18n();
+  const [settings, setSettings] = useState(true);
+  const [sessions, setSessions] = useState(true);
+  const [done, setDone] = useState<string | null>(null);
+  const fail = (error: unknown) => setDone(String(error));
+  return (
+    <div className="flex flex-col gap-1.5">
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          size="sm"
+          variant="outline"
+          className="h-7"
+          onClick={() => api.exportSettings().then((path) => path && setDone(tf("settings.exported", { path })), fail)}
+        >
+          {t("settings.export")}
+        </Button>
+        <Button
+          size="sm"
+          variant="outline"
+          className="h-7"
+          disabled={!settings && !sessions}
+          onClick={() =>
+            api.importSettings(settings, sessions).then((reply) => {
+              if (!reply) return;
+              setDone(tf("settings.imported", { added: reply.imported.added, known: reply.imported.known }));
+              if (reply.imported.settings) onImported(reply.settings);
+            }, fail)
+          }
+        >
+          {t("settings.import")}
+        </Button>
+        <label className="flex items-center gap-1.5 text-xs">
+          <Checkbox checked={settings} onCheckedChange={(v) => setSettings(v === true)} />
+          {t("settings.import_settings")}
+        </label>
+        <label className="flex items-center gap-1.5 text-xs">
+          <Checkbox checked={sessions} onCheckedChange={(v) => setSessions(v === true)} />
+          {t("settings.import_sessions")}
+        </label>
+      </div>
+      <p className="text-xs text-muted-foreground">{done ?? t("settings.transfer_hint")}</p>
+    </div>
   );
 }

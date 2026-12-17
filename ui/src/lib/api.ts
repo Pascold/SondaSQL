@@ -61,6 +61,14 @@ export const api = {
   startup: () => invoke<Startup>("startup"),
   texts: (language: Language | null) => invoke<TextsReply>("texts", { language }),
   saveSettings: (settings: Settings) => invoke<Settings>("save_settings", { settings }),
+  /** The path written, or `null` when cancelled. */
+  exportSettings: () => invoke<string | null>("export_settings"),
+  /** `null` when cancelled. */
+  importSettings: (settings: boolean, sessions: boolean) =>
+    invoke<{ imported: { added: number; known: number; settings: boolean }; settings: Settings } | null>("import_settings", {
+      settings,
+      sessions,
+    }),
   latestRelease: () => invoke<Release | null>("latest_release"),
   /** Calls `handler` when the daily check finds a newer release. */
   onUpdate: (handler: (release: Release) => void) => listen<Release>("update", ({ payload }) => handler(payload)),

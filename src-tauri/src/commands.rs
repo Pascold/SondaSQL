@@ -259,6 +259,80 @@ fn save(state: &AppState, settings: Settings) -> Result<Settings, String> {
     Ok(Settings::of(&config))
 }
 
+/// Asks where to write the settings and the sessions (never passwords) and
+/// writes them. Returns the path, or `None` when the user cancelled.
+#[tauri::command]
+pub async fn export_settings(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    use tauri::Manager;
+    use tauri_plugin_dialog::DialogExt;
+    let state = app.state::<AppState>();
+    let text = state
+        .config()
+        .exported()
+        .to_toml()
+        .map_err(|e| e.to_string())?;
+    let Some(path) = app
+        .dialog()
+        .file()
+        .set_file_name("sondasql-settings.toml")
+        .add_filter("TOML", &["toml"])
+        .blocking_save_file()
+    else {
+        return Ok(None);
+    };
+    let path = path.into_path().map_err(|e| e.to_string())?;
+    std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(Some(path.display().to_string()))
+}
+
+/// What an import changed, and the settings as they are now.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportReply {
+    imported: config::Imported,
+    settings: Settings,
+}
+
+/// Asks for a file written by [`export_settings`] and takes its settings
+/// and its sessions, as chosen. `None` when the user cancelled.
+#[tauri::command]
+pub async fn import_settings(
+    app: tauri::AppHandle,
+    settings: bool,
+    sessions: bool,
+) -> Result<Option<ImportReply>, String> {
+    use tauri::Manager;
+    use tauri_plugin_dialog::DialogExt;
+    let Some(path) = app
+        .dialog()
+        .file()
+        .add_filter("TOML", &["toml"])
+        .blocking_pick_file()
+    else {
+        return Ok(None);
+    };
+    let path = path.into_path().map_err(|e| e.to_string())?;
+    let state = app.state::<AppState>();
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let other = AppConfig::from_toml(&text).map_err(|e| {
+        text_with(
+            state.language(),
+            "settings.import_unreadable",
+            &[
+                ("path", &path.display().to_string()),
+                ("error", &e.to_string()),
+            ],
+        )
+    })?;
+    let mut config = state.config();
+    let imported = config.import(other, settings, sessions);
+    state.save_config(&config)?;
+    Ok(Some(ImportReply {
+        imported,
+        settings: Settings::of(&config),
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

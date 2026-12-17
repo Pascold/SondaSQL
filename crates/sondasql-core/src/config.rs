@@ -687,7 +687,67 @@ pub fn valid_shortcut(id: &str, keys: &str) -> bool {
     id_ok && keys.chars().count() <= 40 && !keys.chars().any(char::is_control)
 }
 
+/// What an import of settings and sessions changed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Imported {
+    /// Sessions added.
+    pub added: usize,
+    /// Sessions left out: the same session is here already.
+    pub known: usize,
+    /// The settings were taken.
+    pub settings: bool,
+}
+
 impl AppConfig {
+    /// The settings and sessions to take to another computer: no recent
+    /// files and no statistics. Passwords are never in the file.
+    pub fn exported(&self) -> Self {
+        Self {
+            recent_files: Vec::new(),
+            session_stats: Default::default(),
+            ..self.clone()
+        }
+    }
+
+    /// Takes the settings (with `settings`) and the sessions (with
+    /// `sessions`) of an exported file. A session that is here already, up
+    /// to its id, is left out; one whose id is taken gets a new id.
+    pub fn import(&mut self, other: AppConfig, settings: bool, sessions: bool) -> Imported {
+        let mut imported = Imported::default();
+        if settings {
+            self.language = other.language;
+            self.theme = other.theme;
+            self.page_size = other.page_size.clamp(PAGE_SIZES.0, PAGE_SIZES.1);
+            self.check_updates = other.check_updates;
+            self.restore_tabs = other.restore_tabs;
+            self.shortcuts = other.shortcuts;
+            imported.settings = true;
+        }
+        if sessions {
+            for mut session in other.sessions {
+                let same = |known: &Session| {
+                    Session {
+                        id: session.id.clone(),
+                        ..known.clone()
+                    } == session
+                };
+                if self.sessions.iter().any(same) {
+                    imported.known += 1;
+                    continue;
+                }
+                if !valid_session_id(&session.id)
+                    || self.sessions.iter().any(|s| s.id == session.id)
+                {
+                    session.id = new_session_id(&self.sessions);
+                }
+                self.sessions.push(session);
+                imported.added += 1;
+            }
+        }
+        imported
+    }
+
     /// Puts `path` first in the recent files. Returns whether the list
     /// changed.
     pub fn add_recent_file(&mut self, path: &str) -> bool {
@@ -1005,6 +1065,59 @@ theme = \"light\"
         assert_eq!(config.language, None);
         assert_eq!(config.config_version, CONFIG_VERSION);
         assert!(!config.to_toml().unwrap().contains("future_option"));
+    }
+
+    #[test]
+    fn settings_and_sessions_go_to_another_computer() {
+        let session = |id: &str, host: &str| Session {
+            id: id.into(),
+            name: host.into(),
+            host: host.into(),
+            ..Session::default()
+        };
+        let mut there = AppConfig {
+            theme: Theme::Dark,
+            recent_files: vec!["a.sql".into()],
+            sessions: vec![session("s1", "alpha"), session("s2", "beta")],
+            ..AppConfig::default()
+        };
+        there.shortcuts.insert("query.new".into(), "f8".into());
+        there
+            .session_stats
+            .insert("s1".into(), SessionStats::default());
+        let exported = there.exported();
+        assert!(exported.recent_files.is_empty() && exported.session_stats.is_empty());
+        let file = exported.to_toml().unwrap();
+
+        let mut here = AppConfig {
+            sessions: vec![session("x9", "alpha"), session("s2", "gamma")],
+            ..AppConfig::default()
+        };
+        let imported = here.import(AppConfig::from_toml(&file).unwrap(), true, true);
+        // `alpha` is here under another id; `beta` is new, but its id is
+        // taken by `gamma`.
+        assert_eq!(
+            imported,
+            Imported {
+                added: 1,
+                known: 1,
+                settings: true
+            }
+        );
+        assert_eq!(here.theme, Theme::Dark);
+        assert_eq!(
+            here.shortcuts.get("query.new").map(String::as_str),
+            Some("f8")
+        );
+        let beta = here.sessions.iter().find(|s| s.host == "beta").unwrap();
+        assert_ne!(beta.id, "s2");
+        assert_eq!(here.sessions.len(), 3);
+
+        let mut only = AppConfig::default();
+        let imported = only.import(AppConfig::from_toml(&file).unwrap(), false, true);
+        assert!(!imported.settings);
+        assert_eq!(only.theme, Theme::default());
+        assert_eq!(only.sessions.len(), 2);
     }
 
     #[test]
