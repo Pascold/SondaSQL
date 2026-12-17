@@ -177,6 +177,23 @@ pub(crate) const FOREIGN_KEYS_SQL: &str = "SELECT con.conname::text, \
      JOIN pg_class ft ON ft.oid = con.confrelid JOIN pg_namespace fn ON fn.oid = ft.relnamespace \
      WHERE con.contype = 'f' AND n.nspname = $1 AND t.relname = $2 ORDER BY con.conname";
 
+/// Foreign keys of other tables that point at a table: the other table
+/// and its columns where [`FOREIGN_KEYS_SQL`] has the referenced ones.
+pub(crate) const REFERENCES_SQL: &str = "SELECT con.conname::text, \
+     (SELECT string_agg(a.attname::text, E'\\x1f' ORDER BY k.o) \
+      FROM unnest(con.conkey) WITH ORDINALITY k(n, o) \
+      JOIN pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = k.n), \
+     n.nspname::text, t.relname::text, \
+     (SELECT string_agg(a.attname::text, E'\\x1f' ORDER BY k.o) \
+      FROM unnest(con.confkey) WITH ORDINALITY k(n, o) \
+      JOIN pg_attribute a ON a.attrelid = con.confrelid AND a.attnum = k.n), \
+     con.confupdtype::text, con.confdeltype::text \
+     FROM pg_constraint con JOIN pg_class t ON t.oid = con.conrelid \
+     JOIN pg_namespace n ON n.oid = t.relnamespace \
+     JOIN pg_class ft ON ft.oid = con.confrelid JOIN pg_namespace fn ON fn.oid = ft.relnamespace \
+     WHERE con.contype = 'f' AND fn.nspname = $1 AND ft.relname = $2 \
+     ORDER BY n.nspname, t.relname, con.conname";
+
 /// The rule of a foreign key action letter.
 pub(crate) fn action(code: Option<&str>) -> String {
     match code {

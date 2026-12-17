@@ -201,6 +201,7 @@ mod tests {
                 on_update: "CASCADE".into(),
                 on_delete: "RESTRICT".into(),
             }],
+            referenced_by: Vec::new(),
             create_statement: String::new(),
             triggers: Vec::new(),
         }

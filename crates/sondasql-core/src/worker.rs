@@ -1317,6 +1317,15 @@ async fn load_structure(
         structure.indexes = connection.table_indexes(database, name).await?;
         structure.foreign_keys = connection.table_foreign_keys(database, name).await?;
         structure.triggers = connection.table_triggers(database, name).await?;
+        // Without them the structure is still whole; a server may not let
+        // the user read the other tables.
+        structure.referenced_by = match connection.table_references(database, name).await {
+            Ok(keys) => keys,
+            Err(error) => {
+                tracing::warn!(%error, "the references of a table could not be read");
+                Vec::new()
+            }
+        };
     }
     structure.create_statement = connection.create_statement(database, name, kind).await?;
     Ok(structure)

@@ -231,6 +231,12 @@ async fn browsing_and_running() {
     assert_eq!(keys[0].referenced_table, "customers");
     assert_eq!(keys[0].referenced_database, ns);
     assert_eq!(keys[0].on_delete, "CASCADE");
+    let references = c.table_references(&ns, "customers").await.unwrap();
+    assert_eq!(references.len(), 1, "{references:?}");
+    assert_eq!(references[0].referenced_table, "orders");
+    assert_eq!(references[0].referenced_database, ns);
+    assert_eq!(references[0].columns, ["customer"]);
+    assert_eq!(references[0].referenced_columns, ["id"]);
 
     let page = c
         .select_page(&PageQuery {

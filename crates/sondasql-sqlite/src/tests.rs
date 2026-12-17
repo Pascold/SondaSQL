@@ -111,6 +111,16 @@ async fn browsing_and_running() {
     assert_eq!(keys[0].referenced_table, "customers");
     assert_eq!(keys[0].referenced_columns, ["id"]);
     assert_eq!(keys[0].on_delete, "CASCADE");
+    let references = c.table_references("main", "customers").await.unwrap();
+    assert_eq!(references.len(), 1, "{references:?}");
+    assert_eq!(references[0].referenced_table, "orders");
+    assert_eq!(references[0].columns, ["customer"]);
+    assert_eq!(references[0].referenced_columns, ["id"]);
+    assert!(c
+        .table_references("main", "orders")
+        .await
+        .unwrap()
+        .is_empty());
     let create = c
         .create_statement("main", "orders", ObjectKind::Table)
         .await

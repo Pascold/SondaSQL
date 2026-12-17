@@ -578,6 +578,10 @@ pub struct TableStructure {
     pub columns: Vec<ColumnInfo>,
     pub indexes: Vec<IndexInfo>,
     pub foreign_keys: Vec<ForeignKeyInfo>,
+    /// Foreign keys of other tables that point at this one (see
+    /// [`Connection::table_references`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub referenced_by: Vec<ForeignKeyInfo>,
     /// The `CREATE` statement the server shows for the object.
     pub create_statement: String,
     /// The statements that make the triggers of a table, for databases
@@ -699,6 +703,18 @@ pub trait Connection: Send {
         database: &'a str,
         table: &'a str,
     ) -> BoxFuture<'a, Result<Vec<ForeignKeyInfo>, Error>>;
+
+    /// Foreign keys of other tables that point at `table`, for going from
+    /// a row to the rows that refer to it. In each, `columns` are those of
+    /// the other table, `referenced_database` and `referenced_table` name
+    /// the other table and `referenced_columns` are those of `table`.
+    fn table_references<'a>(
+        &'a mut self,
+        _database: &'a str,
+        _table: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<ForeignKeyInfo>, Error>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
 
     /// The `CREATE` statement of a table, view or routine.
     fn create_statement<'a>(
@@ -1059,6 +1075,7 @@ mod tests {
                 columns: vec!["id".into()],
             }],
             foreign_keys: vec![],
+            referenced_by: vec![],
             create_statement: "CREATE TABLE t (id int)".into(),
             triggers: vec!["CREATE TRIGGER x AFTER INSERT ON t BEGIN SELECT 1; END".into()],
         };

@@ -367,6 +367,65 @@ fn database_or_main(database: &str) -> String {
     }
 }
 
+/// The foreign keys of `table`, by their place in its `CREATE` statement.
+fn foreign_keys(
+    conn: &rusqlite::Connection,
+    database: &str,
+    table: &str,
+) -> rusqlite::Result<Vec<ForeignKeyInfo>> {
+    let (database, table) = (database.to_owned(), table.to_owned());
+    let rows = strings(
+        conn,
+        "SELECT id, \"table\", \"from\", \"to\", on_update, on_delete \
+         FROM pragma_foreign_key_list(?1, ?2) ORDER BY id, seq",
+        &[&table, &database],
+        6,
+    )?;
+    let create = object_sql(conn, &database, &table)?.unwrap_or_default();
+    let names = design::foreign_key_names(&create);
+    let mut keys: Vec<(String, ForeignKeyInfo)> = Vec::new();
+    for r in rows {
+        let id = r[0].clone().unwrap_or_default();
+        let referenced = r[1].clone().unwrap_or_default();
+        let from = r[2].clone().unwrap_or_default();
+        let to = r[3].clone();
+        if keys.last().is_none_or(|(last, _)| *last != id) {
+            let number: usize = id.parse().unwrap_or(0);
+            // SQLite lists the keys from the last one written.
+            let name = names
+                .len()
+                .checked_sub(number + 1)
+                .and_then(|k| names.get(k).cloned())
+                .flatten()
+                .unwrap_or_else(|| format!("fk_{}_{}", table, number + 1));
+            keys.push((
+                id.clone(),
+                ForeignKeyInfo {
+                    name,
+                    columns: Vec::new(),
+                    referenced_database: database.clone(),
+                    referenced_table: referenced.clone(),
+                    referenced_columns: Vec::new(),
+                    on_update: r[4].clone().unwrap_or_default(),
+                    on_delete: r[5].clone().unwrap_or_default(),
+                },
+            ));
+        }
+        let key = &mut keys.last_mut().expect("pushed").1;
+        key.columns.push(from);
+        let to = match to {
+            Some(to) => to,
+            // A key on the primary key of the other table.
+            None => primary_columns(&table_info(conn, &database, &referenced)?)
+                .get(key.columns.len() - 1)
+                .cloned()
+                .unwrap_or_default(),
+        };
+        key.referenced_columns.push(to);
+    }
+    Ok(keys.into_iter().map(|(_, key)| key).collect())
+}
+
 /// The `CREATE` statement of an object as SQLite keeps it.
 fn object_sql(
     conn: &rusqlite::Connection,
@@ -644,57 +703,35 @@ impl Connection for SqliteConnection {
         table: &'a str,
     ) -> BoxFuture<'a, Result<Vec<ForeignKeyInfo>, Error>> {
         let (database, table) = (database_or_main(database), table.to_owned());
+        self.with(move |conn| foreign_keys(conn, &database, &table))
+    }
+
+    fn table_references<'a>(
+        &'a mut self,
+        database: &'a str,
+        table: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<ForeignKeyInfo>, Error>> {
+        let (database, table) = (database_or_main(database), table.to_owned());
         self.with(move |conn| {
-            let rows = strings(
+            let schema = format!("{}.sqlite_master", sql::quote_ident(&database));
+            let others = strings(
                 conn,
-                "SELECT id, \"table\", \"from\", \"to\", on_update, on_delete \
-                 FROM pragma_foreign_key_list(?1, ?2) ORDER BY id, seq",
-                &[&table, &database],
-                6,
+                &format!("SELECT name FROM {schema} WHERE type = 'table' ORDER BY name"),
+                &[],
+                1,
             )?;
-            let create = object_sql(conn, &database, &table)?.unwrap_or_default();
-            let names = design::foreign_key_names(&create);
-            let mut keys: Vec<(String, ForeignKeyInfo)> = Vec::new();
-            for r in rows {
-                let id = r[0].clone().unwrap_or_default();
-                let referenced = r[1].clone().unwrap_or_default();
-                let from = r[2].clone().unwrap_or_default();
-                let to = r[3].clone();
-                if keys.last().is_none_or(|(last, _)| *last != id) {
-                    let number: usize = id.parse().unwrap_or(0);
-                    // SQLite lists the keys from the last one written.
-                    let name = names
-                        .len()
-                        .checked_sub(number + 1)
-                        .and_then(|k| names.get(k).cloned())
-                        .flatten()
-                        .unwrap_or_else(|| format!("fk_{}_{}", table, number + 1));
-                    keys.push((
-                        id.clone(),
-                        ForeignKeyInfo {
-                            name,
-                            columns: Vec::new(),
-                            referenced_database: database.clone(),
-                            referenced_table: referenced.clone(),
-                            referenced_columns: Vec::new(),
-                            on_update: r[4].clone().unwrap_or_default(),
-                            on_delete: r[5].clone().unwrap_or_default(),
-                        },
-                    ));
+            let mut references = Vec::new();
+            for other in others.into_iter().filter_map(|r| r[0].clone()) {
+                for key in foreign_keys(conn, &database, &other)? {
+                    if key.referenced_table.eq_ignore_ascii_case(&table) {
+                        references.push(ForeignKeyInfo {
+                            referenced_table: other.clone(),
+                            ..key
+                        });
+                    }
                 }
-                let key = &mut keys.last_mut().expect("pushed").1;
-                key.columns.push(from);
-                let to = match to {
-                    Some(to) => to,
-                    // A key on the primary key of the other table.
-                    None => primary_columns(&table_info(conn, &database, &referenced)?)
-                        .get(key.columns.len() - 1)
-                        .cloned()
-                        .unwrap_or_default(),
-                };
-                key.referenced_columns.push(to);
             }
-            Ok(keys.into_iter().map(|(_, key)| key).collect())
+            Ok(references)
         })
     }
 

@@ -560,6 +560,15 @@ async fn reads_structure(engine: &str) {
     assert_eq!(keys[0].referenced_table, "sondasql_parent");
     assert_eq!(keys[0].referenced_columns, ["id"]);
     assert_eq!(keys[0].on_delete, "CASCADE");
+    let references = connection
+        .table_references(db, "sondasql_parent")
+        .await
+        .expect("references");
+    assert_eq!(references.len(), 1, "{references:?}");
+    assert_eq!(references[0].referenced_table, "sondasql_child");
+    assert_eq!(references[0].referenced_database, db);
+    assert_eq!(references[0].columns, ["parent_id"]);
+    assert_eq!(references[0].referenced_columns, ["id"]);
 
     let table = connection
         .create_statement(db, "sondasql_child", ObjectKind::Table)

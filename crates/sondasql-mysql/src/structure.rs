@@ -31,6 +31,18 @@ pub(crate) const FOREIGN_KEYS_SQL: &str = "SELECT k.CONSTRAINT_NAME, k.COLUMN_NA
      WHERE k.TABLE_SCHEMA = ? AND k.TABLE_NAME = ? AND k.REFERENCED_TABLE_NAME IS NOT NULL \
      ORDER BY k.CONSTRAINT_NAME, k.ORDINAL_POSITION";
 
+/// Foreign keys of other tables that point at a table: the other table
+/// and its columns where [`FOREIGN_KEYS_SQL`] has the referenced ones.
+pub(crate) const REFERENCES_SQL: &str = "SELECT k.CONSTRAINT_NAME, k.COLUMN_NAME, \
+     k.TABLE_SCHEMA, k.TABLE_NAME, k.REFERENCED_COLUMN_NAME, \
+     r.UPDATE_RULE, r.DELETE_RULE \
+     FROM information_schema.KEY_COLUMN_USAGE k \
+     JOIN information_schema.REFERENTIAL_CONSTRAINTS r \
+       ON r.CONSTRAINT_SCHEMA = k.CONSTRAINT_SCHEMA AND r.CONSTRAINT_NAME = k.CONSTRAINT_NAME \
+      AND r.TABLE_NAME = k.TABLE_NAME \
+     WHERE k.REFERENCED_TABLE_SCHEMA = ? AND k.REFERENCED_TABLE_NAME = ? \
+     ORDER BY k.TABLE_SCHEMA, k.TABLE_NAME, k.CONSTRAINT_NAME, k.ORDINAL_POSITION";
+
 /// A row of [`COLUMNS_SQL`].
 pub(crate) type ColumnRow = (
     String,
@@ -91,6 +103,33 @@ pub(crate) fn foreign_keys(rows: Vec<ForeignKeyRow>) -> Vec<ForeignKeyInfo> {
     for (name, column, database, table, referenced, on_update, on_delete) in rows {
         match keys.last_mut() {
             Some(key) if key.name == name => {
+                key.columns.push(column);
+                key.referenced_columns.push(referenced);
+            }
+            _ => keys.push(ForeignKeyInfo {
+                name,
+                columns: vec![column],
+                referenced_database: database,
+                referenced_table: table,
+                referenced_columns: vec![referenced],
+                on_update,
+                on_delete,
+            }),
+        }
+    }
+    keys
+}
+
+/// One reference per table and name, as [`foreign_keys`] groups them.
+pub(crate) fn references(rows: Vec<ForeignKeyRow>) -> Vec<ForeignKeyInfo> {
+    let mut keys: Vec<ForeignKeyInfo> = Vec::new();
+    for (name, column, database, table, referenced, on_update, on_delete) in rows {
+        match keys.last_mut() {
+            Some(key)
+                if key.name == name
+                    && key.referenced_database == database
+                    && key.referenced_table == table =>
+            {
                 key.columns.push(column);
                 key.referenced_columns.push(referenced);
             }

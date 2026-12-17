@@ -560,6 +560,21 @@ impl Connection for MySqlConnection {
         })
     }
 
+    fn table_references<'a>(
+        &'a mut self,
+        database: &'a str,
+        table: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<ForeignKeyInfo>, Error>> {
+        Box::pin(async move {
+            let rows: Vec<structure::ForeignKeyRow> = self
+                .conn
+                .exec(structure::REFERENCES_SQL, (database, table))
+                .await
+                .map_err(|e| map_error(e, &self.address))?;
+            Ok(structure::references(rows))
+        })
+    }
+
     fn create_statement<'a>(
         &'a mut self,
         database: &'a str,

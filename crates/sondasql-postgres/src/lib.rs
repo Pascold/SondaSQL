@@ -907,6 +907,36 @@ impl Connection for PgConnection {
         })
     }
 
+    fn table_references<'a>(
+        &'a mut self,
+        database: &'a str,
+        table: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<ForeignKeyInfo>, Error>> {
+        Box::pin(async move {
+            let address = self.address.clone();
+            let (db, _) = namespace::split(database);
+            let db = if db.is_empty() {
+                self.current.clone()
+            } else {
+                db
+            };
+            let (client, schema) = self.at(database).await?;
+            let rows = texts(client, sql::REFERENCES_SQL, &[&schema, table], &address).await?;
+            Ok(rows
+                .into_iter()
+                .map(|r| ForeignKeyInfo {
+                    name: r[0].clone().unwrap_or_default(),
+                    columns: list(r[1].as_ref()),
+                    referenced_database: namespace::join(&db, r[2].as_deref().unwrap_or_default()),
+                    referenced_table: r[3].clone().unwrap_or_default(),
+                    referenced_columns: list(r[4].as_ref()),
+                    on_update: sql::action(r[5].as_deref()),
+                    on_delete: sql::action(r[6].as_deref()),
+                })
+                .collect())
+        })
+    }
+
     fn create_statement<'a>(
         &'a mut self,
         database: &'a str,
