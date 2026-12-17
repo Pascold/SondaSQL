@@ -1090,3 +1090,11 @@ text = "Zapytanie ma nazwane parametry. Ich wartości trafiają do niego jako li
 run = "Uruchom"
 missing = "Brak wartości parametru :{name}."
 
+[plan]
+show_plan = "Plan"
+show_rows = "Wiersze"
+full_scan = "pełny odczyt"
+full_scans = "Plan czyta całe tabele (zaznaczone): pomóc może indeks na filtrowanych lub łączonych kolumnach."
+rows = "wiersze"
+cost = "koszt"
+

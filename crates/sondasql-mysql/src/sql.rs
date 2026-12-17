@@ -38,6 +38,11 @@ impl Dialect for MySqlDialect {
         " LIMIT 1"
     }
 
+    /// The JSON plan: it becomes a tree in the query tab.
+    fn explain(&self) -> &'static str {
+        "EXPLAIN FORMAT=JSON"
+    }
+
     fn dump_prologue(&self) -> String {
         "SET NAMES utf8mb4;\nSET FOREIGN_KEY_CHECKS = 0;\n".into()
     }

@@ -757,6 +757,15 @@ fn key_condition(
     Ok(parts.join(" AND "))
 }
 
+/// The plan in a result of `EXPLAIN`, as a tree, if it holds one.
+#[tauri::command]
+pub fn explain_plan(
+    store: State<'_, ResultStore>,
+    id: ResultId,
+) -> Result<Option<sondasql_core::explain::PlanNode>, String> {
+    store.with(id, sondasql_core::explain::plan_of)
+}
+
 /// The `WHERE` condition of the filters typed under the column names of a
 /// Data tab, as (column, text) pairs; empty for none.
 #[tauri::command]

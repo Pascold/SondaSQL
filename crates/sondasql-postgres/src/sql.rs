@@ -536,6 +536,11 @@ pub(crate) async fn create_table(
 pub struct PostgresDialect;
 
 impl Dialect for PostgresDialect {
+    /// The JSON plan: it becomes a tree in the query tab.
+    fn explain(&self) -> &'static str {
+        "EXPLAIN (FORMAT JSON)"
+    }
+
     fn quote_identifier(&self, name: &str) -> String {
         quote_ident(name)
     }

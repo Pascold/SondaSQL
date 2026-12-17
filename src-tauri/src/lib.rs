@@ -89,6 +89,7 @@ pub fn run() {
             results::filter_by_cell,
             results::column_filters,
             results::key_filter,
+            results::explain_plan,
             results::release_result,
             results::export_text,
             results::export_file,

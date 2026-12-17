@@ -1090,3 +1090,11 @@ text = "The query has named parameters. Their values go into it as literals: a n
 run = "Run"
 missing = "No value for the parameter :{name}."
 
+[plan]
+show_plan = "Plan"
+show_rows = "Rows"
+full_scan = "full scan"
+full_scans = "The plan reads whole tables (marked): an index on the filtered or joined columns may help."
+rows = "rows"
+cost = "cost"
+

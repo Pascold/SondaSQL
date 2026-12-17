@@ -1,5 +1,5 @@
 import type { CompletionResult } from "@codemirror/autocomplete";
-import { CircleAlert, CircleCheck, Download, FolderOpen, History, ListTree, Loader2, Play, Save, Square, Star, StarPlus, TextCursorInput, TextSelect, WandSparkles } from "lucide-react";
+import { CircleAlert, CircleCheck, Download, FolderOpen, History, ListTree, Loader2, Network, Play, Save, Square, Star, StarPlus, TextCursorInput, TextSelect, WandSparkles } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { copyTargetOf, EditBar, keysOf, PreviewDialog, RecordToggle, useGridEditing } from "@/components/data/DataView";
@@ -11,6 +11,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { useI18n, type I18n } from "@/lib/i18n";
 import { useKeysLabels, withKeys } from "@/lib/keymap";
 import { queriesApi, type RunMode } from "@/lib/queries";
+import { resultsApi, type PlanNode } from "@/lib/results";
 import { cn } from "@/lib/utils";
 import { showError, useApp } from "@/stores/app";
 import { connectionOf, useConnections } from "@/stores/connections";
@@ -20,6 +21,7 @@ import { formatQuery } from "@/stores/tools";
 import { rowsResults, useQueries, type QueryRun } from "@/stores/query";
 
 import { favoriteSql } from "./FavoritesDialog";
+import { PlanView } from "./PlanView";
 import { SqlEditor } from "./SqlEditor";
 
 /** The value of the database list for the session's default database. */
@@ -114,6 +116,22 @@ export function QueryTab({ id }: { id: string }) {
     selectedRows.current = rows;
   }, []);
   const [record, setRecord] = useState(false);
+
+  // A result of EXPLAIN shows its plan as a tree, the rows on demand.
+  const [plan, setPlan] = useState<{ id: number; node: PlanNode } | null>(null);
+  const [planShown, setPlanShown] = useState(true);
+  const explained = shownResult && /^\s*(explain|describe)\b/i.test(shownResult.sql) ? shownResult.result.id : null;
+  useEffect(() => {
+    if (explained === null) return;
+    let live = true;
+    resultsApi.explainPlan(explained).then((node) => {
+      if (live) setPlan(node ? { id: explained, node } : null);
+    }, () => {});
+    return () => {
+      live = false;
+    };
+  }, [explained]);
+  const shownPlan = plan && plan.id === explained ? plan.node : null;
 
   if (!tab) return null;
   const databases = connection?.databases.state === "loaded" ? connection.databases.value.map((d) => d.name) : [];
@@ -235,8 +253,20 @@ export function QueryTab({ id }: { id: string }) {
                   {t("query.messages")}
                 </ResultTabButton>
                 {shown && typeof tab.view === "number" && (
-                  <span className="my-0.5 ml-auto">
-                    <RecordToggle record={record} onRecord={setRecord} />
+                  <span className="my-0.5 ml-auto flex">
+                    {shownPlan && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="h-7 gap-1.5"
+                        aria-pressed={planShown}
+                        onClick={() => setPlanShown(!planShown)}
+                      >
+                        <Network className="size-3.5" />
+                        {planShown ? t("plan.show_rows") : t("plan.show_plan")}
+                      </Button>
+                    )}
+                    {!(shownPlan && planShown) && <RecordToggle record={record} onRecord={setRecord} />}
                   </span>
                 )}
                 {shown && typeof tab.view === "number" && (
@@ -262,6 +292,9 @@ export function QueryTab({ id }: { id: string }) {
                   )}
                   {resultView && <EditBar tab={viewId} view={resultView} selectedRows={() => selectedRows.current} />}
                   <div className="min-h-0 flex-1">
+                    {shownPlan && planShown ? (
+                      <PlanView plan={shownPlan} />
+                    ) : (
                       <ResultGrid
                         key={shown.result.id}
                         result={resultView?.page?.result ?? shown.result}
@@ -282,6 +315,7 @@ export function QueryTab({ id }: { id: string }) {
                               : null
                         }
                       />
+                    )}
                   </div>
                   {resultView && <PreviewDialog tab={viewId} view={resultView} />}
                 </div>

@@ -163,6 +163,16 @@ export interface CellView {
   loadable: boolean;
 }
 
+/** One step of a query plan. */
+export interface PlanNode {
+  label: string;
+  details: string[];
+  cost: string | null;
+  rows: string | null;
+  fullScan: boolean;
+  children: PlanNode[];
+}
+
 /** Cells: these rows, each with these columns, in this order. */
 export interface Selection {
   rows: number[];
@@ -209,6 +219,8 @@ export const resultsApi = {
   /** The filter with a condition on the value of a cell added. */
   filterByCell: (id: ResultId, row: number, column: number, kind: "equal" | "notEqual", driver: string, filter: string) =>
     invoke<string>("filter_by_cell", { id, row, column, kind, driver, filter }),
+  /** The plan in a result of EXPLAIN, as a tree. */
+  explainPlan: (id: ResultId) => invoke<PlanNode | null>("explain_plan", { id }),
   /** The filter of the rows that a key joins to a row. */
   keyFilter: (id: ResultId, row: number, columns: string[], targets: string[], driver: string) =>
     invoke<string>("key_filter", { id, row, columns, targets, driver }),
