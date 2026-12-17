@@ -38,7 +38,9 @@ export interface Suggestion {
   label: string;
   /** Put in place of the word. */
   text: string;
-  kind: "table" | "column" | "keyword";
+  kind: "table" | "column" | "function" | "keyword";
+  /** The table of a column, where the statement uses several. */
+  detail?: string;
 }
 
 export interface Completions {
@@ -72,11 +74,19 @@ export const queriesApi = {
     /** Values of the named parameters (`:name`), by name. */
     params: Record<string, string> | null;
   }) => invoke<RunPlan>("run_query", args),
-  complete: (conn: ConnId, database: string | null, text: string, cursor: number, explicit: boolean) =>
-    invoke<Completions | null>("complete", { conn, database, text, cursor, explicit }),
   /** The named parameters of the statements a run of `mode` runs. */
   parameters: (driver: string, script: string, mode: RunMode, from: number, to: number) =>
     invoke<string[]>("query_parameters", { driver, script, mode, from, to }),
+  /** `other`: a database or schema the text names before a dot, and its namespace. */
+  complete: (
+    conn: ConnId,
+    database: string | null,
+    text: string,
+    cursor: number,
+    explicit: boolean,
+    driver: string,
+    other: [string, string] | null,
+  ) => invoke<Completions | null>("complete", { conn, database, text, cursor, explicit, driver, other }),
   append: (text: string, sql: string) => invoke<string>("append_statement", { text, sql }),
   /** True if a result of `sql` shows one row of its table per row. */
   selectsOneTable: (driver: string, sql: string) => invoke<boolean>("selects_one_table", { driver, sql }),

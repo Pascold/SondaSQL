@@ -56,7 +56,7 @@ export function ObjectEditor({ tab, conn, database, kind, name, table, onSaved, 
   );
   const complete = useCallback(
     (text: string, cursor: number, explicit: boolean) =>
-      queriesApi.complete(conn, database, text, cursor, explicit).then((found) =>
+      queriesApi.complete(conn, database, text, cursor, explicit, connection?.session.driver ?? "", null).then((found) =>
         found
           ? {
               from: found.from,
@@ -65,12 +65,12 @@ export function ObjectEditor({ tab, conn, database, kind, name, table, onSaved, 
                 boost: 99 - index,
                 label: item.label,
                 apply: item.text,
-                type: item.kind === "keyword" ? "keyword" : item.kind === "table" ? "type" : "property",
+                type: item.kind === "keyword" ? "keyword" : item.kind === "table" ? "type" : item.kind === "function" ? "function" : "property",
               })),
             }
           : null,
       ),
-    [conn, database],
+    [conn, database, connection?.session.driver],
   );
   const phrases = useMemo(
     () => ({

@@ -390,10 +390,12 @@ pub struct Completions {
     items: Vec<Suggestion>,
 }
 
-/// Tables, columns and keywords for the word before `cursor` (UTF-16
-/// units); after `table.` that table's columns. Without a word only when
-/// `explicit` (Ctrl+Space).
+/// Tables, columns, functions and keywords for the word before `cursor`
+/// (UTF-16 units) in the SQL of `driver`; after `table.` that table's
+/// columns, after `other.` the tables of `other` (a database or schema
+/// and its namespace). Without a word only when `explicit` (Ctrl+Space).
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub fn complete(
     queries: State<'_, QueryState>,
     conn: ConnId,
@@ -401,12 +403,29 @@ pub fn complete(
     text: String,
     cursor: usize,
     explicit: bool,
+    driver: String,
+    other: Option<(String, String)>,
 ) -> Option<Completions> {
+    let all = lock(&queries.names);
+    let empty = Names::default();
     let names = database
-        .and_then(|database| lock(&queries.names).get(&(conn, database)).cloned())
-        .unwrap_or_default();
+        .and_then(|database| all.get(&(conn, database)))
+        .unwrap_or(&empty);
+    // A database or schema the text names before a dot, by its namespace.
+    let other = other.as_ref().and_then(|(qualifier, namespace)| {
+        all.get(&(conn, namespace.clone()))
+            .map(|names| (qualifier.as_str(), names))
+    });
+    let syntax = crate::drivers::registry()
+        .find(&driver)
+        .map_or_else(Default::default, |driver| driver.dialect().syntax());
+    let context = complete::Context {
+        names,
+        syntax,
+        other,
+    };
     let cursor = run::byte_offset(&text, cursor);
-    let suggestions = complete::suggest(&text, cursor, &names, explicit)?;
+    let suggestions = complete::suggest_in(&text, cursor, &context, explicit)?;
     Some(Completions {
         from: run::utf16_offset(&text, suggestions.start),
         to: run::utf16_offset(&text, suggestions.end),

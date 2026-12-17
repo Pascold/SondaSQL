@@ -117,6 +117,8 @@ interface QueryStore {
   append: (id: string, sql: string) => void;
   /** Reads the names of the tab's database (again with `force`). */
   loadNames: (id: string, force?: boolean) => void;
+  /** Reads the names of another database of a connection, once. */
+  loadNamesOf: (conn: ConnId, database: string) => void;
   close: (id: string) => void;
   handle: (event: WorkerEvent) => void;
 }
@@ -138,6 +140,17 @@ export const useQueries = create<QueryStore>((set, get) => {
   const patchRun = (request: RequestId, change: (run: QueryRun, tab: QueryTabState) => Partial<QueryTabState>) => {
     const entry = Object.entries(get().tabs).find(([, tab]) => tab.run?.request === request);
     if (entry && entry[1].run) patch(entry[0], change(entry[1].run, entry[1]));
+  };
+
+  const load = (conn: ConnId, database: string, force: boolean) => {
+    const key = namesKey(conn, database);
+    const known = get().names[key];
+    if (known && !force && known.state !== "failed") return;
+    const request = requestId();
+    set((s) => ({ names: { ...s.names, [key]: { state: "loading", request } } }));
+    sendToWorker({ type: "loadCompletions", conn, request, database }).catch(() =>
+      set((s) => ({ names: { ...s.names, [key]: { state: "failed", request } } })),
+    );
   };
 
   return {
@@ -249,15 +262,9 @@ export const useQueries = create<QueryStore>((set, get) => {
     loadNames(id, force = false) {
       const tab = get().tabs[id];
       if (!tab?.database) return;
-      const key = namesKey(tab.conn, tab.database);
-      const known = get().names[key];
-      if (known && !force && known.state !== "failed") return;
-      const request = requestId();
-      set((s) => ({ names: { ...s.names, [key]: { state: "loading", request } } }));
-      sendToWorker({ type: "loadCompletions", conn: tab.conn, request, database: tab.database }).catch(() =>
-        set((s) => ({ names: { ...s.names, [key]: { state: "failed", request } } })),
-      );
+      load(tab.conn, tab.database, force);
     },
+    loadNamesOf: (conn, database) => load(conn, database, false),
 
     close(id) {
       const tab = get().tabs[id];

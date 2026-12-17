@@ -14,7 +14,7 @@ import { queriesApi, type RunMode } from "@/lib/queries";
 import { resultsApi, type PlanNode } from "@/lib/results";
 import { cn } from "@/lib/utils";
 import { showError, useApp } from "@/stores/app";
-import { connectionOf, useConnections } from "@/stores/connections";
+import { connectionOf, useConnections, type Connection } from "@/stores/connections";
 import { useData } from "@/stores/data";
 import { openFile, saveFile } from "@/stores/editors";
 import { formatQuery } from "@/stores/tools";
@@ -26,6 +26,39 @@ import { SqlEditor } from "./SqlEditor";
 
 /** The value of the database list for the session's default database. */
 const DEFAULT_DATABASE = "\u0000default";
+
+/** The name `text` ends with, plain or in quotes, and the text before it. */
+function lastName(text: string): [string, string] | null {
+  const quote = text.at(-1);
+  if (quote === "`" || quote === '"') {
+    const open = text.lastIndexOf(quote, text.length - 2);
+    return open < 0 ? null : [text.slice(open + 1, -1), text.slice(0, open)];
+  }
+  const word = /[\p{L}\p{N}_$]+$/u.exec(text);
+  return word ? [word[0], text.slice(0, word.index)] : null;
+}
+
+/** The database or schema that the text before the cursor names before a
+ *  dot (`audit.` or `audit.logs.`), and its namespace, if the connection
+ *  has it and it is not the one of the tab. */
+function otherNamespace(head: string, connection: Connection | undefined, database: string | null): [string, string] | null {
+  const typed = head.replace(/[\p{L}\p{N}_$]*$/u, "");
+  if (!typed.endsWith(".") || connection?.databases.state !== "loaded") return null;
+  let found = lastName(typed.slice(0, -1));
+  if (!found) return null;
+  // `db.table.`: the database is the name before the table.
+  if (found[1].endsWith(".")) found = lastName(found[1].slice(0, -1)) ?? found;
+  const name = found[0];
+  const nodes = connection.databases.value;
+  const own = nodes.find((d) => d.name === database);
+  // A schema of the same database, or another database.
+  const parent = own?.parent ?? own?.name;
+  const node =
+    nodes.find((d) => d.parent !== undefined && d.parent === parent && (d.label ?? d.name) === name) ??
+    nodes.find((d) => d.parent === undefined && d.name === name);
+  if (!node || node.name === database) return null;
+  return [name, node.name];
+}
 
 /** The SQL editor of a tab and the results of its last run. */
 
@@ -56,7 +89,11 @@ export function QueryTab({ id }: { id: string }) {
     async (text: string, cursor: number, explicit: boolean): Promise<CompletionResult | null> => {
       const current = useQueries.getState().tabs[id];
       if (!current) return null;
-      const found = await queriesApi.complete(current.conn, current.database, text, cursor, explicit);
+      const connection = connectionOf(useConnections.getState().list, current.conn);
+      const other = otherNamespace(text.slice(0, cursor), connection, current.database);
+      if (other) useQueries.getState().loadNamesOf(current.conn, other[1]);
+      const driver = connection?.session.driver ?? "";
+      const found = await queriesApi.complete(current.conn, current.database, text, cursor, explicit, driver, other);
       if (!found) return null;
       return {
         from: found.from,
@@ -66,8 +103,8 @@ export function QueryTab({ id }: { id: string }) {
           boost: 99 - index,
           label: item.label,
           apply: item.text,
-          detail: t(`query.complete_${item.kind}`),
-          type: item.kind === "keyword" ? "keyword" : item.kind === "table" ? "type" : "property",
+          detail: item.detail ?? t(`query.complete_${item.kind}`),
+          type: item.kind === "keyword" ? "keyword" : item.kind === "table" ? "type" : item.kind === "function" ? "function" : "property",
         })),
       };
     },
