@@ -51,6 +51,8 @@ interface AppStore {
   closingFile: { id: string; name: string } | null;
   /** The query history window. */
   historyOpen: boolean;
+  /** The structure comparison window, from a table or a database. */
+  compare: { conn: number; database: string; table: string | null } | null;
   /** The page of the settings window that is open, if it is. */
   settingsPage: SettingsPage | null;
 
@@ -94,6 +96,7 @@ export const useApp = create<AppStore>((set) => ({
   closingFile: null,
   historyOpen: false,
   settingsPage: null,
+  compare: null,
   quitAsked: false,
 
   notice: null,

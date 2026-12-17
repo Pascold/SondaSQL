@@ -256,6 +256,43 @@ pub fn renames(design: &TableDesign) -> BTreeMap<String, String> {
         .collect()
 }
 
+/// `source` as a change of `target`: the design that makes `target` look
+/// like `source` (a table of another database or server), under the name
+/// of `target`. Columns, indexes and foreign keys with the same name are
+/// changed in place; the others are added or dropped.
+pub fn aligned(source: &TableDesign, target: &TableDesign) -> TableDesign {
+    let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+    let mut design = source.clone();
+    design.name = target.name.clone();
+    for column in &mut design.columns {
+        column.original = target
+            .columns
+            .iter()
+            .find(|c| same(&c.name, &column.name))
+            .map(|c| c.name.clone());
+    }
+    for index in &mut design.indexes {
+        index.original = target
+            .indexes
+            .iter()
+            .find(|i| {
+                (index.kind == IndexKind::Primary && i.kind == IndexKind::Primary)
+                    || (index.kind != IndexKind::Primary && same(&i.name, &index.name))
+            })
+            .map(|i| i.original.clone().unwrap_or_else(|| i.name.clone()));
+    }
+    for key in &mut design.foreign_keys {
+        key.original = target
+            .foreign_keys
+            .iter()
+            .find(|k| same(&k.name, &key.name))
+            .map(|k| k.name.clone());
+    }
+    // Triggers belong to the table that is changed.
+    design.triggers = target.triggers.clone();
+    design
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -266,6 +303,54 @@ mod tests {
             data_type: "int".into(),
             ..ColumnDesign::default()
         }
+    }
+
+    #[test]
+    fn a_source_is_aligned_with_its_target() {
+        let loaded = |c: ColumnDesign| ColumnDesign {
+            original: Some(c.name.clone()),
+            ..c
+        };
+        let source = TableDesign {
+            name: "orders".into(),
+            columns: vec![
+                loaded(column("id")),
+                loaded(column("Total")),
+                loaded(column("note")),
+            ],
+            indexes: vec![IndexDesign {
+                original: Some("PRIMARY".into()),
+                kind: IndexKind::Primary,
+                ..IndexDesign::default()
+            }],
+            ..TableDesign::default()
+        };
+        let target = TableDesign {
+            name: "orders_copy".into(),
+            columns: vec![
+                loaded(column("id")),
+                loaded(column("total")),
+                loaded(column("old")),
+            ],
+            indexes: vec![IndexDesign {
+                original: Some("PRIMARY".into()),
+                kind: IndexKind::Primary,
+                ..IndexDesign::default()
+            }],
+            triggers: vec!["CREATE TRIGGER t …".into()],
+            ..TableDesign::default()
+        };
+        let design = aligned(&source, &target);
+        assert_eq!(design.name, "orders_copy");
+        let originals: Vec<Option<&str>> = design
+            .columns
+            .iter()
+            .map(|c| c.original.as_deref())
+            .collect();
+        // `Total` is `total` renamed; `note` is new; `old` is dropped.
+        assert_eq!(originals, [Some("id"), Some("total"), None]);
+        assert_eq!(design.indexes[0].original.as_deref(), Some("PRIMARY"));
+        assert_eq!(design.triggers, target.triggers);
     }
 
     #[test]

@@ -51,6 +51,7 @@ import { ProcessesTab } from "@/components/tabs/ProcessesTab";
 import { SearchTab } from "@/components/tabs/SearchTab";
 import { UsersTab } from "@/components/tabs/UsersTab";
 import { VariablesTab } from "@/components/tabs/VariablesTab";
+import { CompareDialog } from "@/components/structure/CompareDialog";
 import { ObjectEditor } from "@/components/structure/ObjectEditor";
 import { showObject, showTable } from "@/components/structure/StructureView";
 import { TableDesigner } from "@/components/structure/TableDesigner";
@@ -475,6 +476,7 @@ function Shell({ startup }: { startup: Startup }) {
       <CsvImportDialog />
       <OperationDialog />
       <MaintenanceDialog />
+      <CompareDialog />
       <FavoritesDialog />
       <NewFavoriteDialog />
       <UnsavedDialogs />

@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sondasql_core::design::{self, DesignProblem, TableDesign};
 use sondasql_core::edit::Dialect;
 use sondasql_core::favorites::{Favorite, Favorites};
@@ -171,6 +171,120 @@ pub fn design_statements(
         statements,
         problems,
     })
+}
+
+/// One table of a structure comparison: its `CREATE` statement in the
+/// source and in the target, `None` where it is missing.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComparedTable {
+    name: String,
+    source: Option<String>,
+    target: Option<String>,
+}
+
+/// What makes the target like the source.
+#[derive(Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Comparison {
+    /// Statements, each table's with a comment line before them.
+    statements: Vec<String>,
+    /// Tables that are the same.
+    same: Vec<String>,
+    /// Tables the designer cannot read, or whose change it refuses.
+    skipped: Vec<(String, String)>,
+}
+
+/// The statements that make the tables of `target_database` like those of
+/// the source: changed tables are altered, missing ones made and, with
+/// `drop_extra`, tables only in the target dropped.
+#[tauri::command]
+pub fn compare_structures(
+    state: State<'_, AppState>,
+    driver: String,
+    target_database: String,
+    tables: Vec<ComparedTable>,
+    drop_extra: bool,
+) -> Result<Comparison, String> {
+    let dialect = dialect(&state, &driver)?;
+    let language = state.language();
+    Ok(compare(
+        dialect,
+        &target_database,
+        &tables,
+        drop_extra,
+        |key, args| text_with(language, key, args),
+    ))
+}
+
+fn compare(
+    dialect: &dyn Dialect,
+    database: &str,
+    tables: &[ComparedTable],
+    drop_extra: bool,
+    text: impl Fn(&str, &[(&str, &str)]) -> String,
+) -> Comparison {
+    let mut result = Comparison {
+        statements: Vec::new(),
+        same: Vec::new(),
+        skipped: Vec::new(),
+    };
+    let unreadable = || text("compare.unreadable", &[]);
+    for table in tables {
+        let parse = |create: &str| dialect.parse_table(create);
+        let statements = match (&table.source, &table.target) {
+            (None, None) => continue,
+            (None, Some(_)) => {
+                if drop_extra {
+                    vec![format!(
+                        "DROP TABLE {}",
+                        dialect.qualify(database, &table.name)
+                    )]
+                } else {
+                    continue;
+                }
+            }
+            (Some(source), target) => {
+                let Some(mut design) = parse(source) else {
+                    result.skipped.push((table.name.clone(), unreadable()));
+                    continue;
+                };
+                let original = match target {
+                    Some(target) => match parse(target) {
+                        Some(original) => Some(original),
+                        None => {
+                            result.skipped.push((table.name.clone(), unreadable()));
+                            continue;
+                        }
+                    },
+                    None => None,
+                };
+                match &original {
+                    Some(original) => {
+                        design = design::aligned(&design, original);
+                        let problems = dialect.table_problems(original, &design);
+                        if let Some(problem) = problems.first() {
+                            let args: Vec<(&str, &str)> =
+                                problem.args.iter().map(|(k, v)| (*k, v.as_str())).collect();
+                            result
+                                .skipped
+                                .push((table.name.clone(), text(problem.key, &args)));
+                            continue;
+                        }
+                    }
+                    None => design.name = table.name.clone(),
+                }
+                dialect.table_statements(database, original.as_ref(), &design)
+            }
+        };
+        if statements.is_empty() {
+            result.same.push(table.name.clone());
+        } else {
+            result.statements.push(format!("-- {}", table.name));
+            result.statements.extend(statements);
+        }
+    }
+    result
 }
 
 /// The choices of the designer: data types, and the statements that list
@@ -459,4 +573,51 @@ pub fn save_favorites(
         )
     })?;
     Ok(kept.items().to_vec())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn structures_are_compared_table_by_table() {
+        let dialect = crate::drivers::registry().find("mysql").unwrap().dialect();
+        let table = |name: &str, source: Option<&str>, target: Option<&str>| ComparedTable {
+            name: name.into(),
+            source: source.map(str::to_owned),
+            target: target.map(str::to_owned),
+        };
+        let a = "CREATE TABLE `t` (\n  `id` int(11) NOT NULL,\n  `name` varchar(40) DEFAULT NULL,\n  `added` int(11) DEFAULT NULL,\n  PRIMARY KEY (`id`)\n) ENGINE=InnoDB";
+        let b = "CREATE TABLE `t` (\n  `id` int(11) NOT NULL,\n  `name` varchar(20) DEFAULT NULL,\n  `old` int(11) DEFAULT NULL,\n  PRIMARY KEY (`id`)\n) ENGINE=InnoDB";
+        let only = "CREATE TABLE `n` (\n  `id` int(11) NOT NULL\n) ENGINE=InnoDB";
+        let tables = [
+            table("t", Some(a), Some(b)),
+            table("same", Some(only), Some(only)),
+            table("n", Some(only), None),
+            table("extra", None, Some(only)),
+            table("bad", Some("not sql"), Some(b)),
+        ];
+        let text = |key: &str, _: &[(&str, &str)]| key.to_owned();
+        let found = compare(dialect, "db", &tables, false, text);
+        assert_eq!(found.same, ["same"]);
+        assert_eq!(
+            found.skipped,
+            [("bad".to_string(), "compare.unreadable".to_string())]
+        );
+        let sql = found.statements.join("\n");
+        assert!(sql.contains("-- t\nALTER TABLE `db`.`t`"), "{sql}");
+        assert!(sql.contains("varchar(40)"), "{sql}");
+        assert!(
+            sql.contains("ADD COLUMN `added`") || sql.contains("ADD `added`"),
+            "{sql}"
+        );
+        assert!(sql.contains("DROP COLUMN `old`"), "{sql}");
+        assert!(sql.contains("-- n\nCREATE TABLE `db`.`n`"), "{sql}");
+        assert!(!sql.contains("DROP TABLE"), "{sql}");
+        let dropping = compare(dialect, "db", &tables, true, text);
+        assert!(dropping
+            .statements
+            .iter()
+            .any(|s| s == "DROP TABLE `db`.`extra`"));
+    }
 }

@@ -1664,3 +1664,51 @@ async fn results_know_their_table() {
     assert_eq!(table_of(c, "SELECT 1 AS id").await, None);
     run_script(c, "DROP SCHEMA sondasql_src CASCADE").await;
 }
+
+/// Comparing structures: a table is altered to look like another one, and
+/// then they compare the same.
+#[tokio::test]
+#[ignore = "needs the DBDock PostgreSQL database"]
+async fn structures_compare_and_align() {
+    let (target, mut c) = connect().await;
+    schema(
+        c.as_mut(),
+        "sondasql_compare",
+        "CREATE TABLE source (id integer PRIMARY KEY, name varchar(60) NOT NULL, added date);
+         CREATE TABLE target (id integer PRIMARY KEY, name varchar(20), legacy integer);",
+    )
+    .await;
+    let ns = namespace(&target.database, "sondasql_compare");
+    let dialect = PostgresDriver.dialect();
+    let parse = |create: String| dialect.parse_table(&create).expect("parsed");
+    let source = parse(
+        c.create_statement(&ns, "source", ObjectKind::Table)
+            .await
+            .unwrap(),
+    );
+    let original = parse(
+        c.create_statement(&ns, "target", ObjectKind::Table)
+            .await
+            .unwrap(),
+    );
+    let design = sondasql_core::design::aligned(&source, &original);
+    let statements = dialect.table_statements(&ns, Some(&original), &design);
+    assert!(!statements.is_empty());
+    for sql in &statements {
+        c.execute(sql, 1)
+            .await
+            .unwrap_or_else(|e| panic!("{sql}\n{e}"));
+    }
+    let changed = parse(
+        c.create_statement(&ns, "target", ObjectKind::Table)
+            .await
+            .unwrap(),
+    );
+    let again = sondasql_core::design::aligned(&source, &changed);
+    assert_eq!(
+        dialect.table_statements(&ns, Some(&changed), &again),
+        Vec::<String>::new(),
+        "{statements:?}"
+    );
+    run_script(c.as_mut(), "DROP SCHEMA sondasql_compare CASCADE").await;
+}

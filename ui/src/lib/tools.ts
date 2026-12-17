@@ -80,3 +80,24 @@ export function execute(conn: ConnId, database: string | null, statements: strin
     });
   });
 }
+
+/** What makes the tables of a target like those of a source. */
+export interface Comparison {
+  /** Statements; each table's after a `-- table` comment. */
+  statements: string[];
+  /** Tables that are the same. */
+  same: string[];
+  /** Tables left out, with the reason. */
+  skipped: [string, string][];
+}
+
+export const compareApi = {
+  /** `tables`: each table's CREATE statement in the source and the target,
+   *  `null` where it is missing. */
+  compare: (
+    driver: string,
+    targetDatabase: string,
+    tables: { name: string; source: string | null; target: string | null }[],
+    dropExtra: boolean,
+  ) => invoke<Comparison>("compare_structures", { driver, targetDatabase, tables, dropExtra }),
+};

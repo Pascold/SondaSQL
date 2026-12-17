@@ -2539,3 +2539,67 @@ async fn mariadb_results_know_their_table() {
 async fn mysql_results_know_their_table() {
     results_know_their_table("mysql").await;
 }
+
+/// Comparing structures on a real server: a table is altered to look like
+/// another one, and then they compare the same.
+async fn structures_compare_and_align(engine: &str) {
+    let target = target(engine);
+    let driver = MySqlDriver;
+    let dialect = driver.dialect();
+    let db = target.database.clone();
+    let mut c = driver
+        .connect(&params(&target, TlsMode::Disabled))
+        .await
+        .expect("connect");
+    for sql in [
+        "DROP TABLE IF EXISTS sc_source",
+        "DROP TABLE IF EXISTS sc_target",
+        "CREATE TABLE sc_source (id INT NOT NULL AUTO_INCREMENT, name VARCHAR(60) NOT NULL, \
+         price DECIMAL(10,2) DEFAULT 0.00, added DATE NULL, PRIMARY KEY (id), KEY idx_name (name)) \
+         ENGINE=InnoDB",
+        "CREATE TABLE sc_target (id INT NOT NULL AUTO_INCREMENT, name VARCHAR(20) NULL, \
+         price DECIMAL(10,2) DEFAULT 0.00, legacy INT NULL, PRIMARY KEY (id)) ENGINE=InnoDB",
+    ] {
+        c.execute(sql, 1)
+            .await
+            .unwrap_or_else(|e| panic!("{sql}\n{e}"));
+    }
+    let source = dialect
+        .parse_table(&show_create(c.as_mut(), &db, "sc_source").await)
+        .expect("source");
+    let original = dialect
+        .parse_table(&show_create(c.as_mut(), &db, "sc_target").await)
+        .expect("target");
+    let design = sondasql_core::design::aligned(&source, &original);
+    let statements = dialect.table_statements(&db, Some(&original), &design);
+    assert!(!statements.is_empty());
+    for sql in &statements {
+        c.execute(sql, 1)
+            .await
+            .unwrap_or_else(|e| panic!("{sql}\n{e}"));
+    }
+    let changed = dialect
+        .parse_table(&show_create(c.as_mut(), &db, "sc_target").await)
+        .expect("changed");
+    let again = sondasql_core::design::aligned(&source, &changed);
+    assert_eq!(
+        dialect.table_statements(&db, Some(&changed), &again),
+        Vec::<String>::new(),
+        "{statements:?}"
+    );
+    for sql in ["DROP TABLE sc_source", "DROP TABLE sc_target"] {
+        c.execute(sql, 1).await.expect("drop");
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs the DBDock MariaDB database"]
+async fn mariadb_structures_compare_and_align() {
+    structures_compare_and_align("mariadb").await;
+}
+
+#[tokio::test]
+#[ignore = "needs the DBDock MySQL database"]
+async fn mysql_structures_compare_and_align() {
+    structures_compare_and_align("mysql").await;
+}

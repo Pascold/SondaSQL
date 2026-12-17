@@ -789,3 +789,49 @@ async fn results_know_their_table() {
     );
     assert_eq!(table_of("SELECT 1 AS id").await, None);
 }
+
+/// Comparing structures: a table is altered (rebuilt) to look like another
+/// one, and then they compare the same.
+#[tokio::test]
+async fn structures_compare_and_align() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = open(&dir).await;
+    run_script(
+        c.as_mut(),
+        "CREATE TABLE source (id INTEGER PRIMARY KEY, name TEXT NOT NULL, added TEXT);
+         CREATE TABLE target (id INTEGER PRIMARY KEY, name TEXT, legacy INTEGER);
+         INSERT INTO target (name, legacy) VALUES ('a', 1);",
+    )
+    .await;
+    let dialect = SqliteDriver.dialect();
+    let parse = |create: String| dialect.parse_table(&create).expect("parsed");
+    let source = parse(
+        c.create_statement("main", "source", ObjectKind::Table)
+            .await
+            .unwrap(),
+    );
+    let original = parse(
+        c.create_statement("main", "target", ObjectKind::Table)
+            .await
+            .unwrap(),
+    );
+    let design = sondasql_core::design::aligned(&source, &original);
+    let statements = dialect.table_statements("main", Some(&original), &design);
+    assert!(!statements.is_empty());
+    for sql in &statements {
+        c.execute(sql, 1)
+            .await
+            .unwrap_or_else(|e| panic!("{sql}\n{e}"));
+    }
+    let changed = parse(
+        c.create_statement("main", "target", ObjectKind::Table)
+            .await
+            .unwrap(),
+    );
+    let again = sondasql_core::design::aligned(&source, &changed);
+    assert_eq!(
+        dialect.table_statements("main", Some(&changed), &again),
+        Vec::<String>::new(),
+        "{statements:?}"
+    );
+}

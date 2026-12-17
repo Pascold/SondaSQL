@@ -120,6 +120,7 @@ pub fn run() {
             tools::variable_statements,
             tools::table_design,
             tools::design_statements,
+            tools::compare_structures,
             tools::design_choices,
             tools::kill_statement,
             tools::maintenance_statement,

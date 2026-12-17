@@ -1,36 +1,4 @@
-import {
-  Activity,
-  CalendarClock,
-  ChevronRight,
-  Copy,
-  Database,
-  DatabaseZap,
-  Download,
-  Eraser,
-  Eye,
-  FolderTree,
-  FunctionSquare,
-  Gauge,
-  ListOrdered,
-  Loader2,
-  PenLine,
-  Plus,
-  Puzzle,
-  RefreshCw,
-  Search,
-  Shapes,
-  SquareFunction,
-  SquareTerminal,
-  Table2,
-  TableProperties,
-  Trash2,
-  FileCode2,
-  Unplug,
-  Upload,
-  UsersRound,
-  Wrench,
-  Zap,
-} from "lucide-react";
+import { Activity, CalendarClock, ChevronRight, Copy, Database, DatabaseZap, Download, Eraser, Eye, FileCode2, FolderTree, FunctionSquare, Gauge, GitCompareArrows, ListOrdered, Loader2, PenLine, Plus, Puzzle, RefreshCw, Search, Shapes, SquareFunction, SquareTerminal, Table2, TableProperties, Trash2, Unplug, Upload, UsersRound, Wrench, Zap } from "lucide-react";
 import { useEffect, type ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
 
@@ -241,6 +209,10 @@ function DatabaseRow({ conn, database, depth = 1 }: { conn: number; database: Da
               <ContextMenuItem onSelect={() => useTabs.getState().openSearch(conn, database.name)}>
                 <Search />
                 {t("search.menu")}
+              </ContextMenuItem>
+              <ContextMenuItem onSelect={() => useApp.setState({ compare: { conn, database: database.name, table: null } })}>
+                <GitCompareArrows />
+                {t("compare.menu")}
               </ContextMenuItem>
               {maintenance && (
                 <ContextMenuItem
@@ -492,6 +464,10 @@ function ObjectRow({ node, depth = 2 }: { node: Extract<Node, { kind: "object" }
             <ContextMenuItem disabled={readOnly} onSelect={() => useApp.setState({ csvImport: { conn, database, table: name } })}>
               <Upload />
               {t("csv.menu")}
+            </ContextMenuItem>
+            <ContextMenuItem onSelect={() => useApp.setState({ compare: { conn, database, table: name } })}>
+              <GitCompareArrows />
+              {t("compare.menu")}
             </ContextMenuItem>
             {(!driver || driver.maintenance.length > 0) && (
               <ContextMenuItem
