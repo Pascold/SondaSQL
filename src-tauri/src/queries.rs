@@ -9,6 +9,7 @@ use serde::Serialize;
 use sondasql_core::history::{self, History, HistoryEntry};
 use sondasql_core::paths::AppPaths;
 use sondasql_core::sql::complete::{self, Names, Suggestion};
+use sondasql_core::sql::params;
 use sondasql_core::sql::run::{self, RunMode, RunStatement};
 use sondasql_core::worker::{Command, ConnId, Event, RequestId};
 use sondasql_core::{ObjectKind, QueryOutcome};
@@ -89,6 +90,7 @@ pub fn run_query(
     mode: RunMode,
     from: usize,
     to: usize,
+    params: Option<std::collections::HashMap<String, String>>,
 ) -> Result<RunPlan, String> {
     let start = run::byte_offset(&script, from);
     let end = run::byte_offset(&script, to);
@@ -107,6 +109,20 @@ pub fn run_query(
             dialect.explain(),
         ),
         None => run::statements(&script, mode, start, end),
+    };
+    // Named parameters take the values typed for them.
+    let statements = match (&params, dialect) {
+        (Some(values), Some(dialect)) => statements
+            .into_iter()
+            .map(|mut statement| {
+                statement.text = params::fill(&statement.text, dialect.syntax(), values, dialect)
+                    .map_err(|name| {
+                    text_with(state.language(), "params.missing", &[("name", &name)])
+                })?;
+                Ok(statement)
+            })
+            .collect::<Result<Vec<_>, String>>()?,
+        _ => statements,
     };
     let mut plan = RunPlan {
         changes_names: statements.iter().any(|s| run::changes_names(&s.text)),
@@ -142,6 +158,36 @@ pub fn run_query(
         return Err(text_with(state.language(), "status.worker_missing", &[]));
     }
     Ok(plan)
+}
+
+/// The names of the parameters (`:name`) of the statements that a run of
+/// `mode` would run, each once.
+#[tauri::command]
+pub fn query_parameters(
+    driver: String,
+    script: String,
+    mode: RunMode,
+    from: usize,
+    to: usize,
+) -> Result<Vec<String>, String> {
+    let dialect = crate::drivers::registry()
+        .find(&driver)
+        .ok_or_else(|| format!("unknown database type {driver}"))?
+        .dialect();
+    let start = run::byte_offset(&script, from);
+    let end = run::byte_offset(&script, to);
+    let statements = run::statements_in(
+        &script,
+        mode,
+        start,
+        end,
+        dialect.syntax(),
+        dialect.explain(),
+    );
+    Ok(params::names(
+        statements.iter().map(|s| s.text.as_str()),
+        dialect.syntax(),
+    ))
 }
 
 /// One result of a statement, as the web view gets it.

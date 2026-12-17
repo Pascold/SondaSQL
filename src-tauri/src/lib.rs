@@ -139,6 +139,7 @@ pub fn run() {
             queries::complete,
             queries::append_statement,
             queries::selects_one_table,
+            queries::query_parameters,
             queries::history_entries,
             queries::history_clear,
             files::open_sql_file,

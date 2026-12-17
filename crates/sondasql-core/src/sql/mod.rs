@@ -4,6 +4,7 @@
 
 pub mod complete;
 pub mod format;
+pub mod params;
 pub mod run;
 pub mod split;
 pub mod templates;

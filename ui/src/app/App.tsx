@@ -33,6 +33,7 @@ import { OperationDialog } from "@/components/tree/OperationDialog";
 import { ObjectExportDialog } from "@/components/export/ObjectExportDialog";
 import { FavoritesDialog, NewFavoriteDialog } from "@/components/query/FavoritesDialog";
 import { HistoryDialog } from "@/components/query/HistoryDialog";
+import { ParamsDialog } from "@/components/query/ParamsDialog";
 import { QueryTab } from "@/components/query/QueryTab";
 import { SessionManager } from "@/components/sessions/SessionManager";
 import { AboutDialog } from "@/components/shell/AboutDialog";
@@ -478,6 +479,7 @@ function Shell({ startup }: { startup: Startup }) {
       <NewFavoriteDialog />
       <UnsavedDialogs />
       <HistoryDialog />
+      <ParamsDialog />
       <SettingsDialog
         page={settingsPage}
         onPage={(settingsPage) => useApp.setState({ settingsPage })}

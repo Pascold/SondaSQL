@@ -1083,3 +1083,10 @@ grid_view_cell = "Show the whole value"
 grid_duplicate = "Duplicate rows"
 grid_record_next = "Next row in the record view"
 grid_record_previous = "Previous row in the record view"
+
+[params]
+title = "Parameters"
+text = "The query has named parameters. Their values go into it as literals: a number stays a number, NULL is NULL, =NOW() is SQL as it is, anything else is text."
+run = "Run"
+missing = "No value for the parameter :{name}."
+

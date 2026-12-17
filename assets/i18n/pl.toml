@@ -1083,3 +1083,10 @@ grid_view_cell = "Pokaż całą wartość"
 grid_duplicate = "Duplikuj wiersze"
 grid_record_next = "Następny wiersz w widoku rekordu"
 grid_record_previous = "Poprzedni wiersz w widoku rekordu"
+
+[params]
+title = "Parametry"
+text = "Zapytanie ma nazwane parametry. Ich wartości trafiają do niego jako literały: liczba zostaje liczbą, NULL to NULL, =NOW() to SQL bez zmian, wszystko inne to tekst."
+run = "Uruchom"
+missing = "Brak wartości parametru :{name}."
+

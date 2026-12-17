@@ -105,8 +105,12 @@ interface QueryStore {
   setSelection: (id: string, from: number, to: number) => void;
   setDatabase: (id: string, database: string | null) => void;
   setView: (id: string, view: number | "messages") => void;
-  /** Runs statements: all, the selection or the one at the cursor. */
-  run: (id: string, mode: RunMode) => void;
+  /** Runs statements: all, the selection or the one at the cursor. With
+   *  named parameters it asks for their values first (`asking`). */
+  run: (id: string, mode: RunMode, params?: Record<string, string>) => void;
+  /** A run waiting for the values of its parameters. */
+  asking: { id: string; mode: RunMode; names: string[] } | null;
+  stopAsking: () => void;
   /** Stops the running statement; false when nothing runs. */
   cancel: (id: string) => boolean;
   /** Adds `sql` as a statement at the end of the editor. */
@@ -158,7 +162,10 @@ export const useQueries = create<QueryStore>((set, get) => {
     },
     setView: (id, view) => patch(id, { view }),
 
-    run(id, mode) {
+    asking: null,
+    stopAsking: () => set({ asking: null }),
+
+    run(id, mode, params) {
       const tab = get().tabs[id];
       if (!tab || tab.run?.running) return;
       // A new run replaces the results, and their changes with them.
@@ -171,10 +178,30 @@ export const useQueries = create<QueryStore>((set, get) => {
       const connection = connectionOf(useConnections.getState().list, tab.conn)?.session;
       const session = connection?.name ?? "";
       const driver = connection?.driver ?? "";
+      if (!params) {
+        // Named parameters: their values are asked for, then it runs.
+        queriesApi.parameters(driver, tab.text, mode, from, to).then((names) => {
+          if (names.length > 0) set({ asking: { id, mode, names } });
+          else get().run(id, mode, {});
+        }, showError);
+        return;
+      }
+      set({ asking: null });
       const request = requestId();
       early.set(request, []);
       queriesApi
-        .run({ conn: tab.conn, request, database: tab.database, session, driver, script: tab.text, mode, from, to })
+        .run({
+          conn: tab.conn,
+          request,
+          database: tab.database,
+          session,
+          driver,
+          script: tab.text,
+          mode,
+          from,
+          to,
+          params: Object.keys(params).length > 0 ? params : null,
+        })
         .then((plan) => {
           useData.getState().closeOwned(id);
           release(get().tabs[id]?.run ?? null);
