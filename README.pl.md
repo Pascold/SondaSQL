@@ -113,6 +113,20 @@ oglądasz jej dane albo piszesz SQL i go uruchamiasz.
 - **Kolumny siatki**: przeciągnij nazwę kolumny, aby ją przesunąć, ukrywaj
   kolumny menu pod prawym przyciskiem na nazwie kolumny albo **Kolumny…**.
   Karta Dane zapamiętuje kolejność i ukryte kolumny każdej tabeli.
+- **Zakresy komórek**: Shift+klik albo przeciągnięcie po komórkach; pasek
+  pod siatką pokazuje ich liczbę oraz sumę, średnią, najmniejszą i
+  największą z liczb. **Kopiuj jako** kopiuje zaznaczenie jako tekst
+  rozdzielany tabulatorem, CSV, JSON, tabelę Markdown, `INSERT`, `UPDATE`
+  (po kluczu głównym) albo listę do `IN (…)`.
+- **Wklejanie do siatki** (Ctrl+V): komórki skopiowane z arkusza trafiają
+  od zaznaczonej komórki, wiersze za ostatnim stają się nowymi, a jedna
+  wartość wypełnia zaznaczony zakres. **Duplikuj wiersze** (Ctrl+D)
+  kopiuje wiersze bez ich klucza.
+- **Klucze obce**: prawy klik na wartości kolumny klucza otwiera wiersz,
+  na który wskazuje; **Wiersze, które się do niego odwołują** otwiera
+  wiersze innych tabel, które na niego wskazują.
+- **Filtry kolumn** w karcie Dane: filtry wpisane pod nazwami kolumn
+  (`abc`, `=5`, `>10`, `1..9`, `!abc`, `NULL`) stają się `WHERE` strony.
 - **Okno komórki** (Shift+Enter albo menu pod prawym przyciskiem): długa
   wartość w całości, JSON sformatowany i sprawdzony, wartości binarne
   szesnastkowo; zapis wartości do pliku, a w karcie Dane jej edycja i
@@ -128,7 +142,21 @@ oglądasz jej dane albo piszesz SQL i go uruchamiasz.
   głównym.
 - **Filtr z komórki**: prawy klik na wartości w karcie Dane pokazuje
   wiersze z tą wartością albo z każdą inną.
-- **Plan zapytania** (Ctrl+E): EXPLAIN dla zapytania pod kursorem.
+- **Plan zapytania** (Ctrl+E): EXPLAIN dla zapytania pod kursorem jako
+  drzewo kroków z liczbą wierszy i kosztem; pełne odczyty tabel są
+  zaznaczone. Wiersze planu są jedno kliknięcie dalej.
+- **Parametry**: `WHERE id = :id` pyta o wartość `:id` przed
+  uruchomieniem i zapamiętuje ją na następny raz.
+- **Porównanie struktury** (prawy klik na tabeli albo bazie): polecenia,
+  po których tabela albo cała baza tego samego typu, na dowolnym otwartym
+  połączeniu, wygląda jak ta, do skopiowania albo otwarcia w karcie
+  zapytania.
+- **Zerwane połączenia** otwierają się same ponownie (po uśpieniu albo
+  restarcie serwera); polecenie, które tylko czyta, wykonuje się jeszcze
+  raz na nowym połączeniu.
+- **Ustawienia na inny komputer**: Ustawienia > Inny komputer eksportuje
+  ustawienia i sesje do pliku i je importuje; hasła zostają w magazynie
+  haseł.
 - **Kolor sesji i sesje tylko do odczytu**: kolor oznacza sesję (np.
   czerwony dla produkcji) w drzewie i na pasku stanu; sesja tylko do
   odczytu wykonuje tylko polecenia, które czytają, a serwer odrzuca zapis.
@@ -169,7 +197,9 @@ oglądasz jej dane albo piszesz SQL i go uruchamiasz.
 - **Historia zapytań** (Ctrl+H): każde wykonane zapytanie, z sesją, bazą i
   czasem, z wyszukiwaniem; kliknięcie wstawia je z powrotem do edytora.
 - **Podpowiadanie nazw** (Ctrl+Spacja albo kropka po nazwie lub aliasie tabeli):
-  tabele, kolumny i słowa kluczowe bazy, w której działa edytor.
+  tabele, kolumny, funkcje i słowa kluczowe bazy, w której działa edytor;
+  najpierw kolumny tabel z bieżącego zapytania, a `inna_baza.` pokazuje
+  tabele innej bazy albo schematu.
 - **Duże tabele** działają płynnie: rysowane są tylko widoczne wiersze siatki.
 - **Informacja o aktualizacji**: „Nowa wersja” na pasku stanu prowadzi do
   najnowszego wydania. SondaSQL wysyła jedno anonimowe zapytanie do
@@ -305,7 +335,10 @@ ustawieniami, informuje o tym na pasku stanu i zachowuje stary plik jako
 | **Ctrl+B** | Pokaż albo ukryj panel boczny |
 | **Ctrl+H** | Historia zapytań |
 | **Ctrl+O** | Menedżer sesji |
-| **Ctrl+C** | Kopiuj zaznaczoną komórkę albo wiersze |
+| **Ctrl+C** | Kopiuj zaznaczoną komórkę, zakres albo wiersze |
+| **Ctrl+V** | Wklej komórki do siatki edytowalnej tabeli |
+| **Ctrl+D** | Duplikuj zaznaczone wiersze (bez klucza) |
+| **Shift+klik**, przeciągnięcie | Zaznacz zakres komórek |
 | **Klik**, **Shift+klik**, **Ctrl+klik** na komórce albo numerze wiersza | Zaznacz wiersze |
 | **Ctrl+F** | Szukaj i zamieniaj w edytorze zapytań; w siatce szukaj tekstu w wierszach |
 | **Enter**, **F3** / **Shift+Enter**, **Shift+F3** | Następny albo poprzedni wynik szukania w siatce |

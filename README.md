@@ -116,6 +116,21 @@ and run it.
 - **Columns of the grid**: drag a column name to move it, hide columns
   with the right-click menu of a column name or **Columns…**. The Data tab
   keeps the order and the hidden columns of each table.
+- **Ranges of cells**: Shift+click or drag over cells; a bar under the grid
+  shows how many there are and the sum, average, smallest and largest of
+  their numbers. **Copy as** puts the selection on the clipboard as
+  tab-separated text, CSV, JSON, a Markdown table, `INSERT`, `UPDATE` (by
+  the primary key) or a list for `IN (…)`.
+- **Paste into the grid** (Ctrl+V): cells copied from a spreadsheet go in
+  from the selected cell on, rows past the last become new rows, and one
+  value fills a selected range. **Duplicate rows** (Ctrl+D) copies rows
+  without their key.
+- **Foreign keys**: a right click on a value of a key column opens the row
+  it points to; **Rows that refer to this one** opens the rows of other
+  tables that point to it.
+- **Column filters** in the Data tab: filters typed under the column names
+  (`abc`, `=5`, `>10`, `1..9`, `!abc`, `NULL`) become the `WHERE` of the
+  page.
 - **Cell window** (Shift+Enter or the right-click menu): a long value
   whole, JSON formatted and checked, binary values in hex; save a value to
   a file, and in the Data tab edit it or load it from a file.
@@ -129,7 +144,20 @@ and run it.
   `SELECT`, `INSERT`, `UPDATE` or `DELETE` by its primary key.
 - **Filter from a cell**: a right click on a value in the Data tab shows
   the rows with that value, or with any other one.
-- **Explain** (Ctrl+E): the plan of the statement under the cursor.
+- **Explain** (Ctrl+E): the plan of the statement under the cursor as a
+  tree of its steps, with their rows and cost; full table scans are
+  marked. The rows of the plan are a click away.
+- **Parameters**: `WHERE id = :id` asks for the value of `:id` before the
+  query runs, and keeps it for the next time.
+- **Compare structure** (a right click on a table or a database): the
+  statements that make a table or a whole database of the same type, on
+  any open connection, look like this one, to copy or open in a query tab.
+- **Lost connections** are opened again by themselves (after sleep or a
+  restart of the server); a command that only reads runs again on the new
+  connection.
+- **Settings to another computer**: Settings > Another computer exports
+  the settings and the sessions to a file and imports them; passwords stay
+  in the password store.
 - **Session color and read-only sessions**: a color marks a session (for
   example red for production) in the tree and the status bar; a read-only
   session runs only statements that read, and the server refuses writes.
@@ -170,7 +198,9 @@ and run it.
 - **Query history** (Ctrl+H): every statement run, with session, database
   and time, searchable; a click puts it back into the editor.
 - **Name completion** (Ctrl+Space, or a dot after a table name or alias):
-  tables, columns and keywords of the database the editor runs in.
+  tables, columns, functions and keywords of the database the editor runs
+  in; columns of the tables the statement uses come first, and
+  `other_database.` lists the tables of another database or schema.
 - **Large tables** stay smooth: only the visible rows of the grid are drawn.
 - **Update notice**: "New version" in the status bar links to the newest
   release. SondaSQL makes one anonymous request to the public GitHub API on
@@ -302,7 +332,10 @@ says so in the status bar and keeps the old file as `config.toml.bak`.
 | **Ctrl+B** | Show or hide the side panel |
 | **Ctrl+H** | Query history |
 | **Ctrl+O** | Session manager |
-| **Ctrl+C** | Copy the selected cell or rows |
+| **Ctrl+C** | Copy the selected cell, range or rows |
+| **Ctrl+V** | Paste cells into the grid of an editable table |
+| **Ctrl+D** | Duplicate the selected rows (without their key) |
+| **Shift+click**, drag | Select a range of cells |
 | **Click**, **Shift+click**, **Ctrl+click** on a cell or row number | Select rows |
 | **Ctrl+F** | Search and replace in the query editor; in a grid, find a text in the rows |
 | **Enter**, **F3** / **Shift+Enter**, **Shift+F3** | Next or previous match of the search in a grid |

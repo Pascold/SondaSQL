@@ -7,6 +7,54 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Foreign keys lead to their rows**: a right click on a value of a key
+  column opens the row it points to, and **Rows that refer to this one**
+  opens the rows of other tables that point to the row. Read-only sessions
+  have it too.
+- **Paste into the grid** (Ctrl+V): tab-separated cells, as spreadsheets
+  copy them, go in from the selected cell on; rows past the last become
+  new rows, and one value fills a selected range. **Duplicate rows**
+  (Ctrl+D) adds copies without their primary key.
+- **Column filters** in the Data tab: a row of filters under the column
+  names (`abc` holds it, `=5`, `<>x`, `>10`, `1..9`, `!abc`, `NULL`,
+  `!NULL`); Enter filters the rows, together with the `WHERE` field.
+- **Ranges of cells**: Shift+click or drag over cells. A bar under the
+  grid shows how many cells there are and the sum, average, smallest and
+  largest of their numbers; Ctrl+C copies the range.
+- **Copy as**: the selection as tab-separated text with column names, CSV,
+  JSON, a Markdown table, `INSERT`, `UPDATE` by the primary key or a list
+  for `IN (…)`.
+- **Parameters in queries**: `WHERE id = :id` asks for the value of each
+  parameter before the query runs and keeps it for the next run. Numbers
+  stay numbers, `NULL` is NULL and `=NOW()` is SQL as it is.
+- **Explain as a tree**: Ctrl+E shows the plan of MariaDB, MySQL and
+  PostgreSQL (from their JSON plans) and of SQLite as steps with their
+  rows and cost, with full table scans marked.
+- **Better completion**: functions of the database, columns of the tables
+  the statement uses first (with their table), names in double quotes for
+  PostgreSQL and SQLite, and `other_database.` or `other_schema.` for the
+  tables of another database or schema.
+- **Compare structure** of a table or a whole database with another one of
+  the same type, on any open connection: the `ALTER`, `CREATE` and,
+  optionally, `DROP` statements that make the other one the same, to copy
+  or open in a query tab.
+- **Lost connections are opened again**: a connection that broke (sleep,
+  a restart of the server, a dropped network) or was idle for a minute is
+  checked before the next command and opened again, with a note in the
+  status bar. A command that only reads runs once more on the new
+  connection instead of failing.
+- **Settings to another computer**: Settings > Another computer exports
+  the settings and the sessions to a file and imports them; sessions that
+  are there already are left out, and passwords stay in the password store.
+
+### Changed
+
+- The **query timeout** of a session now stops every statement and works
+  for SQLite too: a statement the server does not stop in time is
+  cancelled, and the query tab says that the timeout stopped it.
+
 ## [0.3.4] - 2026-12-15
 
 Query results of one table can be edited like the Data tab. Grids find
