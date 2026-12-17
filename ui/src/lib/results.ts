@@ -86,6 +86,9 @@ export interface TableStructure {
   columns: ColumnInfo[];
   indexes: IndexInfo[];
   foreignKeys: ForeignKeyInfo[];
+  /** Keys of other tables that point at this one: `columns` are theirs,
+   *  `referencedTable` is the other table, `referencedColumns` ours. */
+  referencedBy?: ForeignKeyInfo[];
   createStatement: string;
   /** The triggers of a table, where the designer rebuilds tables (SQLite). */
   triggers?: string[];
@@ -160,6 +163,38 @@ export interface CellView {
   loadable: boolean;
 }
 
+/** Cells: these rows, each with these columns, in this order. */
+export interface Selection {
+  rows: number[];
+  columns: number[];
+}
+
+export interface Summary {
+  cells: number;
+  values: number;
+  numbers: number;
+  sum: string | null;
+  average: string | null;
+  min: string | null;
+  max: string | null;
+}
+
+export type CopyFormat = "cells" | "tsv" | "csv" | "json" | "markdown" | "insert" | "update" | "inList";
+
+/** The table that copied INSERT and UPDATE statements name. */
+export interface CopyTarget {
+  driver: string;
+  database: string | null;
+  table: string;
+  key: string[];
+}
+
+export interface Pasted {
+  edits: EditsSummary;
+  rows: number;
+  columns: number;
+}
+
 export interface ExportRequest {
   id: ResultId;
   options: ExportOptions;
@@ -174,6 +209,11 @@ export const resultsApi = {
   /** The filter with a condition on the value of a cell added. */
   filterByCell: (id: ResultId, row: number, column: number, kind: "equal" | "notEqual", driver: string, filter: string) =>
     invoke<string>("filter_by_cell", { id, row, column, kind, driver, filter }),
+  /** The filter of the rows that a key joins to a row. */
+  keyFilter: (id: ResultId, row: number, columns: string[], targets: string[], driver: string) =>
+    invoke<string>("key_filter", { id, row, columns, targets, driver }),
+  /** The WHERE condition of filters typed under column names, by name. */
+  columnFilters: (driver: string, filters: [string, string][]) => invoke<string>("column_filters", { driver, filters }),
   release: (id: ResultId) => invoke<void>("release_result", { id }).catch(() => {}),
   /** The text to type in, or `null` if the cell cannot be edited. */
   editStart: (id: ResultId, row: number, column: number) => invoke<string | null>("edit_start", { id, row, column }),
@@ -193,6 +233,14 @@ export const resultsApi = {
   /** Where the next or previous cell with `text` is. */
   find: (id: ResultId, text: string, columns: number[], from: GridCell | null, backwards: boolean) =>
     invoke<FindResult>("result_find", { id, text, columns, from, backwards }),
+  summary: (id: ResultId, selection: Selection) => invoke<Summary>("result_summary", { id, selection }),
+  copyAs: (id: ResultId, selection: Selection, format: CopyFormat, target: CopyTarget) =>
+    invoke<string>("result_copy_as", { id, selection, format, target }),
+  /** Pasted text from (row, columns[0]) on; one value with `fill` goes into all of it. */
+  paste: (id: ResultId, row: number, columns: number[], text: string, fill: Selection | null) =>
+    invoke<Pasted>("edit_paste", { id, row, columns, text, fill }),
+  /** Copies of the rows as new rows; the `skip` columns keep their default. */
+  duplicate: (id: ResultId, rows: number[], skip: number[]) => invoke<EditsSummary>("edit_duplicate", { id, rows, skip }),
   preview: (id: ResultId, database: string, table: string, driver: string, key: string[]) =>
     invoke<string[]>("edit_preview", { id, database, table, driver, key }),
 

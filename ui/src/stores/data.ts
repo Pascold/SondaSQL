@@ -8,8 +8,10 @@ import {
   resultsApi,
   type CellEdit,
   type EditsSummary,
+  type ForeignKeyInfo,
   type PageInfo,
   type PreviewError,
+  type Selection,
 } from "@/lib/results";
 import {
   requestId,
@@ -58,11 +60,20 @@ export interface DataState {
   filterInput: string;
   /** The filter of the shown page. */
   filter: string;
+  /** Filters typed under the column names, by column name. */
+  columnFilters: Record<string, string>;
+  /** Their condition, added to `filter`. */
+  columnFilter: string;
   /** The request of the page being loaded. */
   loading: RequestId | null;
   page: PageInfo | null;
   error: string | null;
   key: KeyState;
+  /** The request of the structure of the table, while it loads. */
+  structureRequest: RequestId | null;
+  /** Foreign keys of the table, and those of other tables that point at it. */
+  foreignKeys: ForeignKeyInfo[];
+  references: ForeignKeyInfo[];
   /** Unsaved changes of the shown page. */
   edits: EditsSummary;
   /** Grows with every change, so the grid fetches the rows again. */
@@ -75,7 +86,13 @@ export interface DataState {
   saved: number | null;
 }
 
-type Change = Partial<Pick<DataState, "offset" | "order" | "filter" | "filterInput">>;
+type Change = Partial<Pick<DataState, "offset" | "order" | "filter" | "filterInput" | "columnFilters" | "columnFilter">>;
+
+/** The filter field and the filters of the columns together. */
+export function wholeFilter(filter: string, columnFilter: string): string {
+  if (filter && columnFilter) return `(${filter}) AND ${columnFilter}`;
+  return filter || columnFilter;
+}
 
 interface DataStore {
   views: Record<string, DataState>;
@@ -88,6 +105,8 @@ interface DataStore {
   /** Closes the views of the results of query tab `owner`. */
   closeOwned: (owner: string) => void;
   setFilterInput: (tab: string, text: string) => void;
+  /** Filters the rows by the filters typed under the column names. */
+  setColumnFilters: (tab: string, filters: Record<string, string>) => void;
   applyFilter: (tab: string) => void;
   clearFilter: (tab: string) => void;
   /** Shows the rows that match `filter`, also in the filter field. */
@@ -106,6 +125,10 @@ interface DataStore {
   loadCellFile: (tab: string, row: number, column: number) => Promise<void>;
   addRow: (tab: string) => void;
   toggleDelete: (tab: string, rows: number[]) => void;
+  /** Pasted text from (row, columns[0]) on; one value with `fill` goes into all of it. */
+  paste: (tab: string, row: number, columns: number[], text: string, fill: Selection | null) => void;
+  /** Copies of the rows as new rows, without their key. */
+  duplicate: (tab: string, rows: number[]) => void;
   discard: (tab: string) => void;
   /** Builds the statements and shows them. */
   showPreview: (tab: string) => void;
@@ -149,7 +172,7 @@ export const useData = create<DataStore>((set, get) => {
       query: {
         database: next.database,
         table: next.table,
-        filter: next.filter || null,
+        filter: wholeFilter(next.filter, next.columnFilter) || null,
         order: next.order,
         offset: next.offset,
         limit: useApp.getState().pageSize,
@@ -175,7 +198,9 @@ export const useData = create<DataStore>((set, get) => {
       if (view(tab)) return;
       const filter = pendingFilters.get(tab) ?? "";
       pendingFilters.delete(tab);
-      const keyRequest = isView || readOnly ? null : requestId();
+      // The structure gives the key, and the foreign keys also to a
+      // read-only session.
+      const structureRequest = isView ? null : requestId();
       set((s) => ({
         views: {
           ...s.views,
@@ -189,15 +214,20 @@ export const useData = create<DataStore>((set, get) => {
             order: null,
             filterInput: filter,
             filter,
+            columnFilters: {},
+            columnFilter: "",
             loading: null,
             page: null,
             error: null,
             key: readOnly
               ? { state: "readOnly" }
-              : keyRequest === null
+              : structureRequest === null
                 ? { state: "view" }
-                : { state: "loading", request: keyRequest },
+                : { state: "loading", request: structureRequest },
+            structureRequest,
             edits: NO_EDITS(null),
+            foreignKeys: [],
+            references: [],
             version: 0,
             preview: null,
             saving: null,
@@ -207,16 +237,18 @@ export const useData = create<DataStore>((set, get) => {
         },
       }));
       load(tab);
-      if (keyRequest !== null) {
+      if (structureRequest !== null) {
         resultsApi
-          .loadStructure(conn, keyRequest, database, table, "table")
-          .catch((error) => patch(tab, { key: { state: "failed", error: String(error) } }));
+          .loadStructure(conn, structureRequest, database, table, "table")
+          .catch((error) => {
+            if (!readOnly) patch(tab, { key: { state: "failed", error: String(error) } });
+          });
       }
     },
 
     adopt(id, owner, conn, database, table, driver, readOnly, page) {
       if (view(id)) return;
-      const keyRequest = readOnly ? null : requestId();
+      const structureRequest = requestId();
       set((s) => ({
         views: {
           ...s.views,
@@ -230,11 +262,16 @@ export const useData = create<DataStore>((set, get) => {
             order: null,
             filterInput: "",
             filter: "",
+            columnFilters: {},
+            columnFilter: "",
             loading: null,
             page,
             error: null,
-            key: keyRequest === null ? { state: "readOnly" } : { state: "loading", request: keyRequest },
+            key: readOnly ? { state: "readOnly" } : { state: "loading", request: structureRequest },
+            structureRequest,
             edits: NO_EDITS(page),
+            foreignKeys: [],
+            references: [],
             version: 0,
             preview: null,
             saving: null,
@@ -243,11 +280,11 @@ export const useData = create<DataStore>((set, get) => {
           },
         },
       }));
-      if (keyRequest !== null) {
-        resultsApi
-          .loadStructure(conn, keyRequest, database, table, "table")
-          .catch((error) => patch(id, { key: { state: "failed", error: String(error) } }));
-      }
+      resultsApi
+        .loadStructure(conn, structureRequest, database, table, "table")
+        .catch((error) => {
+          if (!readOnly) patch(id, { key: { state: "failed", error: String(error) } });
+        });
     },
 
     closeOwned(owner) {
@@ -255,6 +292,15 @@ export const useData = create<DataStore>((set, get) => {
     },
 
     setFilterInput: (tab, filterInput) => patch(tab, { filterInput }),
+    setColumnFilters(tab, filters) {
+      const current = view(tab);
+      if (!current) return;
+      const kept = Object.fromEntries(Object.entries(filters).filter(([, text]) => text.trim() !== ""));
+      resultsApi.columnFilters(current.driver, Object.entries(kept)).then(
+        (columnFilter) => load(tab, { columnFilters: kept, columnFilter, offset: 0 }),
+        showError,
+      );
+    },
     applyFilter: (tab) => load(tab, { filter: view(tab)?.filterInput.trim() ?? "", offset: 0 }),
     clearFilter: (tab) => load(tab, { filter: "", filterInput: "", offset: 0 }),
     setFilter: (tab, filter) => load(tab, { filter, filterInput: filter, offset: 0 }),
@@ -288,6 +334,17 @@ export const useData = create<DataStore>((set, get) => {
       }
     },
     toggleDelete: (tab, rows) => edit(tab, (id) => resultsApi.toggleDelete(id, rows)),
+    paste: (tab, row, columns, text, fill) =>
+      edit(tab, (id) => resultsApi.paste(id, row, columns, text, fill).then((pasted) => pasted.edits)),
+    duplicate(tab, rows) {
+      const current = view(tab);
+      if (!current?.page || current.key.state !== "primary") return;
+      // The key must not repeat: it keeps its default (AUTO_INCREMENT).
+      const names = current.page.result.columns.map((c) => c.name);
+      const key = current.key.columns;
+      const skip = names.flatMap((name, i) => (key.includes(name) ? [i] : []));
+      edit(tab, (id) => resultsApi.duplicate(id, rows, skip));
+    },
     discard: (tab) => edit(tab, (id) => resultsApi.discard(id)),
 
     showPreview(tab) {
@@ -352,7 +409,7 @@ export const useData = create<DataStore>((set, get) => {
           return;
         }
         case "structure": {
-          const entry = views.find(([, v]) => v.key.state === "loading" && v.key.request === event.request);
+          const entry = views.find(([, v]) => v.structureRequest === event.request);
           if (!entry) return;
           // Only the key is needed here.
           if ("Ok" in event.result) releaseLists(event.result.Ok);
@@ -370,7 +427,13 @@ export const useData = create<DataStore>((set, get) => {
             const missing = key.columns.filter((c) => !names.has(c.toLowerCase()));
             if (missing.length > 0) key = { state: "notInResult", columns: missing };
           }
-          patch(entry[0], { key });
+          const structure = "Ok" in event.result ? event.result.Ok.structure : null;
+          patch(entry[0], {
+            key: entry[1].key.state === "loading" ? key : entry[1].key,
+            structureRequest: null,
+            foreignKeys: structure?.foreignKeys ?? [],
+            references: structure?.referencedBy ?? [],
+          });
           return;
         }
         case "editsApplied": {

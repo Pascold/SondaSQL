@@ -692,6 +692,72 @@ pub fn filter_condition(
     }
 }
 
+/// The condition of a filter typed under a column name of the Data tab:
+/// `text` holds it, `=5` or `= abc` equals, `<>x`, `!=x`, `>3`, `>=3`,
+/// `<3`, `<=3` compare, `1..9` is a range, `!text` does not hold it,
+/// `NULL` and `!NULL` test for NULL. Numbers are compared as numbers.
+/// Empty text is no condition.
+pub fn column_filter(dialect: &dyn Dialect, column: &str, text: &str) -> Option<String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let name = dialect.quote_identifier(column);
+    let value = |text: &str| {
+        let text = text.trim();
+        let number = !text.is_empty()
+            && text.parse::<f64>().is_ok_and(f64::is_finite)
+            && !text.starts_with('+')
+            && !(text.len() > 1 && text.starts_with('0') && !text.starts_with("0."));
+        if number {
+            text.to_owned()
+        } else {
+            dialect.literal(&Value::Text(text.to_owned()))
+        }
+    };
+    let upper = text.to_ascii_uppercase();
+    match upper.as_str() {
+        "NULL" | "IS NULL" => return Some(format!("{name} IS NULL")),
+        "!NULL" | "NOT NULL" | "IS NOT NULL" => return Some(format!("{name} IS NOT NULL")),
+        _ => {}
+    }
+    for op in [">=", "<=", "<>", "!=", ">", "<", "="] {
+        if let Some(rest) = text.strip_prefix(op) {
+            let op = if op == "!=" { "<>" } else { op };
+            return Some(format!("{name} {op} {}", value(rest)));
+        }
+    }
+    if let Some((low, high)) = text.split_once("..") {
+        if !low.trim().is_empty() && !high.trim().is_empty() {
+            return Some(format!("{name} BETWEEN {} AND {}", value(low), value(high)));
+        }
+    }
+    if let Some(rest) = text.strip_prefix('!') {
+        let rest = rest.trim();
+        if !rest.is_empty() {
+            let holds = dialect.search_match(&name, rest, crate::search::SearchMatch::Contains);
+            return Some(format!("NOT ({holds}) OR {name} IS NULL"));
+        }
+    }
+    Some(dialect.search_match(&name, text, crate::search::SearchMatch::Contains))
+}
+
+/// The filters typed under the column names, joined with `AND`.
+pub fn column_filters(dialect: &dyn Dialect, filters: &[(String, String)]) -> String {
+    let conditions: Vec<String> = filters
+        .iter()
+        .filter_map(|(column, text)| column_filter(dialect, column, text))
+        .map(|condition| {
+            if condition.contains(" OR ") {
+                format!("({condition})")
+            } else {
+                condition
+            }
+        })
+        .collect();
+    conditions.join(" AND ")
+}
+
 /// Adds `condition` to the filter of a Data tab.
 pub fn add_condition(filter: &str, condition: &str) -> String {
     let filter = filter.trim();
@@ -742,6 +808,38 @@ mod filter_tests {
         assert_eq!(
             add_condition("a = 1 OR b = 2", "`id` = 4"),
             "(a = 1 OR b = 2) AND `id` = 4"
+        );
+    }
+
+    #[test]
+    fn filters_typed_under_column_names() {
+        let d = &Quoting;
+        let f = |text| column_filter(d, "c", text);
+        assert_eq!(f("  "), None);
+        assert_eq!(f("ab").unwrap(), "`c` LIKE '%ab%' ESCAPE '!'");
+        assert_eq!(f("=5").unwrap(), "`c` = 5");
+        assert_eq!(f("= abc").unwrap(), "`c` = 'abc'");
+        assert_eq!(f("=007").unwrap(), "`c` = '007'");
+        assert_eq!(f(">=2.5").unwrap(), "`c` >= 2.5");
+        assert_eq!(f("!=x").unwrap(), "`c` <> 'x'");
+        assert_eq!(f("<>x").unwrap(), "`c` <> 'x'");
+        assert_eq!(f("1..9").unwrap(), "`c` BETWEEN 1 AND 9");
+        assert_eq!(f("null").unwrap(), "`c` IS NULL");
+        assert_eq!(f("!NULL").unwrap(), "`c` IS NOT NULL");
+        assert_eq!(
+            f("!50%").unwrap(),
+            "NOT (`c` LIKE '%50!%%' ESCAPE '!') OR `c` IS NULL"
+        );
+        assert_eq!(
+            column_filters(
+                d,
+                &[
+                    ("a".into(), ">1".into()),
+                    ("b".into(), String::new()),
+                    ("c".into(), "!x".into()),
+                ]
+            ),
+            "`a` > 1 AND (NOT (`c` LIKE '%x%' ESCAPE '!') OR `c` IS NULL)"
         );
     }
 }

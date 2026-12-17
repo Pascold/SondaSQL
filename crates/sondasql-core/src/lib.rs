@@ -30,6 +30,7 @@ pub mod sql;
 pub mod sql_file;
 pub mod ssh;
 pub mod structure;
+pub mod summary;
 pub mod update;
 pub mod users;
 pub mod worker;

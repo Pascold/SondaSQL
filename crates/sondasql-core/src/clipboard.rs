@@ -43,6 +43,59 @@ fn field(text: &str) -> String {
     }
 }
 
+/// Rows of pasted text, as spreadsheets copy them: tab-separated fields,
+/// one row per line; a field in quotes may hold tabs, line breaks and
+/// doubled quotes. The line break after the last row is not a row.
+pub fn parse(text: &str) -> Vec<Vec<String>> {
+    let mut rows = Vec::new();
+    let mut row = Vec::new();
+    let mut field = String::new();
+    let mut chars = text.chars().peekable();
+    // At the start of a field a quote opens a quoted one.
+    let mut start = true;
+    let mut quoted = false;
+    while let Some(c) = chars.next() {
+        if quoted {
+            if c == '"' {
+                if chars.peek() == Some(&'"') {
+                    chars.next();
+                    field.push('"');
+                } else {
+                    quoted = false;
+                }
+            } else {
+                field.push(c);
+            }
+            continue;
+        }
+        match c {
+            '"' if start => {
+                quoted = true;
+                start = false;
+            }
+            '\t' => {
+                row.push(std::mem::take(&mut field));
+                start = true;
+            }
+            '\r' if chars.peek() == Some(&'\n') => {}
+            '\n' | '\r' => {
+                row.push(std::mem::take(&mut field));
+                rows.push(std::mem::take(&mut row));
+                start = true;
+            }
+            other => {
+                field.push(other);
+                start = false;
+            }
+        }
+    }
+    if !field.is_empty() || !row.is_empty() || (!start && quoted) {
+        row.push(field);
+        rows.push(row);
+    }
+    rows
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -52,6 +105,32 @@ mod tests {
         assert_eq!(cell(&Value::Null), "NULL");
         assert_eq!(cell(&Value::Text("a\tb".into())), "a\tb");
         assert_eq!(cell(&Value::Bytes(vec![1])), "0x01");
+    }
+
+    #[test]
+    fn pasted_rows() {
+        assert_eq!(parse(""), Vec::<Vec<String>>::new());
+        assert_eq!(parse("7"), vec![vec!["7"]]);
+        assert_eq!(
+            parse("1\ta\r\n2\t\r\n"),
+            vec![vec!["1", "a"], vec!["2", ""]]
+        );
+        assert_eq!(
+            parse("\"say \"\"hi\"\"\tnow\nplease\"\tx\n"),
+            vec![vec!["say \"hi\"\tnow\nplease", "x"]]
+        );
+        // A quote inside a field is only a quote.
+        assert_eq!(parse("5\" screen\t2"), vec![vec!["5\" screen", "2"]]);
+        // What the grid copies comes back the same.
+        let rows = [
+            vec![Value::Int(3), Value::Text("a\tb \"c\"\nd".into())],
+            vec![Value::Int(4), Value::Text("e".into())],
+        ];
+        let copied = super::rows(None, rows.iter().map(Vec::as_slice));
+        assert_eq!(
+            parse(&copied),
+            vec![vec!["3", "a\tb \"c\"\nd"], vec!["4", "e"]]
+        );
     }
 
     #[test]

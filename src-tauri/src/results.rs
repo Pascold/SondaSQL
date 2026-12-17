@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use sondasql_core::edit::{primary_key, statement, Edits, Shown};
 use sondasql_core::export::{self, ExportOptions};
 use sondasql_core::worker::{ConnId, Event, RequestId};
-use sondasql_core::{clipboard, Column, ResultSet, TableStructure, Value};
+use sondasql_core::{clipboard, summary, Column, ResultSet, TableStructure, Value};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 /// Identifies a kept result.
@@ -706,6 +706,68 @@ pub fn filter_by_cell(
     })?
 }
 
+/// The filter that finds the rows a key joins to row `row`: for each pair
+/// of `columns` (of this result) and `targets` (of the other table), the
+/// other column equals the value here. Fails when a value is NULL, which
+/// joins to nothing, or a column is not in the result.
+#[tauri::command]
+pub fn key_filter(
+    store: State<'_, ResultStore>,
+    id: ResultId,
+    row: usize,
+    columns: Vec<String>,
+    targets: Vec<String>,
+    driver: String,
+) -> Result<String, String> {
+    let dialect = crate::drivers::registry()
+        .find(&driver)
+        .ok_or_else(|| format!("unknown database type {driver}"))?
+        .dialect();
+    store.with_kept(id, |kept| {
+        key_condition(kept, row, &columns, &targets, dialect)
+    })?
+}
+
+fn key_condition(
+    kept: &Kept,
+    row: usize,
+    columns: &[String],
+    targets: &[String],
+    dialect: &dyn sondasql_core::edit::Dialect,
+) -> Result<String, String> {
+    let mut parts = Vec::new();
+    for (column, target) in columns.iter().zip(targets) {
+        let index = kept
+            .rows
+            .columns
+            .iter()
+            .position(|c| c.name.eq_ignore_ascii_case(column))
+            .ok_or_else(|| format!("the column {column} is not in the result"))?;
+        let value = match kept.edits.shown(&kept.rows, row, index) {
+            Some(Shown::Value(value)) if !value.is_null() => value,
+            _ => return Err(format!("{column} is NULL")),
+        };
+        parts.push(sondasql_core::edit::filter_condition(
+            dialect,
+            target,
+            value,
+            sondasql_core::edit::FilterKind::Equal,
+        ));
+    }
+    Ok(parts.join(" AND "))
+}
+
+/// The `WHERE` condition of the filters typed under the column names of a
+/// Data tab, as (column, text) pairs; empty for none.
+#[tauri::command]
+pub fn column_filters(driver: String, filters: Vec<(String, String)>) -> Result<String, String> {
+    let dialect = crate::drivers::registry()
+        .find(&driver)
+        .ok_or_else(|| format!("unknown database type {driver}"))?
+        .dialect();
+    Ok(sondasql_core::edit::column_filters(dialect, &filters))
+}
+
 /// The full text to put on the clipboard: tab-separated rows that paste
 /// into spreadsheets, or a single value.
 #[tauri::command]
@@ -738,6 +800,303 @@ fn copy_text(result: &ResultSet, what: &CopyWhat) -> Result<String, String> {
             clipboard::rows(Some(&header), rows.iter().map(Vec::as_slice))
         }
     })
+}
+
+/// Cells of a result: these rows, each with these columns, in this order.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Selection {
+    rows: Vec<usize>,
+    columns: Vec<usize>,
+}
+
+/// Columns whose loaded values are numbers, by the first rows.
+fn numeric_columns(rows: &ResultSet) -> Vec<bool> {
+    (0..rows.columns.len())
+        .map(|c| {
+            rows.rows
+                .iter()
+                .take(200)
+                .filter_map(|row| row.get(c))
+                .any(Value::is_number)
+        })
+        .collect()
+}
+
+/// The values of the selected cells as they are shown, with their unsaved
+/// changes; a new row's default is NULL.
+fn selected_values(kept: &Kept, selection: &Selection) -> Vec<Vec<Value>> {
+    selection
+        .rows
+        .iter()
+        .filter_map(|&row| {
+            kept.edits.shown(&kept.rows, row, 0)?;
+            Some(
+                selection
+                    .columns
+                    .iter()
+                    .map(|&column| match kept.edits.shown(&kept.rows, row, column) {
+                        Some(Shown::Value(value)) => value.clone(),
+                        _ => Value::Null,
+                    })
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
+/// How many cells are selected and the numbers they hold.
+#[tauri::command]
+pub fn result_summary(
+    store: State<'_, ResultStore>,
+    id: ResultId,
+    selection: Selection,
+) -> Result<summary::Summary, String> {
+    store.with_kept(id, |kept| {
+        let numeric = numeric_columns(&kept.rows);
+        let values = selected_values(kept, &selection);
+        summary::summary(values.iter().flat_map(|row| {
+            row.iter()
+                .zip(&selection.columns)
+                .map(|(value, &column)| (value, numeric.get(column).copied().unwrap_or(false)))
+        }))
+    })
+}
+
+/// The formats of Copy as.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CopyFormat {
+    /// Tab-separated cells without the column names, as Ctrl+C copies a
+    /// range of cells.
+    Cells,
+    /// Tab-separated, with the column names.
+    Tsv,
+    Csv,
+    Json,
+    Markdown,
+    Insert,
+    /// `UPDATE … SET <the selected columns> WHERE <key>` for each row.
+    Update,
+    /// The distinct values of the cells, for `IN (…)`.
+    InList,
+}
+
+/// The table that `INSERT` and `UPDATE` name, and its key.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CopyTarget {
+    driver: String,
+    database: Option<String>,
+    table: String,
+    /// Primary key columns, for `UPDATE`.
+    #[serde(default)]
+    key: Vec<String>,
+}
+
+/// The selected cells as text in `format`.
+#[tauri::command]
+pub fn result_copy_as(
+    store: State<'_, ResultStore>,
+    id: ResultId,
+    selection: Selection,
+    format: CopyFormat,
+    target: CopyTarget,
+) -> Result<String, String> {
+    // Without a known database type the SQL is written as for the first.
+    let registry = crate::drivers::registry();
+    let driver = registry
+        .find(&target.driver)
+        .unwrap_or_else(|| registry.default_driver());
+    store.with_kept(id, |kept| {
+        copy_as(kept, &selection, format, driver.dialect(), &target)
+    })?
+}
+
+fn copy_as(
+    kept: &Kept,
+    selection: &Selection,
+    format: CopyFormat,
+    dialect: &dyn sondasql_core::edit::Dialect,
+    target: &CopyTarget,
+) -> Result<String, String> {
+    let columns: Vec<Column> = selection
+        .columns
+        .iter()
+        .map(|&c| kept.rows.columns.get(c).cloned().ok_or("no such column"))
+        .collect::<Result<_, _>>()?;
+    let rows = selected_values(kept, selection);
+    let part = ResultSet { columns, rows };
+    let table = target.table.trim();
+    Ok(match format {
+        CopyFormat::Cells => clipboard::rows(None, part.rows.iter().map(Vec::as_slice)),
+        CopyFormat::Tsv => {
+            let header: Vec<String> = part.columns.iter().map(|c| c.name.clone()).collect();
+            clipboard::rows(Some(&header), part.rows.iter().map(Vec::as_slice))
+        }
+        CopyFormat::Csv => export::csv(&part, &export::CsvOptions::default()),
+        CopyFormat::Json => export::json(&part),
+        CopyFormat::Markdown => export::markdown(&part),
+        CopyFormat::Insert => {
+            export::inserts(dialect, target.database.as_deref(), table, &part, 100)
+        }
+        CopyFormat::InList => export::in_list(dialect, part.rows.iter().flatten()),
+        CopyFormat::Update => {
+            let names: Vec<&str> = kept.rows.columns.iter().map(|c| c.name.as_str()).collect();
+            let key: Vec<usize> = target
+                .key
+                .iter()
+                .map(|k| {
+                    names
+                        .iter()
+                        .position(|n| n == k)
+                        .ok_or_else(|| format!("the key column {k} is not in the result"))
+                })
+                .collect::<Result<_, _>>()?;
+            if key.is_empty() {
+                return Err("the table has no primary key".into());
+            }
+            let database = target.database.as_deref().unwrap_or_default();
+            // The key finds the row; it is set only when nothing else is.
+            let only_key = part.columns.iter().all(|c| target.key.contains(&c.name));
+            let mut text = String::new();
+            for (&row, values) in selection.rows.iter().zip(&part.rows) {
+                // The key as it was loaded: a new row has none yet.
+                let Some(loaded) = kept.rows.rows.get(row) else {
+                    continue;
+                };
+                let edit = sondasql_core::edit::RowEdit::Update {
+                    key: key
+                        .iter()
+                        .map(|&k| (names[k].to_owned(), loaded[k].clone()))
+                        .collect(),
+                    set: part
+                        .columns
+                        .iter()
+                        .zip(values)
+                        .filter(|(c, _)| only_key || !target.key.contains(&c.name))
+                        .map(|(c, v)| (c.name.clone(), v.clone()))
+                        .collect(),
+                };
+                text.push_str(&statement(dialect, database, table, &edit));
+                text.push_str(";\n");
+            }
+            text
+        }
+    })
+}
+
+/// What a paste changed.
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Pasted {
+    edits: EditsSummary,
+    /// Rows and columns of the pasted text that were put in.
+    rows: usize,
+    columns: usize,
+}
+
+/// Puts pasted text into the cells from (`row`, the first of `columns`)
+/// on: its rows go down, its fields to the next of `columns` (the shown
+/// columns from the selected one on). Rows past the last become new rows.
+/// One pasted value with `fill` goes into every cell of `fill`.
+#[tauri::command]
+pub fn edit_paste(
+    store: State<'_, ResultStore>,
+    id: ResultId,
+    row: usize,
+    columns: Vec<usize>,
+    text: String,
+    fill: Option<Selection>,
+) -> Result<Pasted, String> {
+    store.with_kept(id, |kept| paste(kept, row, &columns, &text, fill.as_ref()))
+}
+
+fn paste(
+    kept: &mut Kept,
+    row: usize,
+    columns: &[usize],
+    text: &str,
+    fill: Option<&Selection>,
+) -> Pasted {
+    let pasted = clipboard::parse(text);
+    let put = |kept: &mut Kept, row: usize, column: usize, text: &str| {
+        if kept.edits.editable(&kept.rows, row, column) {
+            let value = kept.edits.typed(&kept.rows, row, column, text.to_owned());
+            kept.edits.set(&kept.rows, row, column, Some(value));
+        }
+    };
+    if let (Some(fill), [only]) = (fill, pasted.as_slice()) {
+        if let [value] = only.as_slice() {
+            for &row in &fill.rows {
+                for &column in &fill.columns {
+                    put(kept, row, column, value);
+                }
+            }
+            return Pasted {
+                edits: EditsSummary::of(kept),
+                rows: fill.rows.len(),
+                columns: fill.columns.len(),
+            };
+        }
+    }
+    let width = pasted
+        .iter()
+        .map(Vec::len)
+        .max()
+        .unwrap_or(0)
+        .min(columns.len());
+    for (i, fields) in pasted.iter().enumerate() {
+        let target = row + i;
+        while target >= kept.rows.rows.len() + kept.edits.inserted.len() {
+            kept.edits.add_row(kept.rows.columns.len());
+        }
+        for (field, &column) in fields.iter().zip(columns) {
+            put(kept, target, column, field);
+        }
+    }
+    Pasted {
+        edits: EditsSummary::of(kept),
+        rows: pasted.len(),
+        columns: width,
+    }
+}
+
+/// Adds a copy of each of `rows` as a new row; the columns of `skip` (the
+/// key, which must not repeat) keep their default.
+#[tauri::command]
+pub fn edit_duplicate(
+    store: State<'_, ResultStore>,
+    id: ResultId,
+    rows: Vec<usize>,
+    skip: Vec<usize>,
+) -> Result<EditsSummary, String> {
+    store.with_kept(id, |kept| {
+        duplicate(kept, &rows, &skip);
+        EditsSummary::of(kept)
+    })
+}
+
+fn duplicate(kept: &mut Kept, rows: &[usize], skip: &[usize]) {
+    let width = kept.rows.columns.len();
+    for &row in rows {
+        if kept.edits.deleted.contains(&row) {
+            continue;
+        }
+        let copy: Option<Vec<Option<Value>>> = (0..width)
+            .map(|column| {
+                let shown = kept.edits.shown(&kept.rows, row, column)?;
+                Some(match shown {
+                    _ if skip.contains(&column) => None,
+                    Shown::Value(value) => Some(value.clone()),
+                    Shown::Default => None,
+                })
+            })
+            .collect();
+        if let Some(copy) = copy {
+            kept.edits.inserted.push(copy);
+        }
+    }
 }
 
 /// The cell of a search, as `row` and the column's place among the shown
@@ -941,6 +1300,112 @@ mod tests {
             rows: result(),
             edits: Edits::default(),
         }
+    }
+
+    fn selection(rows: &[usize], columns: &[usize]) -> Selection {
+        Selection {
+            rows: rows.to_vec(),
+            columns: columns.to_vec(),
+        }
+    }
+
+    #[test]
+    fn summaries_of_selected_cells() {
+        let mut kept = kept();
+        kept.edits
+            .set(&kept.rows, 0, 0, Some(Value::Text("10".into())));
+        let numeric = numeric_columns(&kept.rows);
+        let values = selected_values(&kept, &selection(&[0, 1, 2], &[0]));
+        let s = summary::summary(values.iter().flatten().map(|v| (v, numeric[0])));
+        assert_eq!((s.cells, s.values, s.numbers), (3, 2, 2));
+        assert_eq!(s.sum.as_deref(), Some("13"));
+    }
+
+    #[test]
+    fn copying_as_other_formats() {
+        let kept = kept();
+        let dialect = crate::drivers::registry().find("mysql").unwrap().dialect();
+        let target = CopyTarget {
+            driver: "mysql".into(),
+            database: Some("shop".into()),
+            table: "people".into(),
+            key: vec!["id".into()],
+        };
+        let copy = |format, sel: &Selection| copy_as(&kept, sel, format, dialect, &target).unwrap();
+        let first = selection(&[0], &[1, 0]);
+        assert_eq!(copy(CopyFormat::Tsv, &first), "name\tid\n\"Zoë\nB\"\t1\n");
+        assert_eq!(copy(CopyFormat::Cells, &first), "\"Zoë\nB\"\t1\n");
+        assert!(copy(CopyFormat::Insert, &first)
+            .starts_with("INSERT INTO `shop`.`people` (`name`, `id`) VALUES"));
+        let update = copy(CopyFormat::Update, &selection(&[0], &[0, 1]));
+        assert!(
+            update.starts_with("UPDATE `shop`.`people` SET `name` = "),
+            "{update}"
+        );
+        assert!(update.ends_with("WHERE `id` = 1 LIMIT 1;\n"), "{update}");
+        assert_eq!(
+            copy(CopyFormat::InList, &selection(&[0, 1, 2, 0], &[0])),
+            "(1, 3)"
+        );
+        assert!(copy(CopyFormat::Json, &first).contains("\"id\": 1"));
+        let no_key = CopyTarget {
+            key: vec![],
+            ..target.clone()
+        };
+        assert!(copy_as(&kept, &first, CopyFormat::Update, dialect, &no_key).is_err());
+    }
+
+    #[test]
+    fn pasting_cells() {
+        let mut kept = kept();
+        // Two rows from row 2 on: the second becomes a new row.
+        let pasted = paste(&mut kept, 2, &[1, 0], "a\t7\nb\t8\textra\n", None);
+        assert_eq!((pasted.rows, pasted.columns), (2, 2));
+        assert_eq!(pasted.edits.row_count, 4);
+        assert_eq!(
+            kept.edits.changed.get(&(2, 1)),
+            Some(&Value::Text("a".into()))
+        );
+        assert_eq!(
+            kept.edits.changed.get(&(2, 0)),
+            Some(&Value::Text("7".into()))
+        );
+        assert_eq!(
+            kept.edits.inserted,
+            vec![vec![
+                Some(Value::Text("8".into())),
+                Some(Value::Text("b".into()))
+            ]]
+        );
+        // One value fills the selected cells.
+        let mut kept = self::kept();
+        let filled = paste(&mut kept, 0, &[1], "z", Some(&selection(&[0, 1], &[1])));
+        assert_eq!((filled.rows, filled.columns), (2, 1));
+        assert_eq!(kept.edits.changed.len(), 2);
+    }
+
+    #[test]
+    fn filters_of_keys() {
+        let kept = kept();
+        let dialect = crate::drivers::registry().find("mysql").unwrap().dialect();
+        let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            key_condition(&kept, 2, &names(&["ID"]), &names(&["owner"]), dialect).unwrap(),
+            "`owner` = 3"
+        );
+        assert!(key_condition(&kept, 1, &names(&["id"]), &names(&["owner"]), dialect).is_err());
+        assert!(key_condition(&kept, 0, &names(&["nope"]), &names(&["owner"]), dialect).is_err());
+    }
+
+    #[test]
+    fn duplicating_rows() {
+        let mut kept = kept();
+        kept.edits.deleted.insert(1);
+        duplicate(&mut kept, &[0, 1], &[0]);
+        assert_eq!(
+            kept.edits.inserted,
+            vec![vec![None, Some(Value::Text("Zoë\nB".into()))]]
+        );
     }
 
     #[test]

@@ -2,7 +2,7 @@ import type { CompletionResult } from "@codemirror/autocomplete";
 import { CircleAlert, CircleCheck, Download, FolderOpen, History, ListTree, Loader2, Play, Save, Square, Star, StarPlus, TextCursorInput, TextSelect, WandSparkles } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { EditBar, PreviewDialog, RecordToggle, useGridEditing } from "@/components/data/DataView";
+import { copyTargetOf, EditBar, keysOf, PreviewDialog, RecordToggle, useGridEditing } from "@/components/data/DataView";
 import { ResultGrid } from "@/components/grid/ResultGrid";
 import { Button } from "@/components/ui/button";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
@@ -262,13 +262,26 @@ export function QueryTab({ id }: { id: string }) {
                   )}
                   {resultView && <EditBar tab={viewId} view={resultView} selectedRows={() => selectedRows.current} />}
                   <div className="min-h-0 flex-1">
-                    <ResultGrid
-                      key={shown.result.id}
-                      result={resultView?.page?.result ?? shown.result}
-                      editing={editing}
-                      onSelectRows={onSelectRows}
-                      record={record}
-                    />
+                      <ResultGrid
+                        key={shown.result.id}
+                        result={resultView?.page?.result ?? shown.result}
+                        editing={editing}
+                        onSelectRows={onSelectRows}
+                        record={record}
+                        keys={keysOf(resultView)}
+                        copyTarget={
+                          resultView
+                            ? copyTargetOf(resultView)
+                            : driver
+                              ? {
+                                  driver,
+                                  database: shown.result.source?.database ?? null,
+                                  table: shown.result.source?.table ?? "table_name",
+                                  key: [],
+                                }
+                              : null
+                        }
+                      />
                   </div>
                   {resultView && <PreviewDialog tab={viewId} view={resultView} />}
                 </div>

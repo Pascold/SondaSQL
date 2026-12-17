@@ -1,4 +1,4 @@
-import { ChevronLeft, ChevronRight, ChevronsLeft, CircleCheck, Download, KeyRound, Loader2, Plus, Table2, TableProperties, Trash2, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, ChevronsLeft, CircleCheck, Download, KeyRound, ListFilter, Loader2, Plus, Table2, TableProperties, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { ResultGrid, type GridEditing } from "@/components/grid/ResultGrid";
@@ -8,10 +8,11 @@ import { Input } from "@/components/ui/input";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useI18n, type I18n } from "@/lib/i18n";
 import { keysLabel, useKeymap } from "@/lib/keymap";
-import { resultsApi } from "@/lib/results";
+import { resultsApi, type CopyTarget, type ForeignKeyInfo } from "@/lib/results";
+import type { ConnId } from "@/lib/worker";
 import { showError, useApp } from "@/stores/app";
 import { connectionOf, useConnections, type Node } from "@/stores/connections";
-import { useData, type DataState, type SaveError } from "@/stores/data";
+import { filterDataTab, useData, type DataState, type SaveError } from "@/stores/data";
 import { useTabs } from "@/stores/tabs";
 
 interface Props {
@@ -27,6 +28,7 @@ export function DataView({ tab, node }: Props) {
   const readOnly = useConnections((s) => connectionOf(s.list, node.conn)?.session.read_only ?? false);
   const session = useConnections((s) => connectionOf(s.list, node.conn)?.session.id);
   const [record, setRecord] = useState(false);
+  const [showFilters, setShowFilters] = useState(false);
   useEffect(() => {
     if (!driver) return;
     useData
@@ -46,7 +48,15 @@ export function DataView({ tab, node }: Props) {
   const locked = view.edits.changes > 0;
   return (
     <div className="flex h-full flex-col">
-      <Toolbar tab={tab} view={view} locked={locked} record={record} onRecord={setRecord} />
+      <Toolbar
+        tab={tab}
+        view={view}
+        locked={locked}
+        record={record}
+        onRecord={setRecord}
+        filters={showFilters || Object.keys(view.columnFilters).length > 0}
+        onFilters={setShowFilters}
+      />
       <EditBar tab={tab} view={view} selectedRows={() => selectedRows.current} />
       <div className="relative min-h-0 flex-1">
         {view.error && <ErrorBox text={view.error} />}
@@ -60,6 +70,13 @@ export function DataView({ tab, node }: Props) {
             onSelectRows={onSelectRows}
             layoutKey={session ? `${session}/${node.database}/${node.object.name}` : undefined}
             record={record}
+            copyTarget={copyTargetOf(view)}
+            keys={keysOf(view)}
+            columnFilters={
+              (showFilters || Object.keys(view.columnFilters).length > 0) && !locked
+                ? { values: view.columnFilters, onApply: (values) => useData.getState().setColumnFilters(tab, values) }
+                : undefined
+            }
             onFilter={locked || !driver ? undefined : (row, column, kind) => {
               resultsApi
                 .filterByCell(page.result.id, row, column, kind, driver, view.filter)
@@ -119,11 +136,27 @@ export function useGridEditing(tab: string, view: DataState | undefined): GridEd
         touch();
         return data.loadCellFile(tab, row, column);
       },
+      paste: (row, columns, text, fill) => {
+        touch();
+        data.paste(tab, row, columns, text, fill);
+      },
+      duplicate: (rows) => {
+        touch();
+        data.duplicate(tab, rows);
+      },
     };
   }, [view, page, keyColumns, tab]);
 }
 
-function Toolbar(props: { tab: string; view: DataState; locked: boolean; record: boolean; onRecord: (record: boolean) => void }) {
+function Toolbar(props: {
+  tab: string;
+  view: DataState;
+  locked: boolean;
+  record: boolean;
+  onRecord: (record: boolean) => void;
+  filters: boolean;
+  onFilters: (shown: boolean) => void;
+}) {
   const { tab, view, locked } = props;
   const { t, tf } = useI18n();
   const pageSize = useApp((s) => s.pageSize);
@@ -179,6 +212,26 @@ function Toolbar(props: { tab: string; view: DataState; locked: boolean; record:
         <Button size="sm" variant="secondary" className="h-7" disabled={locked} onClick={() => data.applyFilter(tab)}>
           {t("data.apply")}
         </Button>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button
+              size="sm"
+              variant="ghost"
+              className="h-7 gap-1.5"
+              aria-pressed={props.filters}
+              disabled={locked}
+              onClick={() => {
+                // Hiding the row drops its filters.
+                if (props.filters && Object.keys(view.columnFilters).length > 0) data.setColumnFilters(tab, {});
+                props.onFilters(!props.filters);
+              }}
+            >
+              <ListFilter className={props.filters ? "size-3.5 text-primary" : "size-3.5"} />
+              {t("grid.filters")}
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent className="max-w-sm">{t("grid.filter_hint")}</TooltipContent>
+        </Tooltip>
       </div>
 
       <div className="flex items-center gap-0.5" title={lockedHint}>
@@ -378,6 +431,46 @@ export function PreviewDialog({ tab, view }: { tab: string; view: DataState }) {
       </DialogContent>
     </Dialog>
   );
+}
+
+/** The foreign keys of the table of a view, for the grid. */
+export function keysOf(view: DataState | undefined) {
+  if (!view?.page || (view.foreignKeys.length === 0 && view.references.length === 0)) return undefined;
+  const page = view.page;
+  return {
+    foreign: view.foreignKeys,
+    references: view.references,
+    follow: (key: ForeignKeyInfo, row: number, back: boolean) => {
+      // A key of this table: its columns here, the referenced ones there.
+      // A key that points here: the referenced columns are ours.
+      const [ours, theirs] = back ? [key.referencedColumns, key.columns] : [key.columns, key.referencedColumns];
+      resultsApi.keyFilter(page.result.id, row, ours, theirs, view.driver).then(
+        (filter) => openTableData(view.conn, key.referencedDatabase, key.referencedTable, filter),
+        showError,
+      );
+    },
+  };
+}
+
+/** Opens the Data tab of a table with `filter`, kept (not a preview). */
+export function openTableData(conn: ConnId, database: string, table: string, filter: string) {
+  const tabs = useTabs.getState();
+  tabs.openNode({ kind: "object", conn, database, object: { kind: "table", name: table } }, true);
+  const id = useTabs.getState().active;
+  if (!id) return;
+  tabs.setView(id, "data");
+  filterDataTab(id, filter);
+}
+
+/** The table that Copy as INSERT and UPDATE name: the one of the view. */
+export function copyTargetOf(view: DataState | undefined): CopyTarget | null {
+  if (!view) return null;
+  return {
+    driver: view.driver,
+    database: view.database,
+    table: view.table,
+    key: view.key.state === "primary" ? view.key.columns : [],
+  };
 }
 
 /** Rows in the grid, or one row as a list of its columns. */

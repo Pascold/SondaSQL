@@ -45,6 +45,7 @@ export const SHORTCUT_COMMANDS = [
   { id: "grid.find_previous", scope: "grid", keys: "shift+f3" },
   { id: "grid.edit", scope: "grid", keys: "f2" },
   { id: "grid.view_cell", scope: "grid", keys: "shift+enter" },
+  { id: "grid.duplicate", scope: "grid", keys: "mod+d" },
   { id: "grid.record_next", scope: "grid", keys: "pagedown" },
   { id: "grid.record_previous", scope: "grid", keys: "pageup" },
 ] as const satisfies readonly ShortcutCommand[];

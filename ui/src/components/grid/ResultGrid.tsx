@@ -6,7 +6,7 @@ import {
   type VisibilityState,
 } from "@tanstack/react-table";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { ArrowDown, ArrowUp, ChevronDown, ChevronUp } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronDown, ChevronUp, Link2, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
@@ -15,11 +15,26 @@ import {
   ContextMenuItem,
   ContextMenuSeparator,
   ContextMenuShortcut,
+  ContextMenuSub,
+  ContextMenuSubContent,
+  ContextMenuSubTrigger,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
 import { useI18n } from "@/lib/i18n";
-import { commandOf, eventKeys, useKeysLabel, withKeys } from "@/lib/keymap";
-import { resultsApi, type CopyWhat, type FindResult, type GridCell, type ResultInfo, type Row } from "@/lib/results";
+import { commandOf, eventKeys, keysLabel, useKeysLabel, withKeys } from "@/lib/keymap";
+import {
+  resultsApi,
+  type CopyFormat,
+  type CopyTarget,
+  type CopyWhat,
+  type FindResult,
+  type ForeignKeyInfo,
+  type GridCell,
+  type ResultInfo,
+  type Row,
+  type Selection,
+  type Summary,
+} from "@/lib/results";
 import { cn } from "@/lib/utils";
 import type { SortOrder } from "@/lib/worker";
 import { showError } from "@/stores/app";
@@ -28,6 +43,9 @@ import { CellViewer } from "./CellViewer";
 import { ColumnsDialog } from "./ColumnsDialog";
 import { FindBar } from "./FindBar";
 import { loadLayout, moveColumn, saveLayout, type ColumnLayout } from "./gridLayout";
+
+/** What Copy as offers, in its order. */
+const COPY_FORMATS: CopyFormat[] = ["tsv", "csv", "json", "markdown", "insert", "update", "inList"];
 
 /** Rows fetched from the Rust side at once. */
 const CHUNK = 200;
@@ -50,6 +68,10 @@ export interface GridEditing {
   toggleDelete: (rows: number[]) => void;
   /** Asks for a file and puts it in a cell. */
   loadFile?: (row: number, column: number) => Promise<void>;
+  /** Pasted text from (row, columns[0]) on; one value with `fill` goes into all of it. */
+  paste?: (row: number, columns: number[], text: string, fill: Selection | null) => void;
+  /** Copies of rows as new rows. */
+  duplicate?: (rows: number[]) => void;
 }
 
 interface Props {
@@ -68,6 +90,13 @@ interface Props {
   layoutKey?: string;
   /** One row at a time, as a list of its columns and values. */
   record?: boolean;
+  /** The table that Copy as INSERT and UPDATE name. */
+  copyTarget?: CopyTarget | null;
+  /** Foreign keys of the table and those that point at it: a row leads
+   *  to the rows they join it to. */
+  keys?: { foreign: ForeignKeyInfo[]; references: ForeignKeyInfo[]; follow: (key: ForeignKeyInfo, row: number, back: boolean) => void };
+  /** A row of filters under the column names (Data tab), by column name. */
+  columnFilters?: { values: Record<string, string>; onApply: (values: Record<string, string>) => void };
 }
 
 interface Editor {
@@ -87,7 +116,7 @@ interface Drag {
 
 /** Rows of a result, drawn only where they are visible: tens of thousands
  *  of rows scroll smoothly. The parent gives it a new `key` per result. */
-export function ResultGrid({ result, sort, firstRowNumber = 1, editing, onSelectRows, onFilter, layoutKey, record = false }: Props) {
+export function ResultGrid({ result, sort, firstRowNumber = 1, editing, onSelectRows, onFilter, layoutKey, record = false, copyTarget, columnFilters, keys }: Props) {
   const { t, tf } = useI18n();
   const scrollRef = useRef<HTMLDivElement>(null);
   const rowCount = editing?.rowCount ?? result.rowCount;
@@ -97,6 +126,9 @@ export function ResultGrid({ result, sort, firstRowNumber = 1, editing, onSelect
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [anchor, setAnchor] = useState<number | null>(null);
   const [cell, setCell] = useState<[number, number] | null>(null);
+  // The other corner of a range of cells, from `cell` (Shift+click or a drag).
+  const [rangeEnd, setRangeEnd] = useState<[number, number] | null>(null);
+  const dragging = useRef(false);
   const [editor, setEditor] = useState<Editor | null>(null);
   // The cell shown in the cell window.
   const [viewer, setViewer] = useState<[number, number] | null>(null);
@@ -121,6 +153,7 @@ export function ResultGrid({ result, sort, firstRowNumber = 1, editing, onSelect
 
   const clickRow = (row: number, event: React.MouseEvent) => {
     setCell(null);
+    setRangeEnd(null);
     const command = event.ctrlKey || event.metaKey;
     if (event.shiftKey && anchor !== null) {
       const next = command ? new Set(selected) : new Set<number>();
@@ -141,6 +174,12 @@ export function ResultGrid({ result, sort, firstRowNumber = 1, editing, onSelect
    *  the last click, with Ctrl (Cmd) one more row, as on row numbers. */
   const selectCell = (row: number, column: number, event?: React.MouseEvent) => {
     const command = event ? event.ctrlKey || event.metaKey : false;
+    // Shift+click on a cell: the range from the selected cell.
+    if (event?.shiftKey && cell && !command) {
+      extendTo(row, column);
+      return;
+    }
+    setRangeEnd(null);
     if (event?.shiftKey && anchor !== null) {
       const next = command ? new Set(selected) : new Set<number>();
       for (let i = Math.min(anchor, row); i <= Math.max(anchor, row); i++) next.add(i);
@@ -157,9 +196,19 @@ export function ResultGrid({ result, sort, firstRowNumber = 1, editing, onSelect
     setCell([row, column]);
   };
 
+  /** The other corner of a range from the selected cell; the rows of the
+   *  range are selected too. */
+  const extendTo = (row: number, column: number) => {
+    if (!cell) return;
+    setRangeEnd(row === cell[0] && column === cell[1] ? null : [row, column]);
+    const next = new Set<number>();
+    for (let i = Math.min(cell[0], row); i <= Math.max(cell[0], row); i++) next.add(i);
+    setSelected(next);
+  };
+
   /** One row with a selected cell copies the cell; more rows, or rows
    *  picked by their numbers, copy the rows. */
-  const copiesCell = cell !== null && selected.size <= 1;
+  const copiesCell = cell !== null && selected.size <= 1 && rangeEnd === null;
 
   const copy = useCallback(
     (what: CopyWhat) => {
@@ -174,7 +223,10 @@ export function ResultGrid({ result, sort, firstRowNumber = 1, editing, onSelect
   // Copying works on loaded rows; new rows are not saved yet.
   const loaded = (row: number) => row < result.rowCount;
   const copySelection = () => {
-    if (copiesCell) {
+    const chosen = selectionOf();
+    if (range && chosen) {
+      copyAs("cells");
+    } else if (copiesCell) {
       if (loaded(cell[0])) copy({ kind: "cell", row: cell[0], column: cell[1] });
     } else if (selected.size > 0) {
       copy({ kind: "rows", rows: [...selected].filter(loaded).sort((a, b) => a - b) });
@@ -249,6 +301,86 @@ export function ResultGrid({ result, sort, firstRowNumber = 1, editing, onSelect
   const totalWidth = numberWidth + table.getTotalSize();
   /** The indexes of the shown columns, in their order. */
   const shown = headers.map((header) => Number(header.column.id));
+
+  // ---- A range of cells and what is selected ----
+  const range = useMemo(() => {
+    if (!cell || !rangeEnd) return null;
+    const a = shown.indexOf(cell[1]);
+    const b = shown.indexOf(rangeEnd[1]);
+    if (a < 0 || b < 0) return null;
+    return {
+      top: Math.min(cell[0], rangeEnd[0]),
+      bottom: Math.max(cell[0], rangeEnd[0]),
+      columns: new Set(shown.slice(Math.min(a, b), Math.max(a, b) + 1)),
+      left: Math.min(a, b),
+      right: Math.max(a, b),
+    };
+    // `shown` follows `shownKey`.
+  }, [cell, rangeEnd, shown.join(",")]);
+  const inRange = (row: number, column: number) =>
+    range !== null && row >= range.top && row <= range.bottom && range.columns.has(column);
+
+  /** The selected cells: the range, the selected rows with every shown
+   *  column, or the one cell. */
+  function selectionOf(): Selection | null {
+    if (range) {
+      const rows = Array.from({ length: range.bottom - range.top + 1 }, (_, i) => range.top + i);
+      return { rows, columns: shown.slice(range.left, range.right + 1) };
+    }
+    if (selected.size > 1 || (selected.size > 0 && !cell)) {
+      return { rows: [...selected].sort((a, b) => a - b), columns: shown };
+    }
+    if (cell) return { rows: [cell[0]], columns: [cell[1]] };
+    return null;
+  }
+
+  const copyAs = (format: CopyFormat) => {
+    const chosen = selectionOf();
+    if (!chosen) return;
+    const target = copyTarget ?? { driver: "", database: null, table: "table_name", key: [] };
+    resultsApi
+      .copyAs(result.id, chosen, format, target)
+      .then((text) => navigator.clipboard.writeText(text))
+      .catch(showError);
+  };
+
+  // Count, sum, average, smallest and largest of the selected cells.
+  const [summary, setSummary] = useState<Summary | null>(null);
+  const selectionKey = (() => {
+    const chosen = selectionOf();
+    if (!chosen) return "";
+    const rows = chosen.rows;
+    return `${rows.length}:${rows[0]}:${rows[rows.length - 1]}:${rows.length > 2 ? rows.join(",") : ""}|${chosen.columns.join(",")}`;
+  })();
+  useEffect(() => {
+    const chosen = selectionOf();
+    if (!chosen || chosen.rows.length * chosen.columns.length < 2) {
+      setSummary(null);
+      return;
+    }
+    const timer = setTimeout(() => {
+      resultsApi.summary(result.id, chosen).then(setSummary, () => setSummary(null));
+    }, 120);
+    return () => clearTimeout(timer);
+  }, [selectionKey, result.id, editing?.version]);
+
+  /** Pastes `text` at the selected cell (or range, or first selected row). */
+  const pasteText = (text: string) => {
+    if (!editing?.enabled || !editing.paste || !text) return;
+    const top = range ? range.top : cell ? cell[0] : selected.size > 0 ? Math.min(...selected) : null;
+    if (top === null) return;
+    const from = range ? range.left : cell ? Math.max(0, shown.indexOf(cell[1])) : 0;
+    const fill = range ? selectionOf() : null;
+    editing.paste(top, shown.slice(from), text, fill);
+  };
+  const pasteFromClipboard = () => {
+    navigator.clipboard.readText().then(pasteText, showError);
+  };
+  const duplicateRows = () => {
+    if (!editing?.enabled || !editing.duplicate) return;
+    const rowsToCopy = selected.size > 0 ? [...selected].sort((a, b) => a - b) : cell ? [cell[0]] : [];
+    if (rowsToCopy.length > 0) editing.duplicate(rowsToCopy);
+  };
 
   // ---- Finding text (Ctrl+F) ----
   const [finding, setFinding] = useState(false);
@@ -357,6 +489,9 @@ export function ResultGrid({ result, sort, firstRowNumber = 1, editing, onSelect
   const [menuColumn, setMenuColumn] = useState<number | null>(null);
 
   const findKeys = useKeysLabel("grid.find");
+  const duplicateKeys = useKeysLabel("grid.duplicate");
+  const editKeys = useKeysLabel("grid.edit");
+  const pasteKeys = keysLabel("mod+v");
   const viewCellKeys = useKeysLabel("grid.view_cell");
   const copyKeys = useKeysLabel("grid.copy");
   const recordNextKeys = useKeysLabel("grid.record_next");
@@ -415,8 +550,17 @@ export function ResultGrid({ result, sort, firstRowNumber = 1, editing, onSelect
 
   const record_ = record ? rows.get(recordRow) : undefined;
 
+  /** The first foreign key a column belongs to. */
+  const keyOf = (name: string) => keys?.foreign.find((key) => key.columns.some((c) => c.toLowerCase() === name.toLowerCase()));
+  /** "table (column, …)", without the database when it is this one. */
+  const keyName = (key: ForeignKeyInfo, columns = key.referencedColumns) => `${key.referencedTable} (${columns.join(", ")})`;
+  const menuColumnName = cell ? result.columns[cell[1]]?.name : undefined;
+  const menuKeys = menuColumnName
+    ? (keys?.foreign ?? []).filter((key) => key.columns.some((c) => c.toLowerCase() === menuColumnName.toLowerCase()))
+    : [];
+
   return (
-    <div className="relative h-full">
+    <div className="relative flex h-full flex-col">
       {viewer && (
         <CellViewer
           resultId={result.id}
@@ -447,7 +591,13 @@ export function ResultGrid({ result, sort, firstRowNumber = 1, editing, onSelect
           <div
             ref={scrollRef}
             tabIndex={0}
-            className="relative h-full overflow-auto font-mono text-[12px] outline-none"
+            className="relative min-h-0 flex-1 overflow-auto font-mono text-[12px] outline-none"
+            onPaste={(event) => {
+              if (editor || !editing) return;
+              event.preventDefault();
+              pasteText(event.clipboardData.getData("text/plain"));
+            }}
+            onMouseUp={() => (dragging.current = false)}
             onKeyDown={(event) => {
               if (editor) return;
               const keys = eventKeys(event.nativeEvent);
@@ -467,6 +617,12 @@ export function ResultGrid({ result, sort, firstRowNumber = 1, editing, onSelect
               } else if (event.key === "Escape" && finding) {
                 event.preventDefault();
                 closeFind();
+              } else if (command === "grid.duplicate" && editing) {
+                event.preventDefault();
+                duplicateRows();
+              } else if (event.key === "Escape" && rangeEnd) {
+                event.preventDefault();
+                setRangeEnd(null);
               } else if (command === "grid.view_cell" && cell) {
                 event.preventDefault();
                 setViewer(cell);
@@ -576,7 +732,7 @@ export function ResultGrid({ result, sort, firstRowNumber = 1, editing, onSelect
                         <button
                           type="button"
                           aria-disabled={!sort || sort.disabled}
-                          title={`${column.typeName}${sort ? ` – ${t("data.sort_hint")}` : ""}\n${t("grid.drag_hint")}`}
+                          title={`${column.typeName}${keyOf(column.name) ? `\n→ ${keyName(keyOf(column.name)!)}` : ""}${sort ? ` – ${t("data.sort_hint")}` : ""}\n${t("grid.drag_hint")}`}
                           onPointerDown={(event) => {
                             if (event.button !== 0) return;
                             dragged.current = false;
@@ -610,6 +766,9 @@ export function ResultGrid({ result, sort, firstRowNumber = 1, editing, onSelect
                           )}
                         >
                           <span className="truncate">{column.name}</span>
+                          {keyOf(column.name) && (
+                            <Link2 className="size-3 shrink-0 text-muted-foreground" aria-label={t("grid.key_column")} />
+                          )}
                           {order &&
                             (order.descending ? (
                               <ArrowDown className="size-3 shrink-0 text-primary" />
@@ -630,6 +789,14 @@ export function ResultGrid({ result, sort, firstRowNumber = 1, editing, onSelect
                   })}
                   {drag?.moved && drag.before === null && <span className="w-0.5 shrink-0 bg-primary" />}
                 </div>
+                {columnFilters && (
+                  <FilterRow
+                    headers={headers.map((header) => ({ id: header.id, name: result.columns[Number(header.column.id)].name, width: header.getSize() }))}
+                    numberWidth={numberWidth}
+                    values={columnFilters.values}
+                    onApply={columnFilters.onApply}
+                  />
+                )}
 
                 {/* Rows. */}
                 <div className="relative" style={{ height: virtualizer.getTotalSize() }}>
@@ -645,7 +812,8 @@ export function ResultGrid({ result, sort, firstRowNumber = 1, editing, onSelect
                           "absolute left-0 flex w-full border-b border-border/60",
                           state === "deleted" && "bg-destructive/12 text-muted-foreground line-through",
                           state === "new" && "bg-success/10",
-                          rowSelected ? "bg-primary/15" : state === "loaded" && index % 2 === 1 && "bg-muted/30",
+                          // A range marks its cells, not whole rows.
+                          rowSelected && !range ? "bg-primary/15" : state === "loaded" && index % 2 === 1 && "bg-muted/30",
                         )}
                         style={{ height: ROW_HEIGHT, transform: `translateY(${item.start}px)` }}
                       >
@@ -678,12 +846,17 @@ export function ResultGrid({ result, sort, firstRowNumber = 1, editing, onSelect
                             <div
                               key={header.id}
                               onMouseDown={(event) => {
-                                if (event.button === 0 && !editingHere) selectCell(index, column, event);
+                                if (event.button !== 0 || editingHere) return;
+                                selectCell(index, column, event);
+                                dragging.current = !event.shiftKey && !event.ctrlKey && !event.metaKey;
+                              }}
+                              onMouseEnter={(event) => {
+                                if (dragging.current && event.buttons === 1) extendTo(index, column);
                               }}
                               onDoubleClick={() => startEdit(index, column)}
                               onContextMenu={() => {
                                 setMenuColumn(null);
-                                if (!selected.has(index)) selectCell(index, column);
+                                if (!selected.has(index) && !inRange(index, column)) selectCell(index, column);
                               }}
                               className={cn(
                                 "flex shrink-0 items-center overflow-hidden border-r border-border/60 whitespace-pre",
@@ -691,6 +864,7 @@ export function ResultGrid({ result, sort, firstRowNumber = 1, editing, onSelect
                                 result.numeric[column] && "justify-end tabular-nums",
                                 changed && "bg-warning/20",
                                 matches(row?.cells[column]) && !isCell && "bg-highlight",
+                                inRange(index, column) && !isCell && "bg-primary/25",
                                 isCell && !editingHere && "bg-primary/20 outline-1 -outline-offset-1 outline-primary",
                               )}
                               style={{ width: header.getSize() }}
@@ -737,7 +911,7 @@ export function ResultGrid({ result, sort, firstRowNumber = 1, editing, onSelect
                     onSelect={() => cell && startEdit(cell[0], cell[1])}
                   >
                     {t("edit.edit_value")}
-                    <ContextMenuShortcut>F2</ContextMenuShortcut>
+                    {editKeys && <ContextMenuShortcut>{editKeys}</ContextMenuShortcut>}
                   </ContextMenuItem>
                   <ContextMenuItem
                     disabled={!editing.enabled || !cell || menuValues?.state === "deleted"}
@@ -761,6 +935,14 @@ export function ResultGrid({ result, sort, firstRowNumber = 1, editing, onSelect
                       {t("edit.revert_value")}
                     </ContextMenuItem>
                   )}
+                  <ContextMenuItem disabled={!editing.enabled || !editing.paste || (!cell && selected.size === 0)} onSelect={pasteFromClipboard}>
+                    {t("grid.paste")}
+                    <ContextMenuShortcut>{pasteKeys}</ContextMenuShortcut>
+                  </ContextMenuItem>
+                  <ContextMenuItem disabled={!editing.enabled || !editing.duplicate || menuRow === null} onSelect={duplicateRows}>
+                    {t("grid.duplicate")}
+                    {duplicateKeys && <ContextMenuShortcut>{duplicateKeys}</ContextMenuShortcut>}
+                  </ContextMenuItem>
                   <ContextMenuItem
                     disabled={!editing.enabled || menuRow === null}
                     onSelect={() => {
@@ -771,6 +953,28 @@ export function ResultGrid({ result, sort, firstRowNumber = 1, editing, onSelect
                   >
                     {menuValues?.state === "deleted" ? t("edit.restore_row") : t("edit.delete_row")}
                   </ContextMenuItem>
+                  <ContextMenuSeparator />
+                </>
+              )}
+              {keys && menuRow !== null && (menuKeys.length > 0 || keys.references.length > 0) && (
+                <>
+                  {menuKeys.map((key) => (
+                    <ContextMenuItem key={key.name} disabled={menuValues?.state === "deleted"} onSelect={() => keys.follow(key, menuRow, false)}>
+                      {tf("grid.go_to_key", { table: keyName(key) })}
+                    </ContextMenuItem>
+                  ))}
+                  {keys.references.length > 0 && (
+                    <ContextMenuSub>
+                      <ContextMenuSubTrigger disabled={menuValues?.state === "deleted"}>{t("grid.referring_rows")}</ContextMenuSubTrigger>
+                      <ContextMenuSubContent className="max-w-md">
+                        {keys.references.map((key) => (
+                          <ContextMenuItem key={`${key.referencedDatabase}.${key.referencedTable}.${key.name}`} onSelect={() => keys.follow(key, menuRow, true)}>
+                            {keyName(key, key.columns)}
+                          </ContextMenuItem>
+                        ))}
+                      </ContextMenuSubContent>
+                    </ContextMenuSub>
+                  )}
                   <ContextMenuSeparator />
                 </>
               )}
@@ -814,6 +1018,23 @@ export function ResultGrid({ result, sort, firstRowNumber = 1, editing, onSelect
               <ContextMenuItem disabled={result.rowCount === 0} onSelect={() => copy({ kind: "all" })}>
                 {t("data.copy_all")}
               </ContextMenuItem>
+              <ContextMenuSub>
+                <ContextMenuSubTrigger disabled={!cell && selected.size === 0}>{t("grid.copy_as")}</ContextMenuSubTrigger>
+                <ContextMenuSubContent>
+                  {COPY_FORMATS.map((format) => (
+                    <ContextMenuItem
+                      key={format}
+                      disabled={
+                        (format === "update" && !(copyTarget && copyTarget.key.length > 0)) ||
+                        ((format === "insert" || format === "update") && !copyTarget)
+                      }
+                      onSelect={() => copyAs(format)}
+                    >
+                      {t(`grid.copy_${format}`)}
+                    </ContextMenuItem>
+                  ))}
+                </ContextMenuSubContent>
+              </ContextMenuSub>
               <ContextMenuSeparator />
               <ContextMenuItem onSelect={openFind}>
                 {t("grid.find")}
@@ -824,6 +1045,20 @@ export function ResultGrid({ result, sort, firstRowNumber = 1, editing, onSelect
           )}
         </ContextMenuContent>
       </ContextMenu>
+      {summary && !record && (
+        <div className="flex h-6 shrink-0 items-center justify-end gap-3 border-t bg-sidebar px-3 font-sans text-[11px] text-muted-foreground tabular-nums">
+          <span>{tf("grid.summary_cells", { count: summary.cells })}</span>
+          {summary.values !== summary.cells && <span>{tf("grid.summary_values", { count: summary.values })}</span>}
+          {summary.sum !== null && (
+            <>
+              <span>{t("grid.summary_sum")} <span className="selectable text-foreground">{summary.sum}</span></span>
+              <span>{t("grid.summary_average")} <span className="selectable text-foreground">{summary.average}</span></span>
+              <span>{t("grid.summary_min")} <span className="selectable text-foreground">{summary.min}</span></span>
+              <span>{t("grid.summary_max")} <span className="selectable text-foreground">{summary.max}</span></span>
+            </>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -866,4 +1101,64 @@ function useRows(id: number, count: number, version: number) {
       },
     };
   }, [id, count, version]);
+}
+
+/** Filters typed under the column names: Enter filters the rows by all of
+ *  them, Esc clears the one in the field. */
+function FilterRow(props: {
+  headers: { id: string; name: string; width: number }[];
+  numberWidth: number;
+  values: Record<string, string>;
+  onApply: (values: Record<string, string>) => void;
+}) {
+  const { t } = useI18n();
+  const [draft, setDraft] = useState(props.values);
+  useEffect(() => setDraft(props.values), [props.values]);
+  const any = Object.values(props.values).some((v) => v.trim() !== "");
+  return (
+    <div className="sticky top-7 z-20 flex h-7 border-b bg-sidebar font-sans text-xs">
+      <div className="sticky left-0 z-10 flex shrink-0 items-center justify-center border-r bg-sidebar" style={{ width: props.numberWidth }}>
+        {any && (
+          <button
+            type="button"
+            title={t("grid.filters_clear")}
+            aria-label={t("grid.filters_clear")}
+            onClick={() => props.onApply({})}
+            className="grid size-5 place-items-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground"
+          >
+            <X className="size-3.5" />
+          </button>
+        )}
+      </div>
+      {props.headers.map((header) => {
+        const value = draft[header.name] ?? "";
+        const active = (props.values[header.name] ?? "").trim() !== "";
+        return (
+          <div key={header.id} className="flex shrink-0 items-center border-r px-0.5" style={{ width: header.width }}>
+            <input
+              value={value}
+              spellCheck={false}
+              placeholder={t("grid.filter_placeholder")}
+              title={t("grid.filter_hint")}
+              aria-label={`${t("grid.filter_placeholder")}: ${header.name}`}
+              onChange={(e) => setDraft({ ...draft, [header.name]: e.target.value })}
+              onKeyDown={(e) => {
+                e.stopPropagation();
+                if (e.key === "Enter") props.onApply(draft);
+                else if (e.key === "Escape") {
+                  const next = { ...draft, [header.name]: "" };
+                  setDraft(next);
+                  props.onApply(next);
+                }
+              }}
+              className={cn(
+                "h-5.5 w-full min-w-0 rounded-sm bg-transparent px-1.5 font-mono text-[11px] outline-none placeholder:text-muted-foreground/50 focus:bg-background focus:ring-1 focus:ring-primary",
+                active && "bg-primary/10 text-foreground",
+              )}
+            />
+          </div>
+        );
+      })}
+    </div>
+  );
 }

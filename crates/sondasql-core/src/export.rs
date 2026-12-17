@@ -99,6 +99,23 @@ pub fn inserts(
     text
 }
 
+/// The distinct values of `values` as an SQL list, `(1, 2, 'a')`, for
+/// `IN (…)`; NULL is left out, since `IN` never matches it.
+pub fn in_list<'a>(dialect: &dyn Dialect, values: impl IntoIterator<Item = &'a Value>) -> String {
+    let mut seen = std::collections::HashSet::new();
+    let mut literals: Vec<String> = Vec::new();
+    for value in values {
+        if value.is_null() {
+            continue;
+        }
+        let literal = dialect.literal(value);
+        if seen.insert(literal.clone()) {
+            literals.push(literal);
+        }
+    }
+    format!("({})", literals.join(", "))
+}
+
 /// `result` as a JSON array with one object per row, one row per line.
 /// Numbers stay numbers, bytes are `0x…` hex, NULL is `null`; a column
 /// name that comes twice gets `_2`, `_3`, … so every key is kept.
