@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-20
+
+Grids select ranges of cells, copy them as CSV, JSON, Markdown or SQL,
+take what spreadsheets copy and filter each column, and a value of a
+foreign key opens the row it points to. Queries ask for their parameters,
+show their plans as a tree and complete functions and the names of other
+databases. The structure of tables and databases can be compared, lost
+connections are opened again, and the settings and sessions move to
+another computer.
+
 ### Added
 
 - **Foreign keys lead to their rows**: a right click on a value of a key
@@ -664,7 +674,8 @@ Everything SondaSQL could do before is still there.
 - Release builds for Windows x86_64, Linux x86_64 and macOS (x86_64,
   aarch64) with SHA-256 checksums and build provenance attestations.
 
-[Unreleased]: https://github.com/Pascold/SondaSQL/compare/v0.3.4...HEAD
+[Unreleased]: https://github.com/Pascold/SondaSQL/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/Pascold/SondaSQL/compare/v0.3.4...v0.4.0
 [0.3.4]: https://github.com/Pascold/SondaSQL/compare/v0.3.3...v0.3.4
 [0.3.3]: https://github.com/Pascold/SondaSQL/compare/v0.3.2...v0.3.3
 [0.3.2]: https://github.com/Pascold/SondaSQL/compare/v0.3.1...v0.3.2
