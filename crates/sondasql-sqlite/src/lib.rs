@@ -105,7 +105,7 @@ async fn blocking<T: Send + 'static>(
 pub(crate) fn map_error(error: rusqlite::Error) -> Error {
     match error {
         rusqlite::Error::SqliteFailure(failure, message) => Error::Server {
-            code: u16::try_from(failure.extended_code).unwrap_or(u16::MAX),
+            code: u16::try_from(failure.extended_code.get()).unwrap_or(u16::MAX),
             message: message.unwrap_or_else(|| failure.to_string()),
         },
         other => Error::Other(other.to_string()),
