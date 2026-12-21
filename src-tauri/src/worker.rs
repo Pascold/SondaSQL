@@ -203,6 +203,7 @@ mod tests {
                 "UPDATE seen SET n = 2".into(),
             ],
             max_rows: 10,
+            user: false,
         });
         let mut counted = None;
         loop {

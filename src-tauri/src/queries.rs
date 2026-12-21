@@ -152,6 +152,7 @@ pub fn run_query(
         database,
         statements: texts,
         max_rows: MAX_QUERY_ROWS,
+        user: true,
     };
     if !worker.send(command) {
         lock(&queries.runs).remove(&request);

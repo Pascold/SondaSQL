@@ -106,6 +106,24 @@ pub enum Command {
         database: Option<String>,
         statements: Vec<String>,
         max_rows: usize,
+        /// Statements the user wrote: in manual commit mode the first that
+        /// changes something starts a transaction. Statements of the
+        /// tools (designer, tree) run as they are.
+        #[serde(default)]
+        user: bool,
+    },
+    /// Manual commit mode on or off: statements of the user run in a
+    /// transaction that stays open until [`Command::EndTransaction`].
+    /// Switching it off leaves an open transaction open.
+    SetManualCommit {
+        conn: ConnId,
+        manual: bool,
+    },
+    /// Commits or rolls back the open transaction of the connection.
+    EndTransaction {
+        conn: ConnId,
+        request: RequestId,
+        commit: bool,
     },
     /// Columns, indexes, foreign keys and the `CREATE` statement of an
     /// object, as far as its kind has them.
@@ -244,6 +262,31 @@ pub enum Event {
         index: usize,
         seconds: u32,
     },
+    /// The transaction of the connection opened, changed or closed:
+    /// `changes` counts the statements that changed something in it.
+    Transaction {
+        conn: ConnId,
+        open: bool,
+        changes: u32,
+    },
+    /// The server closed a transaction with changes by itself: MySQL
+    /// commits before a `CREATE` or `ALTER`, a deadlock rolls back.
+    TransactionClosed {
+        conn: ConnId,
+        committed: bool,
+    },
+    /// The connection broke while a transaction was open: the server rolled
+    /// it back. Statements that were to run in it did not run.
+    TransactionLost {
+        conn: ConnId,
+    },
+    /// A [`Command::EndTransaction`] is over.
+    TransactionEnded {
+        conn: ConnId,
+        request: RequestId,
+        commit: bool,
+        result: Result<(), String>,
+    },
     /// An [`Command::Execute`] is over.
     Executed {
         conn: ConnId,
@@ -349,6 +392,11 @@ enum ConnCommand {
         database: Option<String>,
         statements: Vec<String>,
         max_rows: usize,
+        user: bool,
+    },
+    EndTransaction {
+        request: RequestId,
+        commit: bool,
     },
 }
 
@@ -364,6 +412,7 @@ impl ConnCommand {
             Self::LoadCompletions { .. } => "load completions",
             Self::ApplyEdits { .. } => "apply edits",
             Self::Execute { .. } => "execute",
+            Self::EndTransaction { .. } => "end transaction",
         }
     }
 
@@ -375,8 +424,17 @@ impl ConnCommand {
             Self::Execute { statements, .. } => {
                 statements.len() == 1 && crate::sql::run::reads_only(&statements[0])
             }
-            Self::ApplyEdits { .. } => false,
+            Self::ApplyEdits { .. } | Self::EndTransaction { .. } => false,
             _ => true,
+        }
+    }
+
+    /// The command was to run in the transaction of the connection.
+    fn needs_transaction(&self) -> bool {
+        match self {
+            Self::Execute { user, .. } => *user,
+            Self::ApplyEdits { .. } | Self::EndTransaction { .. } => true,
+            _ => false,
         }
     }
 
@@ -390,7 +448,10 @@ impl ConnCommand {
             | Self::ListSchemas { .. }
             | Self::LoadStructure { .. }
             | Self::LoadCompletions { .. } => Some(METADATA_LIMIT),
-            Self::SelectPage { .. } | Self::ApplyEdits { .. } | Self::Execute { .. } => None,
+            Self::SelectPage { .. }
+            | Self::ApplyEdits { .. }
+            | Self::Execute { .. }
+            | Self::EndTransaction { .. } => None,
         }
     }
 
@@ -436,6 +497,12 @@ impl ConnCommand {
                 conn,
                 request: *request,
                 result: Err(EditError::Other(error)),
+            }],
+            Self::EndTransaction { request, commit } => vec![Event::TransactionEnded {
+                conn,
+                request: *request,
+                commit: *commit,
+                result: Err(error),
             }],
             Self::Execute { request, .. } if cancelled => vec![Event::Executed {
                 conn,
@@ -495,6 +562,10 @@ struct Link {
     query_timeout: u32,
     /// Sends a cancel for the server-side id of the connection.
     stopper: Option<Stopper>,
+    /// Manual commit mode, see [`Command::SetManualCommit`].
+    manual: AtomicBool,
+    /// Statements that changed something in the open transaction.
+    changes: std::sync::atomic::AtomicU32,
 }
 
 /// Starts a cancel of the statement running on a server-side connection.
@@ -822,6 +893,7 @@ async fn dispatch(
                 database,
                 statements,
                 max_rows,
+                user,
             } => {
                 if let Some(handle) = connections.get(&conn) {
                     handle.link.cancelled.store(false, Ordering::SeqCst);
@@ -831,6 +903,7 @@ async fn dispatch(
                     database,
                     statements,
                     max_rows,
+                    user,
                 };
                 if !queue(&connections, conn, work) {
                     emitter.emit(Event::Statement {
@@ -904,6 +977,29 @@ async fn dispatch(
                         conn,
                         request,
                         result: Err(EditError::Other(NOT_CONNECTED.into())),
+                    });
+                }
+            }
+            Command::SetManualCommit { conn, manual } => {
+                if let Some(handle) = connections.get(&conn) {
+                    handle.link.manual.store(manual, Ordering::SeqCst);
+                }
+            }
+            Command::EndTransaction {
+                conn,
+                request,
+                commit,
+            } => {
+                if !queue(
+                    &connections,
+                    conn,
+                    ConnCommand::EndTransaction { request, commit },
+                ) {
+                    emitter.emit(Event::TransactionEnded {
+                        conn,
+                        request,
+                        commit,
+                        result: Err(NOT_CONNECTED.into()),
                     });
                 }
             }
@@ -1110,6 +1206,9 @@ async fn run_connection(
     let mut abort = link.abort.subscribe();
     let mut number = 0;
     let mut last_used = Instant::now();
+    // A transaction is open, and what the user interface was told of it.
+    let mut in_transaction = false;
+    let mut shown = (false, 0);
     // The last command reported a broken connection.
     let broken = Arc::new(AtomicBool::new(false));
     let watched = {
@@ -1132,6 +1231,8 @@ async fn run_connection(
                     let alive = tokio::time::timeout(PING_LIMIT, open.execute("SELECT 1", 1)).await;
                     if !matches!(alive, Ok(Ok(_))) {
                         tracing::info!(conn, "the connection did not answer a ping; it opens again when needed");
+                        lose(conn, &link, &emitter, &mut in_transaction);
+                        report(conn, &link, &emitter, in_transaction, &mut shown);
                         connection = None;
                     }
                     continue;
@@ -1145,10 +1246,13 @@ async fn run_connection(
         // A connection idle for a while, or one that broke with the last
         // command, is checked first and opened again if it does not answer.
         let suspect = broken.swap(false, Ordering::SeqCst) || last_used.elapsed() >= IDLE_CHECK;
+        // The transaction was lost just now: what was to run in it does not.
+        let mut lost = false;
         if let (true, Some(open)) = (suspect, connection.as_mut()) {
             let alive = tokio::time::timeout(CHECK_LIMIT, open.execute("SELECT 1", 1)).await;
             if !matches!(alive, Ok(Ok(_))) {
                 tracing::info!(conn, "the connection did not answer; it opens again");
+                lost = lose(conn, &link, &emitter, &mut in_transaction);
                 link.server_id.store(0, Ordering::SeqCst);
                 drop(connection.take());
                 connection = reopen(conn, &opening, &link).await;
@@ -1167,6 +1271,14 @@ async fn run_connection(
             for event in work.failed(conn, NOT_CONNECTED, false) {
                 emitter.emit(event);
             }
+            report(conn, &link, &emitter, in_transaction, &mut shown);
+            continue;
+        }
+        if lost && work.needs_transaction() {
+            for event in work.failed(conn, TRANSACTION_LOST, false) {
+                emitter.emit(event);
+            }
+            report(conn, &link, &emitter, in_transaction, &mut shown);
             continue;
         }
         // A cancel still on its way would stop this command instead of
@@ -1183,7 +1295,10 @@ async fn run_connection(
         // A command that only reads is held back while it runs: if the
         // connection turns out broken, it runs once more on a new one, and
         // the failed try is never shown.
-        let retryable = work.retryable();
+        // Not in a transaction, though: on a new connection the statement
+        // would not see the changes of the transaction the server rolled back.
+        let retryable =
+            work.retryable() && !(in_transaction && matches!(work, ConnCommand::Execute { .. }));
         let held: Arc<std::sync::Mutex<Vec<Event>>> = Arc::default();
         let holding = {
             let held = held.clone();
@@ -1232,6 +1347,7 @@ async fn run_connection(
                     command = name,
                     "the connection broke; the command runs again"
                 );
+                lose(conn, &link, &emitter, &mut in_transaction);
                 link.server_id.store(0, Ordering::SeqCst);
                 drop(connection.take());
                 connection = reopen(conn, &opening, &link).await;
@@ -1266,16 +1382,68 @@ async fn run_connection(
                 }
                 // Nobody knows what the old connection still waits for;
                 // dropping it closes its socket.
+                lose(conn, &link, &emitter, &mut in_transaction);
                 link.server_id.store(0, Ordering::SeqCst);
                 drop(connection.take());
                 connection = reopen(conn, &opening, &link).await;
             }
         }
+        match connection.as_ref() {
+            // A broken connection ended the transaction: the user is told now,
+            // not with the next command.
+            Some(_) if in_transaction && broken.load(Ordering::SeqCst) => {
+                tracing::info!(conn, "the connection broke in a transaction");
+                lose(conn, &link, &emitter, &mut in_transaction);
+                link.server_id.store(0, Ordering::SeqCst);
+                drop(connection.take());
+            }
+            Some(open) => in_transaction = open.transaction().is_some(),
+            None => {}
+        }
+        report(conn, &link, &emitter, in_transaction, &mut shown);
     }
     if let Some(connection) = connection {
         if let Err(error) = connection.close().await {
             tracing::debug!("closing connection {conn} failed: {error}");
         }
+    }
+}
+
+/// Why a command that was to run in a lost transaction did not run.
+const TRANSACTION_LOST: &str =
+    "the connection broke and the server rolled back the open transaction; nothing ran";
+
+/// The connection with an open transaction is given up: the server rolls
+/// the transaction back. Returns whether one was open.
+fn lose(conn: ConnId, link: &Link, emitter: &Emitter, in_transaction: &mut bool) -> bool {
+    link.changes.store(0, Ordering::SeqCst);
+    if !std::mem::take(in_transaction) {
+        return false;
+    }
+    tracing::warn!(conn, "the open transaction is lost");
+    emitter.emit(Event::TransactionLost { conn });
+    true
+}
+
+/// Tells the user interface of the transaction when it changed.
+fn report(
+    conn: ConnId,
+    link: &Link,
+    emitter: &Emitter,
+    in_transaction: bool,
+    shown: &mut (bool, u32),
+) {
+    if !in_transaction {
+        link.changes.store(0, Ordering::SeqCst);
+    }
+    let now = (in_transaction, link.changes.load(Ordering::SeqCst));
+    if now != *shown {
+        *shown = now;
+        emitter.emit(Event::Transaction {
+            conn,
+            open: now.0,
+            changes: now.1,
+        });
     }
 }
 
@@ -1392,7 +1560,7 @@ async fn perform(
                         log.write(sql);
                     }
                 }
-                apply_edits(connection, statements).await
+                apply_edits(connection, statements, link).await
             };
             emitter.emit(Event::EditsApplied {
                 conn,
@@ -1415,17 +1583,42 @@ async fn perform(
                 result,
             });
         }
+        ConnCommand::EndTransaction { request, commit } => {
+            let result = match connection.transaction() {
+                // Nothing to end: the server may have ended it already.
+                None => Ok(()),
+                Some(_) => {
+                    let sql = if *commit { "COMMIT" } else { "ROLLBACK" };
+                    if let Some(log) = &link.log {
+                        log.write(sql);
+                    }
+                    connection
+                        .execute(sql, 0)
+                        .await
+                        .map(drop)
+                        .map_err(|e| e.to_string())
+                }
+            };
+            emitter.emit(Event::TransactionEnded {
+                conn,
+                request: *request,
+                commit: *commit,
+                result,
+            });
+        }
         ConnCommand::Execute {
             request,
             database,
             statements,
             max_rows,
+            user,
         } => {
             let run = Run {
                 conn,
                 request: *request,
                 cancelled: &link.cancelled,
                 read_only: link.read_only,
+                user: *user,
                 log: link.log.as_ref(),
                 emitter,
                 link,
@@ -1436,15 +1629,68 @@ async fn perform(
     }
 }
 
+/// The savepoint edits run after in an open transaction.
+const EDITS: &str = "sondasql_edits";
+
 /// Runs `statements` in a transaction; each must change exactly one row.
+/// In manual commit mode, or with a transaction open, they join it after
+/// a savepoint instead: a failure rolls back to it, and a success stays
+/// in the transaction until it is committed.
 async fn apply_edits(
     connection: &mut dyn Connection,
     statements: &[String],
+    link: &Link,
 ) -> Result<usize, EditError> {
-    connection
-        .execute("BEGIN", 0)
-        .await
-        .map_err(|e| EditError::Other(e.to_string()))?;
+    let other = |e: crate::Error| EditError::Other(e.to_string());
+    let joined = link.manual.load(Ordering::SeqCst) || connection.transaction().is_some();
+    if joined {
+        if connection.transaction().is_none() {
+            connection.execute("BEGIN", 0).await.map_err(other)?;
+        }
+        let before = connection.transaction();
+        connection
+            .execute(&format!("SAVEPOINT {EDITS}"), 0)
+            .await
+            .map_err(other)?;
+        let failure = edit_rows(connection, statements).await;
+        let end = match failure {
+            None => format!("RELEASE SAVEPOINT {EDITS}"),
+            Some(_) => format!("ROLLBACK TO SAVEPOINT {EDITS}"),
+        };
+        if let Err(error) = connection.execute(&end, 0).await {
+            tracing::error!("ending the savepoint of the edits failed: {error}");
+            return Err(failure.unwrap_or_else(|| other(error)));
+        }
+        if let Some(failure) = failure {
+            if connection
+                .execute(&format!("RELEASE SAVEPOINT {EDITS}"), 0)
+                .await
+                .is_err()
+            {
+                tracing::warn!("releasing the savepoint of failed edits failed");
+            }
+            return Err(failure);
+        }
+        if connection.transaction() == before {
+            let rows = u32::try_from(statements.len()).unwrap_or(u32::MAX);
+            link.changes.fetch_add(rows, Ordering::SeqCst);
+        }
+        return Ok(statements.len());
+    }
+    connection.execute("BEGIN", 0).await.map_err(other)?;
+    if let Some(failure) = edit_rows(connection, statements).await {
+        if let Err(error) = connection.execute("ROLLBACK", 0).await {
+            tracing::error!("rolling back the edits failed: {error}");
+        }
+        return Err(failure);
+    }
+    connection.execute("COMMIT", 0).await.map_err(other)?;
+    Ok(statements.len())
+}
+
+/// Runs the statements of edits; the failure of the first that did not
+/// change exactly one row.
+async fn edit_rows(connection: &mut dyn Connection, statements: &[String]) -> Option<EditError> {
     for (index, sql) in statements.iter().enumerate() {
         let failure = match connection.execute(sql, 0).await {
             Ok(outcomes) => match outcomes.as_slice() {
@@ -1459,18 +1705,11 @@ async fn apply_edits(
                 message: error.to_string(),
             }),
         };
-        if let Some(failure) = failure {
-            if let Err(error) = connection.execute("ROLLBACK", 0).await {
-                tracing::error!("rolling back the edits failed: {error}");
-            }
-            return Err(failure);
+        if failure.is_some() {
+            return failure;
         }
     }
-    connection
-        .execute("COMMIT", 0)
-        .await
-        .map_err(|e| EditError::Other(e.to_string()))?;
-    Ok(statements.len())
+    None
 }
 
 /// What the Structure tab shows of an object: tables have everything,
@@ -1509,6 +1748,8 @@ struct Run<'a> {
     request: RequestId,
     cancelled: &'a AtomicBool,
     read_only: bool,
+    /// The statements are the user's, see [`Command::Execute`].
+    user: bool,
     log: Option<&'a crate::log::QueryLog>,
     emitter: &'a Emitter,
     link: &'a Arc<Link>,
@@ -1534,12 +1775,17 @@ impl Run<'_> {
                 break;
             }
             let started = Instant::now();
-            let result = if self.read_only && !crate::sql::run::reads_only(sql) {
+            let control = crate::sql::run::transaction_control(sql);
+            let writes = !crate::sql::run::reads_only(sql);
+            let result = if self.read_only && writes {
                 Err(READ_ONLY.to_owned())
+            } else if let Err(error) = self.begin(connection, control, writes).await {
+                Err(error)
             } else {
                 if let Some(log) = self.log {
                     log.write(sql);
                 }
+                let before = connection.transaction();
                 let running = connection.execute(sql, max_rows);
                 let outcome = match self.link.query_timeout {
                     0 => running.await,
@@ -1555,6 +1801,13 @@ impl Run<'_> {
                         }
                     }
                 };
+                self.follow(
+                    before,
+                    connection.transaction(),
+                    control,
+                    writes && outcome.is_ok(),
+                    outcome.is_ok(),
+                );
                 outcome
                     .map(|outcomes| (outcomes, started.elapsed()))
                     .map_err(|e| e.to_string())
@@ -1574,6 +1827,65 @@ impl Run<'_> {
             request: self.request,
             cancelled: self.cancelled.load(Ordering::SeqCst),
         });
+    }
+
+    /// In manual commit mode a statement of the user that changes something
+    /// starts a transaction first, unless one is open.
+    async fn begin(
+        &self,
+        connection: &mut dyn Connection,
+        control: Option<crate::sql::run::TransactionControl>,
+        writes: bool,
+    ) -> Result<(), String> {
+        let starts = self.user
+            && writes
+            && control.is_none()
+            && self.link.manual.load(Ordering::SeqCst)
+            && connection.transaction().is_none();
+        if !starts {
+            return Ok(());
+        }
+        if let Some(log) = self.log {
+            log.write("BEGIN");
+        }
+        connection
+            .execute("BEGIN", 0)
+            .await
+            .map(drop)
+            .map_err(|e| e.to_string())
+    }
+
+    /// Counts a statement that `changed` something in the transaction,
+    /// which was `before` and is `after` it ran, and tells when the server
+    /// closed a transaction with changes by itself.
+    fn follow(
+        &self,
+        before: Option<u64>,
+        after: Option<u64>,
+        control: Option<crate::sql::run::TransactionControl>,
+        changed: bool,
+        ok: bool,
+    ) {
+        let changes = &self.link.changes;
+        let had = changes.load(Ordering::SeqCst) > 0;
+        if before.is_some() && before != after {
+            if had && control.is_none() {
+                self.emitter.emit(Event::TransactionClosed {
+                    conn: self.conn,
+                    committed: ok,
+                });
+            } else if had && after.is_some() {
+                // MySQL commits a transaction when another begins.
+                self.emitter.emit(Event::TransactionClosed {
+                    conn: self.conn,
+                    committed: true,
+                });
+            }
+            changes.store(0, Ordering::SeqCst);
+        }
+        if after.is_some() && changed && control.is_none() {
+            changes.fetch_add(1, Ordering::SeqCst);
+        }
     }
 
     /// The statement ran past the query timeout: it is cancelled like a
@@ -1671,6 +1983,8 @@ async fn handle(
         | Command::ApplyEdits { .. }
         | Command::LoadCompletions { .. }
         | Command::Cancel { .. }
+        | Command::SetManualCommit { .. }
+        | Command::EndTransaction { .. }
         | Command::Export { .. }
         | Command::CancelExport { .. }
         | Command::Import { .. }
@@ -2155,6 +2469,7 @@ mod tests {
             database: None,
             statements: vec!["SELECT 1".into()],
             max_rows: 10,
+            user: false,
         });
         assert_eq!(
             worker.wait(),
@@ -2266,6 +2581,33 @@ mod tests {
             }
         ));
         assert!(serde_json::from_str::<Command>(r#"{"type":"shutdown"}"#).is_err());
+        let command: Command =
+            serde_json::from_str(r#"{"type":"setManualCommit","conn":1,"manual":true}"#).unwrap();
+        assert!(matches!(
+            command,
+            Command::SetManualCommit {
+                conn: 1,
+                manual: true
+            }
+        ));
+        let command: Command = serde_json::from_str(
+            r#"{"type":"endTransaction","conn":1,"request":3,"commit":false}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            command,
+            Command::EndTransaction { commit: false, .. }
+        ));
+        let event = serde_json::to_value(Event::Transaction {
+            conn: 1,
+            open: true,
+            changes: 2,
+        })
+        .unwrap();
+        assert_eq!(event["type"], "transaction");
+        assert_eq!(event["changes"], 2);
+        let event = serde_json::to_value(Event::TransactionLost { conn: 1 }).unwrap();
+        assert_eq!(event["type"], "transactionLost");
 
         let event = serde_json::to_value(Event::Executed {
             conn: 1,
@@ -2292,12 +2634,18 @@ mod tests {
     struct Stuck {
         opened: Arc<AtomicUsize>,
         interrupt: Arc<tokio::sync::Notify>,
+        /// Every statement that reached a connection.
+        seen: Arc<std::sync::Mutex<Vec<String>>>,
     }
 
     struct StuckConnection {
         number: usize,
         info: ServerInfo,
         interrupt: Arc<tokio::sync::Notify>,
+        seen: Arc<std::sync::Mutex<Vec<String>>>,
+        /// `BEGIN` opens one, `COMMIT`, `ROLLBACK` and `CREATE` close it.
+        transaction: Option<u64>,
+        transactions: u64,
         /// `UPDATE drop` or `UPDATE quietly` broke it: everything fails
         /// from then on.
         dead: bool,
@@ -2322,6 +2670,7 @@ mod tests {
         ) -> BoxFuture<'a, Result<Box<dyn Connection>, crate::Error>> {
             let number = self.opened.fetch_add(1, Ordering::SeqCst) + 1;
             let interrupt = self.interrupt.clone();
+            let seen = self.seen.clone();
             Box::pin(async move {
                 let info = ServerInfo {
                     product: crate::Product::MariaDb,
@@ -2333,6 +2682,9 @@ mod tests {
                     number,
                     info,
                     interrupt,
+                    seen,
+                    transaction: None,
+                    transactions: 0,
                     dead: false,
                 }) as Box<dyn Connection>)
             })
@@ -2387,6 +2739,10 @@ mod tests {
             self.number as u64
         }
 
+        fn transaction(&self) -> Option<u64> {
+            self.transaction
+        }
+
         fn use_database<'a>(&'a mut self, _: &'a str) -> BoxFuture<'a, Result<(), crate::Error>> {
             Box::pin(async { Ok(()) })
         }
@@ -2397,6 +2753,25 @@ mod tests {
             _max_rows: usize,
         ) -> BoxFuture<'a, Result<Vec<QueryOutcome>, crate::Error>> {
             Box::pin(async move {
+                if !self.dead {
+                    lock(&self.seen).push(format!("{}: {sql}", self.number));
+                    match sql {
+                        "BEGIN" => {
+                            self.transactions += 1;
+                            self.transaction = Some(self.transactions);
+                        }
+                        "COMMIT" | "ROLLBACK" => self.transaction = None,
+                        _ if sql.starts_with("CREATE") => self.transaction = None,
+                        _ => {}
+                    }
+                }
+                if sql.starts_with("UPDATE one") {
+                    return Ok(vec![QueryOutcome::Affected {
+                        rows: 1,
+                        last_insert_id: None,
+                        warnings: 0,
+                    }]);
+                }
                 // The server goes away after it answers.
                 if sql == "UPDATE quietly" {
                     self.dead = true;
@@ -2483,10 +2858,21 @@ mod tests {
     }
 
     fn stuck_worker_with(setup: crate::SessionSetup) -> (Worker, Arc<AtomicUsize>) {
+        let (worker, opened, _) = stuck_worker_seeing(setup);
+        (worker, opened)
+    }
+
+    /// Also hands out the statements that reached the connections.
+    #[allow(clippy::type_complexity)]
+    fn stuck_worker_seeing(
+        setup: crate::SessionSetup,
+    ) -> (Worker, Arc<AtomicUsize>, Arc<std::sync::Mutex<Vec<String>>>) {
         let opened = Arc::new(AtomicUsize::new(0));
+        let seen: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
         let drivers = Drivers::new(vec![Arc::new(Stuck {
             opened: opened.clone(),
             interrupt: Arc::default(),
+            seen: seen.clone(),
         })]);
         let worker =
             Worker::start_polled(drivers, Arc::new(MemoryStore::default()), || {}).unwrap();
@@ -2512,7 +2898,7 @@ mod tests {
                 result: Ok(_)
             }
         ));
-        (worker, opened)
+        (worker, opened, seen)
     }
 
     #[test]
@@ -2634,7 +3020,328 @@ mod tests {
             database: None,
             statements: vec![sql.into()],
             max_rows: 10,
+            user: false,
         });
+    }
+
+    /// Runs `sql` as a statement of the user.
+    fn run_user(worker: &Worker, request: RequestId, sql: &str) {
+        worker.send(Command::Execute {
+            conn: 1,
+            request,
+            database: None,
+            statements: vec![sql.into()],
+            max_rows: 10,
+            user: true,
+        });
+    }
+
+    /// The events up to the end of the run `request`, and the transaction
+    /// events after it.
+    fn run_events(worker: &Worker, request: RequestId) -> Vec<Event> {
+        let mut events = Vec::new();
+        loop {
+            let event = worker.wait();
+            let end = matches!(event, Event::Executed { request: r, .. } if r == request);
+            events.push(event);
+            if end {
+                break;
+            }
+        }
+        // A change of the transaction comes right after.
+        let more = worker
+            .events
+            .as_ref()
+            .unwrap()
+            .recv_timeout(Duration::from_millis(200));
+        events.extend(more);
+        events
+    }
+
+    fn seen_since(seen: &std::sync::Mutex<Vec<String>>, from: usize) -> Vec<String> {
+        lock(seen)[from..].to_vec()
+    }
+
+    #[test]
+    fn manual_commit_mode_runs_the_statements_of_the_user_in_a_transaction() {
+        let (worker, _, seen) = stuck_worker_seeing(crate::SessionSetup::default());
+        worker.send(Command::SetManualCommit {
+            conn: 1,
+            manual: true,
+        });
+        run_user(&worker, 1, "UPDATE a");
+        let events = run_events(&worker, 1);
+        assert_eq!(
+            events.last(),
+            Some(&Event::Transaction {
+                conn: 1,
+                open: true,
+                changes: 1
+            }),
+            "{events:?}"
+        );
+        assert_eq!(seen_since(&seen, 0), ["1: BEGIN", "1: UPDATE a"]);
+        // Reads change nothing and begin nothing.
+        run_user(&worker, 2, "SELECT 1");
+        let events = run_events(&worker, 2);
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, Event::Transaction { .. })),
+            "{events:?}"
+        );
+        run_user(&worker, 3, "UPDATE b");
+        assert_eq!(
+            run_events(&worker, 3).last(),
+            Some(&Event::Transaction {
+                conn: 1,
+                open: true,
+                changes: 2
+            })
+        );
+        // Statements of the tools run as they are, in the transaction.
+        execute(&worker, 4, "UPDATE c");
+        run_events(&worker, 4);
+        assert_eq!(seen_since(&seen, 4), ["1: UPDATE c"]);
+        worker.send(Command::EndTransaction {
+            conn: 1,
+            request: 5,
+            commit: true,
+        });
+        assert_eq!(
+            worker.wait(),
+            Event::TransactionEnded {
+                conn: 1,
+                request: 5,
+                commit: true,
+                result: Ok(())
+            }
+        );
+        assert_eq!(
+            worker.wait(),
+            Event::Transaction {
+                conn: 1,
+                open: false,
+                changes: 0
+            }
+        );
+        assert_eq!(seen_since(&seen, 5), ["1: COMMIT"]);
+        // Without manual commit mode nothing begins.
+        worker.send(Command::SetManualCommit {
+            conn: 1,
+            manual: false,
+        });
+        run_user(&worker, 6, "UPDATE d");
+        run_events(&worker, 6);
+        assert_eq!(seen_since(&seen, 6), ["1: UPDATE d"]);
+        // A transaction the user begins is followed too.
+        run_user(&worker, 7, "BEGIN");
+        assert_eq!(
+            run_events(&worker, 7).last(),
+            Some(&Event::Transaction {
+                conn: 1,
+                open: true,
+                changes: 0
+            })
+        );
+        run_user(&worker, 8, "ROLLBACK");
+        assert_eq!(
+            run_events(&worker, 8).last(),
+            Some(&Event::Transaction {
+                conn: 1,
+                open: false,
+                changes: 0
+            })
+        );
+    }
+
+    #[test]
+    fn a_transaction_the_server_closes_is_reported() {
+        let (worker, _, _) = stuck_worker_seeing(crate::SessionSetup::default());
+        worker.send(Command::SetManualCommit {
+            conn: 1,
+            manual: true,
+        });
+        run_user(&worker, 1, "UPDATE a");
+        run_events(&worker, 1);
+        // MySQL commits before a CREATE.
+        run_user(&worker, 2, "CREATE TABLE t (id INT)");
+        let events = run_events(&worker, 2);
+        assert!(
+            events.contains(&Event::TransactionClosed {
+                conn: 1,
+                committed: true
+            }),
+            "{events:?}"
+        );
+        assert_eq!(
+            events.last(),
+            Some(&Event::Transaction {
+                conn: 1,
+                open: false,
+                changes: 0
+            })
+        );
+    }
+
+    #[test]
+    fn edits_join_the_open_transaction() {
+        let (worker, _, seen) = stuck_worker_seeing(crate::SessionSetup::default());
+        worker.send(Command::SetManualCommit {
+            conn: 1,
+            manual: true,
+        });
+        worker.send(Command::ApplyEdits {
+            conn: 1,
+            request: 1,
+            database: None,
+            statements: vec!["UPDATE one 1".into()],
+        });
+        assert!(matches!(
+            worker.wait(),
+            Event::EditsApplied { result: Ok(1), .. }
+        ));
+        assert_eq!(
+            worker.wait(),
+            Event::Transaction {
+                conn: 1,
+                open: true,
+                changes: 1
+            }
+        );
+        assert_eq!(
+            seen_since(&seen, 0),
+            [
+                "1: BEGIN",
+                "1: SAVEPOINT sondasql_edits",
+                "1: UPDATE one 1",
+                "1: RELEASE SAVEPOINT sondasql_edits"
+            ]
+        );
+        // A failure rolls back only the edits; the transaction stays.
+        worker.send(Command::ApplyEdits {
+            conn: 1,
+            request: 2,
+            database: None,
+            statements: vec!["UPDATE one 2".into(), "UPDATE none".into()],
+        });
+        assert!(matches!(
+            worker.wait(),
+            Event::EditsApplied {
+                result: Err(EditError::RowCount { index: 1, rows: 0 }),
+                ..
+            }
+        ));
+        assert_eq!(
+            seen_since(&seen, 4),
+            [
+                "1: SAVEPOINT sondasql_edits",
+                "1: UPDATE one 2",
+                "1: UPDATE none",
+                "1: ROLLBACK TO SAVEPOINT sondasql_edits",
+                "1: RELEASE SAVEPOINT sondasql_edits"
+            ]
+        );
+        worker.send(Command::EndTransaction {
+            conn: 1,
+            request: 3,
+            commit: false,
+        });
+        assert!(matches!(
+            worker.wait(),
+            Event::TransactionEnded {
+                commit: false,
+                result: Ok(()),
+                ..
+            }
+        ));
+        assert_eq!(seen_since(&seen, 9), ["1: ROLLBACK"]);
+    }
+
+    #[test]
+    fn a_broken_connection_loses_its_transaction_and_runs_nothing_again() {
+        let (worker, opened, seen) = stuck_worker_seeing(crate::SessionSetup::default());
+        worker.send(Command::SetManualCommit {
+            conn: 1,
+            manual: true,
+        });
+        // The server goes away after the change.
+        run_user(&worker, 1, "UPDATE quietly");
+        run_events(&worker, 1);
+        // The next statement fails on the dead connection; nothing runs
+        // again on a new one, and the user hears of the transaction now.
+        run_user(&worker, 2, "SELECT 2");
+        let events = run_events(&worker, 2);
+        assert!(
+            matches!(&events[0], Event::Statement { result: Err(e), .. } if e.starts_with(BROKEN)),
+            "{events:?}"
+        );
+        let more: Vec<Event> = std::iter::from_fn(|| {
+            worker
+                .events
+                .as_ref()
+                .unwrap()
+                .recv_timeout(Duration::from_millis(200))
+                .ok()
+        })
+        .collect();
+        let all: Vec<&Event> = events.iter().chain(&more).collect();
+        assert!(
+            all.contains(&&Event::TransactionLost { conn: 1 }),
+            "{all:?}"
+        );
+        assert!(
+            all.contains(&&Event::Transaction {
+                conn: 1,
+                open: false,
+                changes: 0
+            }),
+            "{all:?}"
+        );
+        assert_eq!(opened.load(Ordering::SeqCst), 1);
+        assert_eq!(seen_since(&seen, 0), ["1: BEGIN", "1: UPDATE quietly"]);
+        // Later work opens a new connection.
+        run_user(&worker, 3, "SELECT 3");
+        let events = run_events(&worker, 3);
+        assert_eq!(events[0], Event::Reconnected { conn: 1 });
+        assert_eq!(opened.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn a_transaction_found_lost_before_a_statement_runs_nothing() {
+        let (worker, opened, seen) = stuck_worker_seeing(crate::SessionSetup::default());
+        worker.send(Command::SetManualCommit {
+            conn: 1,
+            manual: true,
+        });
+        run_user(&worker, 1, "UPDATE quietly");
+        run_events(&worker, 1);
+        // Idle long enough to be checked first: the check finds it broken.
+        std::thread::sleep(IDLE_CHECK + Duration::from_millis(100));
+        run_user(&worker, 2, "UPDATE more");
+        let events = run_events(&worker, 2);
+        assert_eq!(events[0], Event::TransactionLost { conn: 1 }, "{events:?}");
+        assert_eq!(events[1], Event::Reconnected { conn: 1 });
+        assert!(
+            matches!(&events[2], Event::Statement { result: Err(e), .. } if e == TRANSACTION_LOST),
+            "{events:?}"
+        );
+        assert_eq!(opened.load(Ordering::SeqCst), 2);
+        // The new connection ran nothing of it.
+        assert!(
+            !seen_since(&seen, 0).iter().any(|s| s.starts_with("2:")),
+            "{:?}",
+            seen_since(&seen, 0)
+        );
+        worker.send(Command::EndTransaction {
+            conn: 1,
+            request: 3,
+            commit: true,
+        });
+        assert!(matches!(
+            worker.wait(),
+            Event::TransactionEnded { result: Ok(()), .. }
+        ));
     }
 
     #[test]
@@ -2749,6 +3456,7 @@ mod tests {
             database: None,
             statements: vec!["SELECT 1".into(), "DELETE FROM t".into(), "SELECT 2".into()],
             max_rows: 10,
+            user: false,
         });
         assert!(matches!(
             worker.wait(),
@@ -2859,6 +3567,7 @@ mod tests {
                 "SELECT 3".into(),
             ],
             max_rows: 10,
+            user: false,
         });
         assert!(matches!(
             worker.wait(),

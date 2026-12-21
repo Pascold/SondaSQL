@@ -943,6 +943,7 @@ fn query_tabs_get_answers(engine: &str) {
                 database: Some(database.clone()),
                 statements,
                 max_rows: 1000,
+                user: false,
             });
             if slow {
                 std::thread::sleep(Duration::from_millis(100));
@@ -1024,6 +1025,7 @@ fn late_cancels_stop_nothing(engine: &str) {
             database: None,
             statements: vec![sql.to_owned()],
             max_rows: 10,
+            user: false,
         });
     };
     for round in 0..5u64 {
@@ -2602,4 +2604,242 @@ async fn mariadb_structures_compare_and_align() {
 #[ignore = "needs the DBDock MySQL database"]
 async fn mysql_structures_compare_and_align() {
     structures_compare_and_align("mysql").await;
+}
+
+/// The number in the first cell of `sql`.
+async fn count(connection: &mut dyn sondasql_core::Connection, sql: &str) -> i64 {
+    use sondasql_core::{QueryOutcome, Value};
+    match connection.execute(sql, 1).await.expect(sql).remove(0) {
+        QueryOutcome::Rows { rows, .. } => match &rows.rows[0][0] {
+            Value::Int(n) => *n,
+            Value::UInt(n) => i64::try_from(*n).unwrap(),
+            other => panic!("{sql}: {other:?}"),
+        },
+        other => panic!("{sql}: {other:?}"),
+    }
+}
+
+async fn follows_transactions(engine: &str) {
+    let target = target(engine);
+    let open = || async {
+        MySqlDriver
+            .connect(&params(&target, TlsMode::Disabled))
+            .await
+            .unwrap_or_else(|e| panic!("{engine}: {e}"))
+    };
+    let (mut c, mut other) = (open().await, open().await);
+    let db = target.database.clone();
+    let table = format!("{db}.sondasql_tx_test");
+    let later = format!("{db}.sondasql_tx_later");
+    for sql in [
+        format!("DROP TABLE IF EXISTS {table}, {later}"),
+        format!("CREATE TABLE {table} (id INT PRIMARY KEY) ENGINE = InnoDB"),
+    ] {
+        c.execute(&sql, 0).await.expect(&sql);
+    }
+    let seen = format!("SELECT count(*) FROM {table}");
+    assert_eq!(c.transaction(), None);
+    c.execute("BEGIN", 0).await.unwrap();
+    let first = c.transaction().expect("open");
+    c.execute(&format!("INSERT INTO {table} VALUES (1)"), 0)
+        .await
+        .unwrap();
+    assert_eq!(count(other.as_mut(), &seen).await, 0, "{engine}");
+    // A failed statement leaves the transaction open.
+    assert!(c
+        .execute(&format!("INSERT INTO {table} VALUES (1)"), 0)
+        .await
+        .is_err());
+    assert_eq!(c.transaction(), Some(first), "{engine}");
+    // CREATE commits it.
+    c.execute(&format!("CREATE TABLE {later} (id INT)"), 0)
+        .await
+        .unwrap();
+    assert_eq!(c.transaction(), None, "{engine}");
+    assert_eq!(count(other.as_mut(), &seen).await, 1, "{engine}");
+    // ROLLBACK undoes.
+    c.execute("START TRANSACTION", 0).await.unwrap();
+    c.execute(&format!("INSERT INTO {table} VALUES (2)"), 0)
+        .await
+        .unwrap();
+    c.execute("ROLLBACK", 0).await.unwrap();
+    assert_eq!(c.transaction(), None);
+    assert_eq!(count(other.as_mut(), &seen).await, 1, "{engine}");
+    // A BEGIN commits the open one and starts another.
+    c.execute("BEGIN", 0).await.unwrap();
+    let before = c.transaction();
+    c.execute(&format!("INSERT INTO {table} VALUES (3)"), 0)
+        .await
+        .unwrap();
+    c.execute("BEGIN", 0).await.unwrap();
+    assert!(c.transaction().is_some() && c.transaction() != before);
+    assert_eq!(count(other.as_mut(), &seen).await, 2, "{engine}");
+    c.execute("COMMIT", 0).await.unwrap();
+    c.execute(&format!("DROP TABLE {table}, {later}"), 0)
+        .await
+        .unwrap();
+    c.close().await.unwrap();
+    other.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs the DBDock MariaDB database"]
+async fn mariadb_follows_transactions() {
+    follows_transactions("mariadb").await;
+}
+
+#[tokio::test]
+#[ignore = "needs the DBDock MySQL database"]
+async fn mysql_follows_transactions() {
+    follows_transactions("mysql").await;
+}
+
+/// Manual commit mode of the worker: statements of the user and edits wait
+/// in the transaction for a commit or a rollback.
+fn commits_by_hand(engine: &str) {
+    use std::sync::{mpsc, Arc};
+    use std::time::Duration;
+
+    use sondasql_core::drivers::Drivers;
+    use sondasql_core::secrets::MemoryStore;
+    use sondasql_core::worker::{Command, Event, Worker};
+
+    let target = target(engine);
+    let db = target.database.clone();
+    let table = format!("{db}.sondasql_manual_test");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let mut other = runtime.block_on(async {
+        MySqlDriver
+            .connect(&params(&target, TlsMode::Disabled))
+            .await
+            .unwrap_or_else(|e| panic!("{engine}: {e}"))
+    });
+    let mut on_other = |sql: &str| runtime.block_on(count(other.as_mut(), sql));
+    let (tx, events) = mpsc::channel();
+    let worker = Worker::start(
+        Drivers::new(vec![Arc::new(MySqlDriver)]),
+        Arc::new(MemoryStore::default()),
+        move |event| {
+            let _ = tx.send(event);
+        },
+    )
+    .expect("worker");
+    let next = || {
+        events
+            .recv_timeout(Duration::from_secs(15))
+            .expect("an answer")
+    };
+    worker.send(Command::Connect {
+        conn: 1,
+        driver: MySqlDriver.id().into(),
+        params: params(&target, TlsMode::Disabled),
+    });
+    loop {
+        if let Event::Connected { result, .. } = next() {
+            result.expect("connect");
+            break;
+        }
+    }
+    let run = |request: u64, sql: String, user: bool| {
+        worker.send(Command::Execute {
+            conn: 1,
+            request,
+            database: None,
+            statements: vec![sql],
+            max_rows: 10,
+            user,
+        });
+        loop {
+            match next() {
+                Event::Statement {
+                    request: r,
+                    result: Err(error),
+                    ..
+                } if r == request => panic!("{engine}: {error}"),
+                Event::Executed { request: r, .. } if r == request => break,
+                _ => {}
+            }
+        }
+    };
+    let transaction = || loop {
+        if let Event::Transaction { open, changes, .. } = next() {
+            return (open, changes);
+        }
+    };
+    run(1, format!("DROP TABLE IF EXISTS {table}"), false);
+    run(
+        2,
+        format!("CREATE TABLE {table} (id INT PRIMARY KEY, n INT) ENGINE = InnoDB"),
+        false,
+    );
+    worker.send(Command::SetManualCommit {
+        conn: 1,
+        manual: true,
+    });
+    run(3, format!("INSERT INTO {table} VALUES (10, 0)"), true);
+    assert_eq!(transaction(), (true, 1), "{engine}");
+    worker.send(Command::ApplyEdits {
+        conn: 1,
+        request: 4,
+        database: None,
+        statements: vec![format!("UPDATE {table} SET n = 1 WHERE id = 10")],
+    });
+    loop {
+        if let Event::EditsApplied { result, .. } = next() {
+            result.unwrap_or_else(|e| panic!("{engine}: {e:?}"));
+            break;
+        }
+    }
+    assert_eq!(transaction(), (true, 2), "{engine}");
+    let seen = format!("SELECT count(*) FROM {table} WHERE n = 1");
+    assert_eq!(on_other(&seen), 0, "{engine}: not committed yet");
+    worker.send(Command::EndTransaction {
+        conn: 1,
+        request: 5,
+        commit: true,
+    });
+    loop {
+        if let Event::TransactionEnded { result, .. } = next() {
+            result.expect("commit");
+            break;
+        }
+    }
+    assert_eq!(transaction(), (false, 0));
+    assert_eq!(on_other(&seen), 1, "{engine}: committed");
+    // A rollback undoes.
+    run(6, format!("DELETE FROM {table}"), true);
+    assert_eq!(transaction(), (true, 1));
+    worker.send(Command::EndTransaction {
+        conn: 1,
+        request: 7,
+        commit: false,
+    });
+    loop {
+        if let Event::TransactionEnded { result, .. } = next() {
+            result.expect("rollback");
+            break;
+        }
+    }
+    assert_eq!(on_other(&format!("SELECT count(*) FROM {table}")), 1);
+    worker.send(Command::SetManualCommit {
+        conn: 1,
+        manual: false,
+    });
+    run(8, format!("DROP TABLE {table}"), true);
+    worker.send(Command::Disconnect { conn: 1 });
+}
+
+#[test]
+#[ignore = "needs the DBDock MariaDB database"]
+fn mariadb_commits_by_hand() {
+    commits_by_hand("mariadb");
+}
+
+#[test]
+#[ignore = "needs the DBDock MySQL database"]
+fn mysql_commits_by_hand() {
+    commits_by_hand("mysql");
 }
