@@ -192,24 +192,26 @@ export function QueryTab({ id }: { id: string }) {
   };
 
   return (
-    <div className="flex h-full flex-col">
-      {/* Run, cancel, database, history. */}
-      <div className="flex h-10 shrink-0 items-center gap-1 border-b px-2">
+    // Labels of the toolbar show by the width of the tab, not the window:
+    // the side panel takes its part.
+    <div className="@container flex h-full flex-col">
+      {/* Run, cancel, database, history. What does not fit scrolls. */}
+      <div className="flex h-10 shrink-0 items-center gap-1 overflow-x-auto border-b px-2 [scrollbar-width:none]">
         <ToolButton label={withKeys(t("query.run_all"), keys("query.run_all"))} disabled={running} onClick={() => run("all")} primary>
           <Play className="size-3.5" />
           {t("query.run_all")}
         </ToolButton>
         <ToolButton label={withKeys(t("query.run_current"), keys("query.run_current"))} disabled={running} onClick={() => run("current")}>
           <TextCursorInput className="size-3.5" />
-          <span className="hidden lg:inline">{t("query.run_current")}</span>
+          <span className="hidden @5xl:inline">{t("query.run_current")}</span>
         </ToolButton>
         <ToolButton label={withKeys(t("query.run_selection"), keys("query.run_selection"))} disabled={running} onClick={() => run("selection")}>
           <TextSelect className="size-3.5" />
-          <span className="hidden lg:inline">{t("query.run_selection")}</span>
+          <span className="hidden @5xl:inline">{t("query.run_selection")}</span>
         </ToolButton>
         <ToolButton label={withKeys(t("query.explain_hint"), keys("query.explain"))} disabled={running} onClick={() => run("explain")}>
           <ListTree className="size-3.5" />
-          <span className="hidden xl:inline">{t("query.explain")}</span>
+          <span className="hidden @6xl:inline">{t("query.explain")}</span>
         </ToolButton>
         <ToolButton label={`${t("query.cancel")} (Esc)`} disabled={!running} onClick={() => queries.cancel(id)}>
           <Square className="size-3.5" />
@@ -225,7 +227,7 @@ export function QueryTab({ id }: { id: string }) {
           value={tab.database ?? DEFAULT_DATABASE}
           onValueChange={(value) => queries.setDatabase(id, value === DEFAULT_DATABASE ? null : value)}
         >
-          <SelectTrigger size="sm" className="h-7 max-w-64 min-w-40 text-xs">
+          <SelectTrigger size="sm" className="h-7 max-w-64 min-w-28 text-xs @4xl:min-w-40">
             <SelectValue placeholder={tf("query.database", { database: t("query.no_database") })} />
           </SelectTrigger>
           <SelectContent>
@@ -241,11 +243,11 @@ export function QueryTab({ id }: { id: string }) {
         </Select>
         <ToolButton label={withKeys(t("history.open_hint"), keys("history.open"))} onClick={() => useApp.setState({ historyOpen: true })}>
           <History className="size-3.5" />
-          <span className="hidden xl:inline">{t("history.open")}</span>
+          <span className="hidden @6xl:inline">{t("history.open")}</span>
         </ToolButton>
         <ToolButton label={t("favorites.open_hint")} onClick={() => useApp.setState({ favoritesOpen: true })}>
           <Star className="size-3.5" />
-          <span className="hidden xl:inline">{t("favorites.open")}</span>
+          <span className="hidden @6xl:inline">{t("favorites.open")}</span>
         </ToolButton>
         <ToolButton
           label={t("favorites.add_hint")}
@@ -264,7 +266,8 @@ export function QueryTab({ id }: { id: string }) {
         <ToolButton label={withKeys(t("file.save_hint"), keys("file.save"))} onClick={() => saveFile(id)}>
           <Save className="size-3.5" />
         </ToolButton>
-        <span className="ml-auto truncate pl-2 text-xs text-muted-foreground">{connection?.session.name}</span>
+        {/* The status bar names the session too: here only where there is room. */}
+        <span className="ml-auto hidden truncate pl-2 text-xs text-muted-foreground @4xl:inline">{connection?.session.name}</span>
       </div>
 
       <ResizablePanelGroup orientation="vertical" className="min-h-0 flex-1">

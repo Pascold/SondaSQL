@@ -38,7 +38,7 @@ export function TransactionButtons({ conn }: { conn: ConnId }) {
           onClick={() => transactions.setManual(conn, !state.manual)}
         >
           {state.manual ? <Hand className="size-3.5 text-warning" /> : <Zap className="size-3.5" />}
-          <span className="hidden 2xl:inline">{t(state.manual ? "transaction.manual" : "transaction.auto")}</span>
+          <span className="hidden @min-[1400px]:inline">{t(state.manual ? "transaction.manual" : "transaction.auto")}</span>
         </Button>
       </Hint>
       {(state.manual || state.open) && (
@@ -52,9 +52,13 @@ export function TransactionButtons({ conn }: { conn: ConnId }) {
               onClick={() => transactions.end(conn, true)}
             >
               {busy ? <Loader2 className="size-3.5 animate-spin" /> : <Check className="size-3.5" />}
-              {state.open && state.changes > 0
-                ? tf("transaction.commit_count", { count: String(state.changes) })
-                : t("transaction.commit")}
+              <span className="hidden @4xl:inline">
+                {state.open && state.changes > 0
+                  ? tf("transaction.commit_count", { count: String(state.changes) })
+                  : t("transaction.commit")}
+              </span>
+              {/* Narrow: the number of changes alone. */}
+              {state.open && state.changes > 0 && <span className="tabular-nums @4xl:hidden">{state.changes}</span>}
             </Button>
           </Hint>
           <Hint label={withKeys(t("transaction.rollback_hint"), keys("transaction.rollback"))}>
@@ -66,7 +70,7 @@ export function TransactionButtons({ conn }: { conn: ConnId }) {
               onClick={() => transactions.end(conn, false)}
             >
               <Undo2 className="size-3.5" />
-              <span className="hidden 2xl:inline">{t("transaction.rollback")}</span>
+              <span className="hidden @min-[1400px]:inline">{t("transaction.rollback")}</span>
             </Button>
           </Hint>
         </>
