@@ -2900,3 +2900,57 @@ async fn mariadb_stops_long_results() {
 async fn mysql_stops_long_results() {
     stops_long_results("mysql").await;
 }
+
+async fn follows_autocommit(engine: &str) {
+    let target = target(engine);
+    let open = || async {
+        MySqlDriver
+            .connect(&params(&target, TlsMode::Disabled))
+            .await
+            .unwrap_or_else(|e| panic!("{engine}: {e}"))
+    };
+    let (mut c, mut other) = (open().await, open().await);
+    let table = format!("{}.sondasql_autocommit_test", target.database);
+    for sql in [
+        format!("DROP TABLE IF EXISTS {table}"),
+        format!("CREATE TABLE {table} (id INT PRIMARY KEY) ENGINE = InnoDB"),
+        "SET autocommit = 0".into(),
+    ] {
+        c.execute(&sql, 0).await.expect(&sql);
+    }
+    let seen = format!("SELECT count(*) FROM {table}");
+    assert_eq!(c.transaction(), None, "nothing to commit yet");
+    let insert = |n: i32| format!("INSERT INTO {table} VALUES ({n})");
+    c.execute(&insert(1), 0).await.unwrap();
+    let first = c.transaction();
+    assert!(first.is_some(), "{engine}");
+    c.execute(&insert(2), 0).await.unwrap();
+    assert_eq!(c.transaction(), first);
+    assert_eq!(count(other.as_mut(), &seen).await, 0, "{engine}");
+    c.execute("COMMIT", 0).await.unwrap();
+    assert_eq!(c.transaction(), None);
+    assert_eq!(count(other.as_mut(), &seen).await, 2, "{engine}");
+    // Still without autocommit; switching it on commits.
+    c.execute(&insert(3), 0).await.unwrap();
+    assert!(c.transaction().is_some() && c.transaction() != first);
+    c.execute("SET SESSION autocommit = ON", 0).await.unwrap();
+    assert_eq!(c.transaction(), None);
+    assert_eq!(count(other.as_mut(), &seen).await, 3, "{engine}");
+    c.execute(&insert(4), 0).await.unwrap();
+    assert_eq!(c.transaction(), None);
+    c.execute(&format!("DROP TABLE {table}"), 0).await.unwrap();
+    c.close().await.unwrap();
+    other.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs the DBDock MariaDB database"]
+async fn mariadb_follows_autocommit() {
+    follows_autocommit("mariadb").await;
+}
+
+#[tokio::test]
+#[ignore = "needs the DBDock MySQL database"]
+async fn mysql_follows_autocommit() {
+    follows_autocommit("mysql").await;
+}

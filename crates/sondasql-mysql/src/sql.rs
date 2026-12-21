@@ -32,6 +32,49 @@ pub(crate) fn commits_implicitly(sql: &str) -> bool {
     }
 }
 
+/// What `sql` sets the autocommit of the session to, if it does:
+/// `SET autocommit = 0`, also with `SESSION`, `@@` or among others.
+/// `SET GLOBAL` is about later sessions.
+pub(crate) fn sets_autocommit(sql: &str) -> Option<bool> {
+    let words = sondasql_core::sql::run::words(sql);
+    if words.first().map(String::as_str) != Some("SET") {
+        return None;
+    }
+    let mut found = None;
+    for assignment in words[1..].split(|w| w == ",") {
+        let text: String = assignment.concat();
+        let name_and_value = ["@@SESSION.", "@@LOCAL.", "@@", "SESSION", "LOCAL"]
+            .iter()
+            .find_map(|scope| text.strip_prefix(scope))
+            .unwrap_or(&text);
+        let Some(value) = name_and_value.strip_prefix("AUTOCOMMIT") else {
+            continue;
+        };
+        let value = value
+            .trim_start_matches(':')
+            .trim_start_matches('=')
+            .trim_end_matches(';')
+            .trim_matches(['\'', '"']);
+        match value {
+            "0" | "OFF" | "FALSE" => found = Some(false),
+            "1" | "ON" | "TRUE" => found = Some(true),
+            _ => {}
+        }
+    }
+    found
+}
+
+/// True if `sql` may change rows, so that without autocommit it opens a
+/// transaction with something to commit.
+pub(crate) fn changes_data(sql: &str) -> bool {
+    let words = sondasql_core::sql::run::words(sql);
+    !sondasql_core::sql::run::reads_only(sql)
+        && !matches!(
+            words.first().map(String::as_str),
+            None | Some("SET" | "SAVEPOINT" | "RELEASE" | "ROLLBACK" | "KILL" | "UNLOCK")
+        )
+}
+
 /// Names and values for MariaDB and MySQL.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct MySqlDialect;
@@ -316,6 +359,27 @@ mod tests {
     use sondasql_core::SortOrder;
 
     use super::*;
+
+    #[test]
+    fn statements_that_set_autocommit() {
+        for (sql, on) in [
+            ("SET autocommit = 0", Some(false)),
+            ("set autocommit=0;", Some(false)),
+            ("SET SESSION autocommit = OFF", Some(false)),
+            ("SET @@session.autocommit = 0", Some(false)),
+            ("SET @@autocommit := 1", Some(true)),
+            ("SET names = utf8mb4, autocommit = 'ON'", Some(true)),
+            ("SET GLOBAL autocommit = 0", None),
+            ("SET @@global.autocommit = 0", None),
+            ("SET @autocommit = 0", None),
+            ("SET autocommit = @old", None),
+            ("SELECT @@autocommit", None),
+        ] {
+            assert_eq!(sets_autocommit(sql), on, "{sql}");
+        }
+        assert!(changes_data("UPDATE t SET a = 1") && changes_data("CALL p()"));
+        assert!(!changes_data("SELECT 1") && !changes_data("SET @a = 1"));
+    }
 
     #[test]
     fn statements_that_commit() {

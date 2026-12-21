@@ -119,11 +119,12 @@ fn certificate_name(error: &str) -> Option<String> {
 async fn connect(params: &ConnectParams) -> Result<MySqlConnection, Error> {
     let address = params.address();
     let mut conn = open(params).await?;
-    let version_string: Option<String> = conn
-        .query_first("SELECT VERSION()")
+    // A server can start its sessions without autocommit.
+    let first: Option<(String, bool)> = conn
+        .query_first("SELECT VERSION(), @@autocommit")
         .await
         .map_err(|e| map_error(e, &address))?;
-    let version_string = version_string.unwrap_or_default();
+    let (version_string, autocommit) = first.unwrap_or_else(|| (String::new(), true));
     if params.read_only {
         // The server refuses what slips past the check of each statement,
         // such as a WITH that deletes.
@@ -148,6 +149,7 @@ async fn connect(params: &ConnectParams) -> Result<MySqlConnection, Error> {
         params: params.clone(),
         transaction: None,
         transactions: 0,
+        autocommit,
         info,
         address,
     })
@@ -284,6 +286,9 @@ struct MySqlConnection {
     transaction: Option<u64>,
     /// Transactions started so far.
     transactions: u64,
+    /// The session commits every statement by itself; off after
+    /// `SET autocommit = 0`.
+    autocommit: bool,
     /// Where it is connected, to stop a statement from another connection.
     params: ConnectParams,
     info: ServerInfo,
@@ -434,7 +439,22 @@ impl MySqlConnection {
                     self.transaction = None;
                 }
                 None if sql::commits_implicitly(sql) => self.transaction = None,
-                None => {}
+                None => {
+                    if let Some(on) = sql::sets_autocommit(sql) {
+                        // Switching it on commits what is open.
+                        if on && !self.autocommit {
+                            self.transaction = None;
+                        }
+                        self.autocommit = on;
+                    } else if !self.autocommit
+                        && self.transaction.is_none()
+                        && sql::changes_data(sql)
+                    {
+                        // Without autocommit a change opens one by itself.
+                        self.transactions += 1;
+                        self.transaction = Some(self.transactions);
+                    }
+                }
             },
             // A deadlock rolls the whole transaction back.
             Err(Error::Server { code: 1213, .. }) => self.transaction = None,
