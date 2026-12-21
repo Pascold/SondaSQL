@@ -49,7 +49,8 @@ export function DataView({ tab, node }: Props) {
   if (!view) return null;
   const locked = view.edits.changes > 0;
   return (
-    <div className="flex h-full flex-col">
+    // The bars show their labels by the width of the tab, as in a query tab.
+    <div className="@container flex h-full flex-col">
       <Toolbar
         tab={tab}
         view={view}
@@ -185,10 +186,10 @@ function Toolbar(props: {
   };
 
   return (
-    <div className="flex h-10 shrink-0 items-center gap-2 border-b px-2">
-      <div className="flex min-w-0 flex-1 items-center gap-1.5" title={lockedHint}>
+    <div className="flex h-10 shrink-0 items-center gap-2 overflow-x-auto border-b px-2 [scrollbar-width:none]">
+      <div className="flex flex-1 items-center gap-1.5" title={lockedHint}>
         <span className="font-mono text-xs font-semibold text-muted-foreground">WHERE</span>
-        <div className="relative max-w-xl min-w-40 flex-1">
+        <div className="relative max-w-xl min-w-32 flex-1">
           <Input
             value={view.filterInput}
             placeholder={t("data.filter_hint")}
@@ -220,6 +221,7 @@ function Toolbar(props: {
               size="sm"
               variant="ghost"
               className="h-7 gap-1.5"
+              aria-label={t("grid.filters")}
               aria-pressed={props.filters}
               disabled={locked}
               onClick={() => {
@@ -229,7 +231,7 @@ function Toolbar(props: {
               }}
             >
               <ListFilter className={props.filters ? "size-3.5 text-primary" : "size-3.5"} />
-              {t("grid.filters")}
+              <span className="hidden @4xl:inline">{t("grid.filters")}</span>
             </Button>
           </TooltipTrigger>
           <TooltipContent className="max-w-sm">{t("grid.filter_hint")}</TooltipContent>
@@ -253,8 +255,11 @@ function Toolbar(props: {
           {count === 0
             ? t("data.no_rows")
             : tf(hasMore ? "data.rows_more" : "data.rows", { from: view.offset + 1, to: view.offset + count })}
-          {" · "}
-          {tf("data.time", { seconds: page.seconds.toFixed(3) })}
+          {/* The status bar has the time too. */}
+          <span className="hidden @3xl:inline">
+            {" · "}
+            {tf("data.time", { seconds: page.seconds.toFixed(3) })}
+          </span>
         </span>
       )}
       {view.loading !== null && page && <Loader2 className="size-3.5 animate-spin text-muted-foreground" />}
@@ -262,9 +267,16 @@ function Toolbar(props: {
       <RecordToggle record={props.record} onRecord={props.onRecord} />
       <Tooltip>
         <TooltipTrigger asChild>
-          <Button size="sm" variant="ghost" className="h-7 gap-1.5" disabled={count === 0} onClick={exportRows}>
+          <Button
+            size="sm"
+            variant="ghost"
+            className="h-7 gap-1.5"
+            aria-label={t("export.open")}
+            disabled={count === 0}
+            onClick={exportRows}
+          >
             <Download className="size-3.5" />
-            {t("export.open")}
+            <span className="hidden @3xl:inline">{t("export.open")}</span>
           </Button>
         </TooltipTrigger>
         <TooltipContent>{t("export.open_hint")}</TooltipContent>
@@ -306,11 +318,12 @@ export function EditBar({ tab, view, selectedRows }: { tab: string; view: DataSt
   const changes = view.edits.changes;
   return (
     <div className="flex shrink-0 flex-col border-b">
-      <div className="flex h-9 items-center gap-1.5 px-2">
+      <div className="flex h-9 items-center gap-1.5 overflow-x-auto px-2 [scrollbar-width:none]">
         <Button
           size="sm"
           variant="ghost"
           className="h-7 gap-1.5"
+          title={t("edit.add_row")}
           disabled={!ready}
           onClick={() => {
             useTabs.getState().keep(view.owner ?? tab);
@@ -318,7 +331,7 @@ export function EditBar({ tab, view, selectedRows }: { tab: string; view: DataSt
           }}
         >
           <Plus className="size-3.5" />
-          {t("edit.add_row")}
+          <span className="hidden @3xl:inline">{t("edit.add_row")}</span>
         </Button>
         <Tooltip>
           <TooltipTrigger asChild>
@@ -326,6 +339,7 @@ export function EditBar({ tab, view, selectedRows }: { tab: string; view: DataSt
               size="sm"
               variant="ghost"
               className="h-7 gap-1.5"
+              aria-label={t("edit.delete_rows")}
               disabled={!ready}
               onClick={() => {
                 const rows = selectedRows();
@@ -335,7 +349,7 @@ export function EditBar({ tab, view, selectedRows }: { tab: string; view: DataSt
               }}
             >
               <Trash2 className="size-3.5" />
-              {t("edit.delete_rows")}
+              <span className="hidden @3xl:inline">{t("edit.delete_rows")}</span>
             </Button>
           </TooltipTrigger>
           <TooltipContent>{t("edit.delete_rows_hint")}</TooltipContent>
@@ -358,13 +372,13 @@ export function EditBar({ tab, view, selectedRows }: { tab: string; view: DataSt
         {view.saved !== null && changes === 0 && !view.saveError && (
           <span
             className={cn(
-              "flex items-center gap-1 text-xs whitespace-nowrap",
+              "flex min-w-0 items-center gap-1 text-xs",
               inTransaction ? "text-foreground" : "text-success",
             )}
             title={inTransaction ? t("transaction.saved_hint") : view.owner !== null ? t("edit.saved_result_hint") : undefined}
           >
-            <CircleCheck className={cn("size-3.5", inTransaction && "text-warning")} />
-            {tf(inTransaction ? "transaction.saved" : "edit.saved", { count: view.saved })}
+            <CircleCheck className={cn("size-3.5 shrink-0", inTransaction && "text-warning")} />
+            <span className="truncate">{tf(inTransaction ? "transaction.saved" : "edit.saved", { count: view.saved })}</span>
           </span>
         )}
         <Tooltip>
@@ -495,11 +509,12 @@ export function RecordToggle({ record, onRecord }: { record: boolean; onRecord: 
           size="sm"
           variant="ghost"
           className="h-7 gap-1.5"
+          aria-label={record ? t("grid.show_grid") : t("grid.show_record")}
           aria-pressed={record}
           onClick={() => onRecord(!record)}
         >
           {record ? <Table2 className="size-3.5" /> : <TableProperties className="size-3.5" />}
-          {record ? t("grid.show_grid") : t("grid.show_record")}
+          <span className="hidden @3xl:inline">{record ? t("grid.show_grid") : t("grid.show_record")}</span>
         </Button>
       </TooltipTrigger>
       <TooltipContent>{t("grid.record_hint")}</TooltipContent>
