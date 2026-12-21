@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Manual commit**: the **Auto-commit** button of a query tab switches the
+  connection to manual commit. Statements that change something, and rows
+  saved in the Data tab, then wait in a transaction until **Commit** or
+  **Rollback**; the status bar shows the open transaction and how many
+  statements changed something in it. Closing the connection, quitting or
+  going back to auto-commit asks to commit or roll back first. A
+  transaction typed with `BEGIN` is followed too.
+- When a connection breaks during a transaction, SondaSQL says that the
+  server rolled it back and runs nothing of it again on the new
+  connection. It also says when MariaDB or MySQL commit a transaction by
+  themselves (before `CREATE`, `ALTER` and similar statements) or roll
+  it back after a deadlock.
+- In a PostgreSQL transaction a failed statement undoes only itself, so the
+  changes before it stay; the transaction stays in the database it began
+  in.
+
+### Fixed
+
+- A failed script of several statements in SQLite no longer rolls back a
+  transaction that was open before it.
+
 ## [0.4.0] - 2026-12-20
 
 Grids select ranges of cells, copy them as CSV, JSON, Markdown or SQL,

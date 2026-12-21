@@ -154,6 +154,13 @@ oglądasz jej dane albo piszesz SQL i go uruchamiasz.
 - **Zerwane połączenia** otwierają się same ponownie (po uśpieniu albo
   restarcie serwera); polecenie, które tylko czyta, wykonuje się jeszcze
   raz na nowym połączeniu.
+- **Ręczne zatwierdzanie** (przycisk **Autocommit** w karcie zapytania):
+  zmiany czekają w transakcji na **Zatwierdź** albo **Wycofaj**, także te
+  zapisane w karcie Dane. Pasek stanu pokazuje otwartą transakcję i liczbę
+  poleceń, które coś w niej zmieniły. Zamknięcie połączenia, wyjście z
+  aplikacji albo powrót do autocommit najpierw pytają. Gdy połączenie
+  zerwie się w transakcji, SondaSQL mówi, że serwer ją wycofał, i niczego
+  nie wykonuje ponownie.
 - **Ustawienia na inny komputer**: Ustawienia > Inny komputer eksportuje
   ustawienia i sesje do pliku i je importuje; hasła zostają w magazynie
   haseł.
@@ -352,7 +359,8 @@ ustawieniami, informuje o tym na pasku stanu i zachowuje stary plik jako
 Na macOS używaj **Cmd** zamiast **Ctrl**. To są skróty domyślne: każdy
 skrót z tabeli można zmienić albo usunąć w **Ustawienia > Skróty
 klawiszowe**, poza Ctrl+1 do Ctrl+9, podpowiadaniem i klawiszami pól
-tekstowych.
+tekstowych. Zatwierdź, Wycofaj i przełączenie na ręczne zatwierdzanie
+na początku nie mają skrótu; można go tam ustawić.
 
 ## FAQ / Rozwiązywanie problemów
 
@@ -415,6 +423,14 @@ pilnuje, żeby nigdy nie zmieniło więcej). Jeśli ktoś w międzyczasie zmieni
 albo usunął wiersz, nic nie zostanie zapisane. **Odrzuć**, naciśnij **F5** i
 edytuj ponownie. Tabele silnika bez transakcji, takiego jak MyISAM,
 zachowują polecenia wykonane przed tym, które się nie udało.
+
+**Ręczne zatwierdzanie: transakcja zamknęła się sama** — MariaDB i MySQL
+zatwierdzają otwartą transakcję przed `CREATE`, `ALTER`, `DROP`,
+`TRUNCATE`, `GRANT` i podobnymi poleceniami, a po zakleszczeniu ją
+wycofują; pasek stanu o tym mówi. PostgreSQL i SQLite zostawiają takie
+polecenia w transakcji. W PostgreSQL transakcja należy do bazy, w której
+się zaczęła: zatwierdź ją albo wycofaj, zanim wykonasz polecenia w innej
+bazie (inne schematy tej samej bazy są w porządku).
 
 **Linux: okno się nie otwiera** — SondaSQL potrzebuje WebKitGTK 4.1:
 `sudo apt install libwebkit2gtk-4.1-0` na Debianie i Ubuntu, `sudo dnf
@@ -491,6 +507,8 @@ działają. Zobacz [CONTRIBUTING.md](CONTRIBUTING.md).
 - [x] Użytkownicy i uprawnienia, konserwacja tabel, szukanie tekstu
 - [x] Tunel SSH, import plików CSV
 - [x] PostgreSQL i SQLite, import sesji z HeidiSQL
+- [x] Narzędzia siatki, plany i parametry zapytań, porównanie struktury
+- [x] Ręczne zatwierdzanie z Zatwierdź i Wycofaj
 
 Później: MS SQL Server, Firebird / InterBase, MongoDB,
 Redis.

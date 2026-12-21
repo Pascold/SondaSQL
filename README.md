@@ -155,6 +155,12 @@ and run it.
 - **Lost connections** are opened again by themselves (after sleep or a
   restart of the server); a command that only reads runs again on the new
   connection.
+- **Manual commit** (the **Auto-commit** button of a query tab): changes
+  wait in a transaction until **Commit** or **Rollback**, also those saved
+  in the Data tab. The status bar shows an open transaction and how many
+  statements changed something in it. Closing the connection, quitting or
+  going back to auto-commit asks first. A connection that breaks in a
+  transaction says that the server rolled it back and runs nothing again.
 - **Settings to another computer**: Settings > Another computer exports
   the settings and the sessions to a file and imports them; passwords stay
   in the password store.
@@ -349,7 +355,8 @@ says so in the status bar and keeps the old file as `config.toml.bak`.
 On macOS, use **Cmd** instead of **Ctrl**. These are the defaults: every
 shortcut of the table can be changed or removed in **Settings > Keyboard
 shortcuts**, except Ctrl+1 to Ctrl+9, completion and the keys of text
-fields.
+fields. Commit, Rollback and the switch to manual commit have no shortcut
+at first; they can get one there.
 
 ## FAQ / Troubleshooting
 
@@ -410,6 +417,14 @@ never changes more). If a row was changed or deleted by someone else in the
 meantime, nothing is saved. **Discard**, press **F5** and edit again.
 Tables of an engine without transactions, such as MyISAM, keep the
 statements that ran before the failing one.
+
+**Manual commit: the transaction closed by itself** — MariaDB and MySQL
+commit the open transaction before `CREATE`, `ALTER`, `DROP`,
+`TRUNCATE`, `GRANT` and similar statements, and roll it back after a
+deadlock; the status bar says so. PostgreSQL and SQLite keep such
+statements in the transaction. In PostgreSQL a transaction belongs to the
+database it began in: commit or roll it back before running statements in
+another database (other schemas of the same database are fine).
 
 **Linux: the window does not open** — SondaSQL needs WebKitGTK 4.1:
 `sudo apt install libwebkit2gtk-4.1-0` on Debian and Ubuntu, `sudo dnf
@@ -486,6 +501,8 @@ too. See [CONTRIBUTING.md](CONTRIBUTING.md).
 - [x] Users and privileges, table maintenance, finding text
 - [x] SSH tunnel, import of CSV files
 - [x] PostgreSQL and SQLite, import of HeidiSQL sessions
+- [x] Grid tools, query plans and parameters, structure comparison
+- [x] Manual commit with Commit and Rollback
 
 
 Later: MS SQL Server, Firebird / InterBase, MongoDB,
