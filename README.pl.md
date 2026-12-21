@@ -62,7 +62,8 @@ oglądasz jej dane albo piszesz SQL i go uruchamiasz.
   wersję (MariaDB, MySQL, PostgreSQL albo SQLite). Kliknięcie pokazuje węzeł w karcie
   podglądu, którą zastąpi następne kliknięcie; dwuklik ją zostawia.
 - **Karta Dane**: przeglądaj tabelę albo widok strona po stronie (domyślnie
-  1000 wierszy, do zmiany w ustawieniach), sortuj kliknięciem nagłówka
+  1000 wierszy, do zmiany w ustawieniach) w kolejności klucza głównego,
+  sortuj kliknięciem nagłówka
   kolumny, filtruj warunkiem `WHERE` i kopiuj komórki albo wiersze. `NULL`
   jest szarą kursywą, więc nigdy nie wygląda jak tekst „NULL”. Skopiowane
   wiersze są rozdzielone tabulatorami i wklejają się do arkuszy.
@@ -72,7 +73,8 @@ oglądasz jej dane albo piszesz SQL i go uruchamiasz.
   zaznaczonej w drzewie). Każdy wynik otwiera się we własnej karcie, z
   liczbą wierszy i czasem; `DELIMITER` działa jak w kliencie `mysql`. Błędy
   wskazują linię i zaznaczają ją w edytorze. Trwające zapytanie można
-  anulować.
+  anulować. O `UPDATE` albo `DELETE` bez `WHERE` SondaSQL najpierw pyta
+  (można to wyłączyć w ustawieniach).
 - **Pliki SQL**: otwórz skrypt w karcie zapytania (Ctrl+Shift+O) i zapisz
   go (Ctrl+S, Ctrl+Shift+S do innego pliku); karta pokazuje nazwę pliku i
   kropkę, dopóki są niezapisane zmiany. Końce linii i znacznik BOM zostają

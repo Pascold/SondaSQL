@@ -7,7 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **A question before `UPDATE` and `DELETE` without `WHERE`**: a statement
+  that would change every row of a table runs only after a yes. The
+  settings can switch it off.
+
 ### Changed
+
+- The Data tab sorts by the primary key unless another column is chosen,
+  and uses the key after that column. An edited row stays in its place in
+  PostgreSQL, and pages no longer repeat or miss rows.
+- Messages that something was done go away after a few seconds; problems
+  stay until they are closed.
+- The import windows say when an open transaction can get in the way.
+- A narrow query tab shows the name of the database instead of the start
+  of "Database:".
 
 - **Long results stop early**: a query tab keeps 100000 rows of a result
   and no longer reads millions more for nothing. Queries that lock rows or
@@ -18,6 +33,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The export of a table with a primary key of several columns reads it in
+  the order of the key, so no row is left out or written twice.
+- Messages of SondaSQL about the connection, such as a broken or read-only
+  one, are in Polish in the Polish version. Errors of the server stay as
+  the server writes them.
 - `SET autocommit = 0` in MariaDB and MySQL: the transaction that the next
   change opens shows in the status bar, and closing the connection asks
   first instead of losing it.

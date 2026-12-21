@@ -65,7 +65,8 @@ and run it.
   version (MariaDB, MySQL, PostgreSQL or SQLite) are shown on connect. A click shows a node in
   a preview tab that the next click replaces; a double click keeps it.
 - **Data tab**: browse a table or view page by page (1000 rows by default,
-  changeable in the settings), sort by clicking a column header, filter with
+  changeable in the settings) in the order of its primary key, sort by
+  clicking a column header, filter with
   a `WHERE` condition and copy cells or rows. `NULL` is shown in grey
   italics, so it never looks like the text "NULL". Copied rows are
   tab-separated and paste into spreadsheets.
@@ -75,7 +76,8 @@ and run it.
   tab (the one selected in the tree to start with). Each result opens in
   its own tab, with row count and time; `DELIMITER` works as in the `mysql`
   client. Errors point to the line and mark it in the editor. A running
-  query can be cancelled.
+  query can be cancelled. An `UPDATE` or `DELETE` without `WHERE` is asked
+  about first (the settings can switch that off).
 - **SQL files**: open a script in a query tab (Ctrl+Shift+O) and save it
   (Ctrl+S, Ctrl+Shift+S for another file); the tab shows the file name and
   a dot while there are unsaved changes. Line ends and a byte order mark
