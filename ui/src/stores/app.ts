@@ -66,6 +66,8 @@ interface AppStore {
   pageSize: number;
   /** A session opens the tabs it had the last time, from the settings. */
   restoreTabs: boolean;
+  /** Ask before a statement changes every row of a table, from the settings. */
+  confirmEveryRow: boolean;
   /** The window that exports whole tables or a database, when open. */
   objectExport: ObjectExport | null;
   /** The window that imports an SQL file, when open. */
@@ -105,6 +107,7 @@ export const useApp = create<AppStore>((set) => ({
   setSessionManagerOpen: (sessionManagerOpen) => set({ sessionManagerOpen }),
   pageSize: 1000,
   restoreTabs: false,
+  confirmEveryRow: true,
   exportSource: null,
   objectExport: null,
   importTarget: null,

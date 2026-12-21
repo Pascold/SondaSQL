@@ -649,6 +649,8 @@ pub struct AppConfig {
     /// A session opens the tabs it had the last time, not only its query
     /// editors.
     pub restore_tabs: bool,
+    /// Ask before an `UPDATE` or `DELETE` without `WHERE` runs.
+    pub confirm_every_row: bool,
     /// SQL files opened or saved last, newest first.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub recent_files: Vec<String>,
@@ -674,6 +676,7 @@ impl Default for AppConfig {
             page_size: DEFAULT_PAGE_SIZE,
             check_updates: true,
             restore_tabs: false,
+            confirm_every_row: true,
             recent_files: Vec::new(),
             sessions: Vec::new(),
             session_stats: Default::default(),
@@ -728,6 +731,7 @@ impl AppConfig {
             self.page_size = other.page_size.clamp(PAGE_SIZES.0, PAGE_SIZES.1);
             self.check_updates = other.check_updates;
             self.restore_tabs = other.restore_tabs;
+            self.confirm_every_row = other.confirm_every_row;
             self.shortcuts = other.shortcuts;
             imported.settings = true;
         }

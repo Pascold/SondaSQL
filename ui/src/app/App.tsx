@@ -33,6 +33,7 @@ import { OperationDialog } from "@/components/tree/OperationDialog";
 import { ObjectExportDialog } from "@/components/export/ObjectExportDialog";
 import { FavoritesDialog, NewFavoriteDialog } from "@/components/query/FavoritesDialog";
 import { HistoryDialog } from "@/components/query/HistoryDialog";
+import { EveryRowDialog } from "@/components/query/EveryRowDialog";
 import { ParamsDialog } from "@/components/query/ParamsDialog";
 import { QueryTab } from "@/components/query/QueryTab";
 import { SessionManager } from "@/components/sessions/SessionManager";
@@ -156,6 +157,7 @@ function Shell({ startup }: { startup: Startup }) {
   useEffect(() => applyTheme(settings.theme), [settings.theme]);
   useEffect(() => useApp.setState({ pageSize: settings.pageSize }), [settings.pageSize]);
   useEffect(() => useApp.setState({ restoreTabs: settings.restoreTabs }), [settings.restoreTabs]);
+  useEffect(() => useApp.setState({ confirmEveryRow: settings.confirmEveryRow }), [settings.confirmEveryRow]);
   // A newer release, found on start or by the daily check.
   const [release, setRelease] = useState<Release | null>(null);
   useEffect(() => {
@@ -499,6 +501,7 @@ function Shell({ startup }: { startup: Startup }) {
       <UnsavedDialogs />
       <HistoryDialog />
       <ParamsDialog />
+      <EveryRowDialog />
       <SettingsDialog
         page={settingsPage}
         onPage={(settingsPage) => useApp.setState({ settingsPage })}

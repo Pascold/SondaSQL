@@ -194,6 +194,59 @@ pub fn selects_one_table(sql: &str, syntax: SqlSyntax) -> bool {
     part >= 1 && tables == 1
 }
 
+/// The table whose rows `sql` changes or deletes all, because it has no
+/// `WHERE`: `UPDATE` and `DELETE`, also after a `WITH`. One with a `LIMIT`
+/// or a `JOIN` picks its rows in another way.
+pub fn changes_every_row(sql: &str, syntax: SqlSyntax) -> Option<String> {
+    use super::tokens::{tokenize_with, TokenKind};
+    let mut depth = 0usize;
+    // What is not in parentheses.
+    let outer: Vec<(&str, TokenKind)> = tokenize_with(sql, syntax)
+        .into_iter()
+        .filter(|t| !matches!(t.kind, TokenKind::Whitespace | TokenKind::Comment))
+        .map(|t| (&sql[t.start..t.end], t.kind))
+        .filter(|(text, _)| {
+            match *text {
+                "(" => depth += 1,
+                ")" => depth = depth.saturating_sub(1),
+                _ => return depth == 0,
+            }
+            false
+        })
+        .collect();
+    let at = |k: usize, word: &str| outer.get(k).is_some_and(|t| t.0.eq_ignore_ascii_case(word));
+    let has = |word: &str| (0..outer.len()).any(|k| at(k, word));
+    let verb = if at(0, "WITH") {
+        (0..outer.len()).find(|k| {
+            ["SELECT", "INSERT", "UPDATE", "DELETE"]
+                .iter()
+                .any(|w| at(*k, w))
+        })?
+    } else {
+        0
+    };
+    if !(at(verb, "UPDATE") || at(verb, "DELETE"))
+        || ["WHERE", "LIMIT", "JOIN"].into_iter().any(has)
+    {
+        return None;
+    }
+    let mut k = verb + 1;
+    // Words that may come before the name.
+    while ["LOW_PRIORITY", "QUICK", "IGNORE", "FROM", "ONLY"]
+        .iter()
+        .any(|w| at(k, w))
+        || at(k, "OR")
+    {
+        k += if at(k, "OR") { 2 } else { 1 };
+    }
+    let mut name = outer.get(k)?.0.to_owned();
+    while at(k + 1, ".") {
+        name = format!("{name}.{}", outer.get(k + 2)?.0);
+        k += 2;
+    }
+    Some(name)
+}
+
 /// How many rows past the kept ones are read before reading stops: the
 /// count of a result a little over the limit stays exact, and small
 /// results are not worth a cancel.
@@ -339,6 +392,48 @@ pub fn utf16_offset(text: &str, byte: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn statements_that_change_every_row() {
+        for (sql, table) in [
+            ("UPDATE orders SET status = 'paid'", "orders"),
+            (
+                "update shop.orders set a = (select 1 from b where b.id = 1);",
+                "shop.orders",
+            ),
+            ("DELETE FROM `my table`", "`my table`"),
+            ("DELETE LOW_PRIORITY QUICK FROM t -- WHERE id = 1", "t"),
+            ("WITH x AS (SELECT 1 WHERE true) DELETE FROM t", "t"),
+        ] {
+            let found = changes_every_row(sql, SqlSyntax::MySql);
+            assert_eq!(found.as_deref(), Some(table), "{sql}");
+        }
+        let one = |sql, syntax| changes_every_row(sql, syntax);
+        assert_eq!(
+            one("DELETE FROM ONLY \"a b\".\"c\"", SqlSyntax::Postgres).as_deref(),
+            Some("\"a b\".\"c\"")
+        );
+        assert_eq!(
+            one("UPDATE OR IGNORE t SET a = 1", SqlSyntax::Sqlite).as_deref(),
+            Some("t")
+        );
+        for sql in [
+            "UPDATE t SET a = 1 WHERE id = 2",
+            "DELETE FROM t WHERE 1 = 1",
+            "DELETE FROM t ORDER BY id LIMIT 10",
+            "DELETE a FROM a JOIN b ON a.id = b.a",
+            "EXPLAIN UPDATE t SET a = 1",
+            "INSERT INTO t VALUES (1) ON DUPLICATE KEY UPDATE a = 1",
+            "SELECT * FROM t FOR UPDATE",
+            "WITH x AS (SELECT 1) SELECT * FROM x",
+            "CREATE TRIGGER g AFTER INSERT ON t FOR EACH ROW DELETE FROM u",
+            "TRUNCATE t",
+            "DELETE",
+            "",
+        ] {
+            assert_eq!(one(sql, SqlSyntax::MySql), None, "{sql}");
+        }
+    }
 
     #[test]
     fn reading_stops_only_where_nothing_changes() {

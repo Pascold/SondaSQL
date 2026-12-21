@@ -74,9 +74,11 @@ export const queriesApi = {
     /** Values of the named parameters (`:name`), by name. */
     params: Record<string, string> | null;
   }) => invoke<RunPlan>("run_query", args),
-  /** The named parameters of the statements a run of `mode` runs. */
-  parameters: (driver: string, script: string, mode: RunMode, from: number, to: number) =>
-    invoke<string[]>("query_parameters", { driver, script, mode, from, to }),
+  /** What to ask before a run of `mode`: the values of the named
+   *  parameters, and about tables an `UPDATE` or `DELETE` without `WHERE`
+   *  changes whole. */
+  check: (driver: string, script: string, mode: RunMode, from: number, to: number) =>
+    invoke<{ parameters: string[]; everyRow: string[] }>("check_query", { driver, script, mode, from, to }),
   /** `other`: a database or schema the text names before a dot, and its namespace. */
   complete: (
     conn: ConnId,

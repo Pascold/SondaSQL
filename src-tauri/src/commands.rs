@@ -128,6 +128,9 @@ pub struct Settings {
     /// A session opens the tabs it had the last time.
     #[serde(default)]
     pub restore_tabs: bool,
+    /// Ask before an `UPDATE` or `DELETE` without `WHERE` runs.
+    #[serde(default = "yes")]
+    pub confirm_every_row: bool,
     /// Keyboard shortcuts changed from their defaults (see
     /// [`AppConfig::shortcuts`]).
     #[serde(default)]
@@ -135,6 +138,10 @@ pub struct Settings {
     /// Smallest and largest page size, for the settings window.
     #[serde(default, skip_deserializing)]
     pub page_sizes: (u32, u32),
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl Settings {
@@ -145,6 +152,7 @@ impl Settings {
             page_size: config.page_size,
             check_updates: config.check_updates,
             restore_tabs: config.restore_tabs,
+            confirm_every_row: config.confirm_every_row,
             shortcuts: config.shortcuts.clone(),
             page_sizes: config::PAGE_SIZES,
         }
@@ -243,6 +251,7 @@ fn save(state: &AppState, settings: Settings) -> Result<Settings, String> {
     config.theme = settings.theme;
     config.check_updates = settings.check_updates;
     config.restore_tabs = settings.restore_tabs;
+    config.confirm_every_row = settings.confirm_every_row;
     config.shortcuts = settings
         .shortcuts
         .into_iter()
@@ -351,6 +360,7 @@ mod tests {
                 page_size: 5,
                 check_updates: false,
                 restore_tabs: true,
+                confirm_every_row: false,
                 shortcuts: BTreeMap::from([
                     ("query.new".to_string(), "mod+shift+n".to_string()),
                     ("Bad Id".to_string(), "f5".to_string()),
@@ -366,6 +376,7 @@ mod tests {
         assert_eq!(stored.theme, Theme::Light);
         assert!(!stored.check_updates);
         assert!(stored.restore_tabs);
+        assert!(!stored.confirm_every_row);
         assert_eq!(
             stored.shortcuts,
             BTreeMap::from([("query.new".to_string(), "mod+shift+n".to_string())]),
@@ -390,6 +401,7 @@ mod tests {
         .unwrap();
         assert_eq!(back.language, Some(Language::Pl));
         assert_eq!(back.page_size, 50);
+        assert!(back.confirm_every_row, "on unless switched off");
         assert!(!back.check_updates);
     }
 

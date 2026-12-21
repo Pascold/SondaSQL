@@ -146,6 +146,15 @@ export function SettingsDialog({ page, onPage, settings, dataFolder, onChange, o
             <span />
             <p className="-mt-1 text-xs text-muted-foreground">{t("settings.restore_tabs_hint")}</p>
 
+            <Label htmlFor="settings-every-row">{t("settings.every_row")}</Label>
+            <Switch
+              id="settings-every-row"
+              checked={settings.confirmEveryRow}
+              onCheckedChange={(confirmEveryRow) => onChange({ ...settings, confirmEveryRow })}
+            />
+            <span />
+            <p className="-mt-1 text-xs text-muted-foreground">{t("settings.every_row_hint")}</p>
+
             <Label>{t("settings.transfer")}</Label>
             <Transfer onImported={onImported} />
           </div>

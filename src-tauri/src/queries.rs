@@ -161,16 +161,25 @@ pub fn run_query(
     Ok(plan)
 }
 
-/// The names of the parameters (`:name`) of the statements that a run of
-/// `mode` would run, each once.
+/// What to ask before a run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueryCheck {
+    /// The names of the parameters (`:name`), each once.
+    parameters: Vec<String>,
+    /// Tables that an `UPDATE` or `DELETE` without `WHERE` changes whole.
+    every_row: Vec<String>,
+}
+
+/// What to ask before a run of `mode`.
 #[tauri::command]
-pub fn query_parameters(
+pub fn check_query(
     driver: String,
     script: String,
     mode: RunMode,
     from: usize,
     to: usize,
-) -> Result<Vec<String>, String> {
+) -> Result<QueryCheck, String> {
     let dialect = crate::drivers::registry()
         .find(&driver)
         .ok_or_else(|| format!("unknown database type {driver}"))?
@@ -185,10 +194,17 @@ pub fn query_parameters(
         dialect.syntax(),
         dialect.explain(),
     );
-    Ok(params::names(
-        statements.iter().map(|s| s.text.as_str()),
-        dialect.syntax(),
-    ))
+    let texts = || statements.iter().map(|s| s.text.as_str());
+    let mut every_row: Vec<String> = Vec::new();
+    for table in texts().filter_map(|sql| run::changes_every_row(sql, dialect.syntax())) {
+        if !every_row.contains(&table) {
+            every_row.push(table);
+        }
+    }
+    Ok(QueryCheck {
+        parameters: params::names(texts(), dialect.syntax()),
+        every_row,
+    })
 }
 
 /// One result of a statement, as the web view gets it.

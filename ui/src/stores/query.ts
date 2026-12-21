@@ -116,6 +116,9 @@ interface QueryStore {
   /** A run waiting for the values of its parameters. */
   asking: { id: string; mode: RunMode; names: string[] } | null;
   stopAsking: () => void;
+  /** A run that would change every row of `tables`, waiting for a yes;
+   *  `run` goes on with it. */
+  everyRow: { tables: string[]; run: () => void } | null;
   /** Stops the running statement; false when nothing runs. */
   cancel: (id: string) => boolean;
   /** Adds `sql` as a statement at the end of the editor. */
@@ -180,6 +183,7 @@ export const useQueries = create<QueryStore>((set, get) => {
     },
     setView: (id, view) => patch(id, { view }),
 
+    everyRow: null,
     asking: null,
     stopAsking: () => set({ asking: null }),
 
@@ -197,10 +201,16 @@ export const useQueries = create<QueryStore>((set, get) => {
       const session = connection?.name ?? "";
       const driver = connection?.driver ?? "";
       if (!params) {
-        // Named parameters: their values are asked for, then it runs.
-        queriesApi.parameters(driver, tab.text, mode, from, to).then((names) => {
-          if (names.length > 0) set({ asking: { id, mode, names } });
-          else get().run(id, mode, {});
+        // Named parameters: their values are asked for, then it runs. A
+        // statement without WHERE is asked about first.
+        queriesApi.check(driver, tab.text, mode, from, to).then(({ parameters, everyRow }) => {
+          const go = () => {
+            if (parameters.length > 0) set({ asking: { id, mode, names: parameters } });
+            else get().run(id, mode, {});
+          };
+          const ask = everyRow.length > 0 && useApp.getState().confirmEveryRow && !connection?.read_only;
+          if (ask) set({ everyRow: { tables: everyRow, run: go } });
+          else go();
         }, showError);
         return;
       }
