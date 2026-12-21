@@ -72,6 +72,59 @@ fn flatten(prefix: &str, source: &toml::Table, out: &mut Texts) {
     }
 }
 
+/// `message` of the worker or a driver in `language`, if it is one of the
+/// texts under `worker`; what the server says stays as it is. The English
+/// texts are the patterns, and a message inside another (why it cannot
+/// connect) is looked up too.
+pub fn message(language: Language, message: &str) -> String {
+    if language == Language::En {
+        return message.to_owned();
+    }
+    let literal = |text: &str| {
+        text.split(['{', '}'])
+            .step_by(2)
+            .map(str::len)
+            .sum::<usize>()
+    };
+    let found = texts(Language::En)
+        .iter()
+        .filter(|(key, _)| key.starts_with("worker."))
+        .filter_map(|(key, pattern)| Some((literal(pattern), key, captures(pattern, message)?)))
+        .max_by_key(|(length, ..)| *length);
+    let Some((_, key, values)) = found else {
+        return message.to_owned();
+    };
+    let values: Vec<(&str, String)> = values
+        .into_iter()
+        .map(|(name, value)| match name {
+            "message" => (name, self::message(language, value)),
+            _ => (name, value.to_owned()),
+        })
+        .collect();
+    let args: Vec<(&str, &str)> = values.iter().map(|(n, v)| (*n, v.as_str())).collect();
+    fill(text(language, key).unwrap_or(message), &args)
+}
+
+/// The values of the placeholders of `pattern` in `text`, if it fits: each
+/// reaches to the next words of the pattern, the last to the end.
+fn captures<'a>(pattern: &'a str, text: &'a str) -> Option<Vec<(&'a str, &'a str)>> {
+    let mut parts = pattern.split(['{', '}']);
+    let mut rest = text.strip_prefix(parts.next()?)?;
+    let mut found = Vec::new();
+    while let (Some(name), Some(literal)) = (parts.next(), parts.next()) {
+        let at = if literal.is_empty() {
+            rest.len()
+        } else if pattern.ends_with(literal) && !literal.contains(' ') {
+            rest.strip_suffix(literal)?.len()
+        } else {
+            rest.find(literal)?
+        };
+        found.push((name, &rest[..at]));
+        rest = &rest[at + literal.len()..];
+    }
+    rest.is_empty().then_some(found)
+}
+
 /// `text` with its placeholders filled in: `{rows}` is the value of
 /// `rows`, and `{rows:row|rows}` the word that goes with that number. Two
 /// forms are for one and for more; three are the Polish ones (1 wiersz,
@@ -152,6 +205,46 @@ mod tests {
         );
         for (key, text) in en {
             assert_eq!(placeholders(text), placeholders(&pl[key]), "{key}");
+        }
+    }
+
+    #[test]
+    fn messages_of_the_worker() {
+        use crate::Error;
+        let pl = |text: &str| message(Language::Pl, text);
+        let connect = Error::Connect {
+            address: "127.0.0.1:3306".into(),
+            message: "the connection broke; the server rolled back its transaction".into(),
+        };
+        assert_eq!(
+            pl(&connect.to_string()),
+            "nie można połączyć się z 127.0.0.1:3306: \
+             połączenie zostało przerwane; serwer wycofał jego transakcję"
+        );
+        assert_eq!(
+            pl(&Error::Timeout(10).to_string()),
+            "brak odpowiedzi w ciągu 10 s"
+        );
+        assert_eq!(
+            pl("SSH host:22: the key C:\\a (b).pem needs its passphrase"),
+            "SSH host:22: klucz C:\\a (b).pem wymaga hasła"
+        );
+        assert_eq!(
+            pl("no SSH agent or Pageant is running (os (5))"),
+            "nie działa agent SSH ani Pageant (os (5))"
+        );
+        // Errors of the server stay as they are, and English is English.
+        let server = "Table 'a.b' doesn't exist (error 1146)";
+        assert_eq!(pl(server), server);
+        assert_eq!(
+            message(Language::En, "the connection is closed"),
+            "the connection is closed"
+        );
+        // Each text finds itself.
+        for (key, text) in texts(Language::En) {
+            if key.starts_with("worker.") && key != "worker.ssh" {
+                assert_ne!(pl(text), *text, "{key}");
+            }
         }
     }
 

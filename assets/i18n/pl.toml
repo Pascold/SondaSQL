@@ -1168,3 +1168,27 @@ ask_disconnect = "{session} ma niezatwierdzone zmiany (zmiany: {count}). Zamkni�
 ask_auto = "Transakcja {session} ma niezatwierdzone zmiany (zmiany: {count}). Najpierw je zatwierdź albo wycofaj."
 ask_quit = "Niezatwierdzone zmiany: {sessions}. Zamknięcie aplikacji je wycofa."
 preview_text = "Ręczne zatwierdzanie: polecenia dołączą do otwartej transakcji i poczekają na Zatwierdź. Jeśli któreś się nie uda albo nie zmieni dokładnie jednego wiersza, cofną się tylko te polecenia."
+
+# Messages of the worker and the drivers. The English texts are also the
+# patterns that find them: they must say what the code says.
+[worker]
+not_connected = "połączenie jest zamknięte"
+read_only = "sesja jest tylko do odczytu: działają tylko polecenia, które czytają"
+timed_out = "serwer nie odpowiedział na czas; połączenie otwarto ponownie"
+given_up = "anulowano; połączenie otwarto ponownie"
+transaction_lost = "połączenie zostało przerwane, a serwer wycofał otwartą transakcję; nic nie zostało wykonane"
+transaction_broke = "połączenie zostało przerwane; serwer wycofał jego transakcję"
+other_database = "transakcja jest otwarta w bazie {open}: zatwierdź ją albo wycofaj, zanim wykonasz polecenia w bazie {database}"
+connect = "nie można połączyć się z {address}: {message}"
+no_answer = "brak odpowiedzi w ciągu {seconds} s"
+no_file = "nie podano pliku bazy danych"
+ssh = "SSH {address}: {message}"
+ssh_no_key = "serwer nie pokazał klucza"
+ssh_no_key_file = "nie podano pliku klucza prywatnego"
+ssh_passphrase = "klucz {file} wymaga hasła"
+ssh_refused = "serwer odrzucił logowanie użytkownika {user}"
+ssh_no_agent = "nie działa żaden agent SSH ({error})"
+ssh_no_pageant = "nie działa agent SSH ani Pageant ({error})"
+ssh_not_trusted = "klucz serwera nie jest jeszcze zaufany"
+ssh_key_changed = "klucz serwera się zmienił: {seen} zamiast zaufanego {trusted}. Jeśli serwer był stawiany od nowa, zapomnij klucz w sesji"
+ssh_slow = "logowanie trwało zbyt długo"

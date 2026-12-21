@@ -341,6 +341,58 @@ pub enum Event {
     },
 }
 
+impl Event {
+    /// The event with the messages of the worker and the drivers in
+    /// `language`; errors of the server stay as the server wrote them.
+    pub fn localized(mut self, language: crate::config::Language) -> Self {
+        let tell = |text: &mut String| *text = crate::i18n::message(language, text);
+        macro_rules! error_of {
+            ($result:expr) => {
+                if let Err(error) = $result {
+                    tell(error);
+                }
+            };
+        }
+        match &mut self {
+            Self::ConnectionTested { result, .. } => error_of!(result),
+            Self::SshHostKey { result, .. } => error_of!(result),
+            Self::PasswordLoaded { result, .. } => error_of!(result),
+            Self::PasswordStored { result, .. } => error_of!(result),
+            Self::Connected { result, .. } => error_of!(result),
+            Self::Databases { result, .. } => error_of!(result),
+            Self::Objects { result, .. } => error_of!(result),
+            Self::Schemas { result, .. } => error_of!(result),
+            Self::Page { result, .. } => error_of!(result),
+            Self::Statement { result, .. } => error_of!(result),
+            Self::Structure { result, .. } => error_of!(result),
+            Self::Completions { result, .. } => error_of!(result),
+            Self::Exported { result, .. } => error_of!(result),
+            Self::TransactionEnded { result, .. } => error_of!(result),
+            Self::CancelFailed { error, .. } => tell(error),
+            Self::EditsApplied { result, .. } => match result {
+                Err(EditError::Statement { message, .. } | EditError::Other(message)) => {
+                    tell(message);
+                }
+                Err(EditError::RowCount { .. }) | Ok(_) => {}
+            },
+            Self::Imported { result, .. } => {
+                if let Err(issue) = result {
+                    tell(&mut issue.message);
+                }
+            }
+            Self::Reconnected { .. }
+            | Self::StatementTimedOut { .. }
+            | Self::Transaction { .. }
+            | Self::TransactionClosed { .. }
+            | Self::TransactionLost { .. }
+            | Self::Executed { .. }
+            | Self::ExportProgress { .. }
+            | Self::ImportProgress { .. } => {}
+        }
+        self
+    }
+}
+
 /// Why saving edits failed; everything was rolled back.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", content = "detail", rename_all = "camelCase")]
@@ -3084,6 +3136,32 @@ mod tests {
 
     fn seen_since(seen: &std::sync::Mutex<Vec<String>>, from: usize) -> Vec<String> {
         lock(seen)[from..].to_vec()
+    }
+
+    #[test]
+    fn own_messages_are_translated() {
+        use crate::config::Language;
+        use crate::i18n::message;
+        for text in [
+            NOT_CONNECTED,
+            READ_ONLY,
+            TIMED_OUT,
+            GIVEN_UP,
+            TRANSACTION_LOST,
+        ] {
+            assert_ne!(message(Language::Pl, text), text);
+        }
+        let event = Event::CancelFailed {
+            conn: 1,
+            error: NOT_CONNECTED.into(),
+        };
+        assert_eq!(
+            event.localized(Language::Pl),
+            Event::CancelFailed {
+                conn: 1,
+                error: "połączenie jest zamknięte".into()
+            }
+        );
     }
 
     #[test]

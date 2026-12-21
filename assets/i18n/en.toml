@@ -1168,3 +1168,27 @@ ask_disconnect = "{session} has changes that are not committed (changes: {count}
 ask_auto = "The transaction of {session} has changes that are not committed (changes: {count}). Commit them or roll them back first."
 ask_quit = "Changes that are not committed: {sessions}. Quitting rolls them back."
 preview_text = "Manual commit: the statements join the open transaction and wait for Commit. If one fails or does not change exactly one row, only these statements are undone."
+
+# Messages of the worker and the drivers. The English texts are also the
+# patterns that find them: they must say what the code says.
+[worker]
+not_connected = "the connection is closed"
+read_only = "the session is read-only: only statements that read can run"
+timed_out = "the server did not answer in time; the connection was opened again"
+given_up = "cancelled; the connection was opened again"
+transaction_lost = "the connection broke and the server rolled back the open transaction; nothing ran"
+transaction_broke = "the connection broke; the server rolled back its transaction"
+other_database = "a transaction is open in the database {open}: commit it or roll it back before running statements in {database}"
+connect = "cannot connect to {address}: {message}"
+no_answer = "no answer within {seconds} seconds"
+no_file = "no database file is given"
+ssh = "SSH {address}: {message}"
+ssh_no_key = "the server showed no key"
+ssh_no_key_file = "no private key file is given"
+ssh_passphrase = "the key {file} needs its passphrase"
+ssh_refused = "the server refused the login of {user}"
+ssh_no_agent = "no SSH agent is running ({error})"
+ssh_no_pageant = "no SSH agent or Pageant is running ({error})"
+ssh_not_trusted = "the server's key is not trusted yet"
+ssh_key_changed = "the server's key changed: {seen} instead of the trusted {trusted}. If the server was set up again, forget the key in the session"
+ssh_slow = "logging in took too long"

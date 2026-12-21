@@ -211,6 +211,7 @@ pub struct StructureInfo {
 
 /// Hands a worker event to the web view, keeping the rows of results.
 pub fn forward(app: &AppHandle, event: Event) {
+    let event = event.localized(app.state::<crate::commands::AppState>().language());
     let sent = match event {
         Event::Page {
             conn,
