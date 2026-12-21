@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-21
+
+Changes can wait in a transaction until Commit or Rollback, for one
+connection or from the start of a session, and a connection that breaks
+in a transaction says so instead of going on quietly. The toolbar of a
+query tab fits narrow windows.
+
 ### Added
 
 - **Manual commit**: the **Auto-commit** button of a query tab switches the
@@ -706,7 +713,8 @@ Everything SondaSQL could do before is still there.
 - Release builds for Windows x86_64, Linux x86_64 and macOS (x86_64,
   aarch64) with SHA-256 checksums and build provenance attestations.
 
-[Unreleased]: https://github.com/Pascold/SondaSQL/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/Pascold/SondaSQL/compare/v0.4.1...HEAD
+[0.4.1]: https://github.com/Pascold/SondaSQL/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/Pascold/SondaSQL/compare/v0.3.4...v0.4.0
 [0.3.4]: https://github.com/Pascold/SondaSQL/compare/v0.3.3...v0.3.4
 [0.3.3]: https://github.com/Pascold/SondaSQL/compare/v0.3.2...v0.3.3
