@@ -1519,9 +1519,13 @@ async fn perform(
             });
         }
         ConnCommand::SelectPage { request, query } => {
+            let mut query = query.clone();
+            if query.key.is_empty() {
+                query.key = page_key(connection, &query).await;
+            }
             let started = Instant::now();
             let result = connection
-                .select_page(query)
+                .select_page(&query)
                 .await
                 .map(|page| (page, started.elapsed()))
                 .map_err(|e| e.to_string());
@@ -1626,6 +1630,25 @@ async fn perform(
             };
             run.execute(connection, database.as_deref(), statements, *max_rows)
                 .await;
+        }
+    }
+}
+
+/// The primary key the pages of `query` are sorted by; none for a view, a
+/// table without one, or where it cannot be read.
+async fn page_key(connection: &mut dyn Connection, query: &PageQuery) -> Vec<String> {
+    match connection
+        .table_indexes(&query.database, &query.table)
+        .await
+    {
+        Ok(indexes) => crate::edit::primary_key(&TableStructure {
+            indexes,
+            ..TableStructure::default()
+        })
+        .unwrap_or_default(),
+        Err(error) => {
+            tracing::debug!("the key of {} could not be read: {error}", query.table);
+            Vec::new()
         }
     }
 }

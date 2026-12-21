@@ -520,8 +520,35 @@ pub struct PageQuery {
     /// A `WHERE` condition written by the user, without the keyword.
     pub filter: Option<String>,
     pub order: Option<SortOrder>,
+    /// The primary key, which makes the order of the rows certain: without
+    /// it a server may send them in another order each time, and pages
+    /// repeat or miss rows. Empty for the key the worker finds.
+    #[serde(default)]
+    pub key: Vec<String>,
     pub offset: u64,
     pub limit: u64,
+}
+
+impl PageQuery {
+    /// The `ORDER BY` line: the column the user sorts by, then the key, in
+    /// the same direction so that one index can serve both. Empty when
+    /// there is nothing to sort by.
+    pub fn order_by(&self, quote: impl Fn(&str) -> String) -> String {
+        let descending = self.order.as_ref().is_some_and(|o| o.descending);
+        let direction = if descending { "DESC" } else { "ASC" };
+        let chosen = self.order.as_ref().map(|o| o.column.as_str());
+        let key = self.key.iter().map(String::as_str);
+        let columns: Vec<String> = chosen
+            .into_iter()
+            .chain(key.filter(|column| Some(*column) != chosen))
+            .map(|column| format!("{} {direction}", quote(column)))
+            .collect();
+        if columns.is_empty() {
+            String::new()
+        } else {
+            format!("\nORDER BY {}", columns.join(", "))
+        }
+    }
 }
 
 /// The answer to a [`PageQuery`].
@@ -996,6 +1023,35 @@ mod tests {
     }
 
     #[test]
+    fn pages_are_sorted_by_the_column_and_the_key() {
+        let order_by = |order: Option<(&str, bool)>, key: &[&str]| {
+            PageQuery {
+                database: "d".into(),
+                table: "t".into(),
+                filter: None,
+                order: order.map(|(column, descending)| SortOrder {
+                    column: column.into(),
+                    descending,
+                }),
+                key: key.iter().map(|k| (*k).to_owned()).collect(),
+                offset: 0,
+                limit: 1,
+            }
+            .order_by(|name| format!("[{name}]"))
+        };
+        assert_eq!(order_by(None, &[]), "");
+        assert_eq!(order_by(None, &["a", "b"]), "\nORDER BY [a] ASC, [b] ASC");
+        assert_eq!(
+            order_by(Some(("n", true)), &["id"]),
+            "\nORDER BY [n] DESC, [id] DESC"
+        );
+        assert_eq!(
+            order_by(Some(("id", false)), &["id"]),
+            "\nORDER BY [id] ASC"
+        );
+    }
+
+    #[test]
     fn results_as_json() {
         let outcome = QueryOutcome::Rows {
             rows: ResultSet {
@@ -1070,6 +1126,7 @@ mod tests {
                 column: "name".into(),
                 descending: true,
             }),
+            key: Vec::new(),
             offset: 1000,
             limit: 1000,
         };

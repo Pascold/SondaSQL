@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::edit::{primary_key, Dialect};
 use crate::export::{self, CsvOptions};
-use crate::{Connection, DbObject, DumpExtras, ObjectKind, PageQuery, SortOrder, TableStructure};
+use crate::{Connection, DbObject, DumpExtras, ObjectKind, PageQuery, TableStructure};
 
 /// Rows read from the server at once.
 const CHUNK: u64 = 1000;
@@ -419,8 +419,7 @@ impl Export<'_> {
     }
 
     /// Reads every row of `table` a chunk at a time, in the order of its
-    /// primary key when it has a single-column one, and hands each chunk to
-    /// `write`.
+    /// primary key when it has one, and hands each chunk to `write`.
     async fn rows_of(
         &mut self,
         database: &str,
@@ -436,19 +435,15 @@ impl Export<'_> {
             indexes,
             ..TableStructure::default()
         };
-        let order = primary_key(&structure)
-            .filter(|key| key.len() == 1)
-            .map(|key| SortOrder {
-                column: key[0].clone(),
-                descending: false,
-            });
+        let key = primary_key(&structure).unwrap_or_default();
         let mut offset = 0;
         loop {
             let query = PageQuery {
                 database: database.to_owned(),
                 table: table.to_owned(),
                 filter: None,
-                order: order.clone(),
+                order: None,
+                key: key.clone(),
                 offset,
                 limit: CHUNK,
             };
@@ -720,8 +715,8 @@ mod tests {
             .map(|q| q.offset)
             .collect();
         assert_eq!(offsets, [0, 1000, 2000]);
-        assert_eq!(queries[0].order.as_ref().unwrap().column, "id");
-        assert!(queries.iter().any(|q| q.table == "b" && q.order.is_none()));
+        assert_eq!(queries[0].key, ["id"]);
+        assert!(queries.iter().any(|q| q.table == "b" && q.key.is_empty()));
         assert_eq!(progress.last().unwrap().rows, 2500);
     }
 

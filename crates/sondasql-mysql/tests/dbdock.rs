@@ -296,6 +296,7 @@ async fn reads_pages_with_typed_values(engine: &str) {
             column: "id".into(),
             descending: false,
         }),
+        key: Vec::new(),
         offset: 0,
         limit: 2,
     };
@@ -1676,6 +1677,7 @@ async fn table_tools_run(engine: &str) {
                     table: search.table.clone(),
                     filter: Some(search.condition.clone()),
                     order: None,
+                    key: Vec::new(),
                     offset: 0,
                     limit: 100,
                 })

@@ -89,13 +89,7 @@ pub(crate) fn page_sql(query: &PageQuery) -> String {
             sql.push_str(&format!("\nWHERE (\n{filter}\n)"));
         }
     }
-    if let Some(order) = &query.order {
-        sql.push_str(&format!(
-            "\nORDER BY {} {}",
-            quote_ident(&order.column),
-            if order.descending { "DESC" } else { "ASC" }
-        ));
-    }
+    sql.push_str(&query.order_by(quote_ident));
     sql.push_str(&format!(
         "\nLIMIT {} OFFSET {}",
         query.limit.saturating_add(1),

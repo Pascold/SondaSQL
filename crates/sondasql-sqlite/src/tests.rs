@@ -136,6 +136,7 @@ async fn browsing_and_running() {
                 column: "total".into(),
                 descending: true,
             }),
+            key: Vec::new(),
             offset: 0,
             limit: 2,
         })

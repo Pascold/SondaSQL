@@ -247,6 +247,7 @@ async fn browsing_and_running() {
                 column: "total".into(),
                 descending: true,
             }),
+            key: Vec::new(),
             offset: 0,
             limit: 2,
         })
@@ -977,6 +978,7 @@ async fn extensions() {
             table: "places".into(),
             filter: None,
             order: None,
+            key: Vec::new(),
             offset: 0,
             limit: 10,
         })
@@ -1871,5 +1873,33 @@ async fn long_results_stop_after_the_limit() {
         "DROP FUNCTION sondasql_touch(int); DROP TABLE sondasql_long;",
     )
     .await;
+    c.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs the DBDock PostgreSQL database"]
+async fn an_edited_row_keeps_its_place() {
+    let (target, mut c) = connect().await;
+    run_script(
+        c.as_mut(),
+        "DROP TABLE IF EXISTS sondasql_order;
+         CREATE TABLE sondasql_order (a int, b int, n int, PRIMARY KEY (a, b));
+         INSERT INTO sondasql_order SELECT 1, g, 0 FROM generate_series(1, 5) g;
+         UPDATE sondasql_order SET n = 1 WHERE b = 2;",
+    )
+    .await;
+    let query = PageQuery {
+        database: format!("{}.public", target.database),
+        table: "sondasql_order".into(),
+        filter: None,
+        order: None,
+        key: vec!["a".into(), "b".into()],
+        offset: 0,
+        limit: 10,
+    };
+    let page = c.select_page(&query).await.unwrap();
+    let order: Vec<i64> = page.rows.rows.iter().map(|row| int(&row[1])).collect();
+    assert_eq!(order, [1, 2, 3, 4, 5]);
+    run_script(c.as_mut(), "DROP TABLE sondasql_order;").await;
     c.close().await.unwrap();
 }

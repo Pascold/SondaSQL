@@ -249,4 +249,74 @@ mod tests {
         drop(worker);
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    #[test]
+    fn pages_come_in_the_order_of_the_key() {
+        let file = std::env::temp_dir().join(format!("sondasql-order-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&file);
+        let worker = Worker::start_polled(
+            crate::drivers::registry().clone(),
+            Arc::new(MemoryStore::default()),
+            || {},
+        )
+        .unwrap();
+        worker.send(Command::Connect {
+            conn: 1,
+            driver: "sqlite".into(),
+            params: ConnectParams {
+                host: file.display().to_string(),
+                ..ConnectParams::default()
+            },
+        });
+        next(&worker, "connected");
+        worker.send(Command::Execute {
+            conn: 1,
+            request: 1,
+            database: None,
+            statements: vec![
+                "CREATE TABLE t (k TEXT PRIMARY KEY, n INT)".into(),
+                "INSERT INTO t VALUES ('c', 1), ('a', 1), ('b', 0)".into(),
+            ],
+            max_rows: 10,
+            user: false,
+        });
+        while !matches!(next(&worker, "executed"), Event::Executed { .. }) {}
+        let keys = |order: Option<(&str, bool)>| -> String {
+            worker.send(Command::SelectPage {
+                conn: 1,
+                request: 2,
+                query: sondasql_core::PageQuery {
+                    database: "main".into(),
+                    table: "t".into(),
+                    filter: None,
+                    order: order.map(|(column, descending)| sondasql_core::SortOrder {
+                        column: column.into(),
+                        descending,
+                    }),
+                    key: Vec::new(),
+                    offset: 0,
+                    limit: 10,
+                },
+            });
+            match next(&worker, "page") {
+                Event::Page { result, .. } => result
+                    .unwrap()
+                    .0
+                    .rows
+                    .rows
+                    .iter()
+                    .map(|row| match &row[0] {
+                        sondasql_core::Value::Text(text) => text.clone(),
+                        other => panic!("{other:?}"),
+                    })
+                    .collect(),
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(keys(None), "abc");
+        assert_eq!(keys(Some(("n", false))), "bac");
+        assert_eq!(keys(Some(("n", true))), "cab");
+        drop(worker);
+        let _ = std::fs::remove_file(&file);
+    }
 }
