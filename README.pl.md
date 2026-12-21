@@ -403,9 +403,11 @@ połączenie jest otwierane na nowo; naciśnij **F5**, żeby spróbować jeszcze
 raz. `sondasql.log` w folderze danych mówi, które żądanie czekało.
 
 **Dlaczego widzę tylko 100000 wierszy?** — Karta Zapytanie trzyma najwyżej
-100000 wierszy jednego wyniku i mówi o tym nad siatką; serwer i tak wysyła
-wszystkie. Dodaj `LIMIT` albo przeglądaj tabelę w karcie **Dane**, która
-wczytuje ją strona po stronie.
+100000 wierszy jednego wyniku i mówi o tym nad siatką. Zwykłe zapytanie
+niedługo potem się kończy, więc serwer nie wysyła reszty; takie, które
+wywołuje Twoje własne funkcje albo blokuje wiersze, jest czytane do końca,
+bo przerwanie cofnęłoby to, co zrobiło. Dodaj `LIMIT` albo przeglądaj
+tabelę w karcie **Dane**, która wczytuje ją strona po stronie.
 
 **Jak są formatowane skopiowane wartości?** — Pojedyncza komórka jest
 kopiowana jako jej tekst (`NULL` jako słowo `NULL`, dane binarne jako hex

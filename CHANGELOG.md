@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Long results stop early**: a query tab keeps 100000 rows of a result
+  and no longer reads millions more for nothing. Queries that lock rows or
+  call functions of your own are still read to their end, as stopping them
+  would undo what they did.
+- The export window says when an open transaction has changes that the
+  file will not have.
+
+### Fixed
+
+- `SET autocommit = 0` in MariaDB and MySQL: the transaction that the next
+  change opens shows in the status bar, and closing the connection asks
+  first instead of losing it.
+- The bars of the Data tab fit narrow windows and a wide side panel: the
+  column filters no longer lie over the page buttons.
+- Words follow their number: "1 row" instead of "1 rows", and the right
+  forms in Polish.
+
 ## [0.4.1] - 2026-12-21
 
 Changes can wait in a transaction until Commit or Rollback, for one

@@ -399,8 +399,10 @@ ends with an error and the connection is opened again; press **F5** to try
 once more. `sondasql.log` in the data folder says which request waited.
 
 **Why do I see only 100000 rows?** — The Query tab keeps at most 100000
-rows of one result and says so above the grid; the server still sends all
-of them. Add a `LIMIT`, or browse the table in the **Data** tab, which loads
+rows of one result and says so above the grid. A plain query stops soon
+after, so the server does not send the rest; one that calls functions of
+your own or locks rows is read to its end, as stopping would undo what it
+did. Add a `LIMIT`, or browse the table in the **Data** tab, which loads
 it page by page.
 
 **How are copied values formatted?** — A single cell is copied as its
