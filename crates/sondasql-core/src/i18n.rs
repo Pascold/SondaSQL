@@ -72,6 +72,48 @@ fn flatten(prefix: &str, source: &toml::Table, out: &mut Texts) {
     }
 }
 
+/// `text` with its placeholders filled in: `{rows}` is the value of
+/// `rows`, and `{rows:row|rows}` the word that goes with that number. Two
+/// forms are for one and for more; three are the Polish ones (1 wiersz,
+/// 2 wiersze, 5 wierszy). The web view does the same in `i18n.tsx`.
+pub fn fill(text: &str, args: &[(&str, &str)]) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find('{') {
+        out.push_str(&rest[..start]);
+        rest = &rest[start..];
+        let Some(end) = rest.find('}') else { break };
+        let (name, forms) = match rest[1..end].split_once(':') {
+            Some((name, forms)) => (name, Some(forms)),
+            None => (&rest[1..end], None),
+        };
+        match args.iter().find(|(known, _)| *known == name) {
+            Some((_, value)) => match forms {
+                Some(forms) => out.push_str(form(value, forms)),
+                None => out.push_str(value),
+            },
+            None => out.push_str(&rest[..=end]),
+        }
+        rest = &rest[end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The form of `forms` for `number`, which may have spaces in it.
+fn form<'a>(number: &str, forms: &'a str) -> &'a str {
+    let digits: String = number.chars().filter(char::is_ascii_digit).collect();
+    let n: u64 = digits.parse().unwrap_or(0);
+    let forms: Vec<&str> = forms.split('|').collect();
+    let few = matches!(n % 10, 2..=4) && !matches!(n % 100, 12..=14);
+    let index = match forms.len() {
+        _ if n == 1 => 0,
+        3 if few => 1,
+        count => count - 1,
+    };
+    forms[index]
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
@@ -85,7 +127,8 @@ mod tests {
             let Some(len) = rest[start..].find('}') else {
                 break;
             };
-            found.insert(rest[start + 1..start + len].to_owned());
+            let inside = &rest[start + 1..start + len];
+            found.insert(inside.split(':').next().unwrap_or_default().to_owned());
             rest = &rest[start + len..];
         }
         found
@@ -109,6 +152,41 @@ mod tests {
         );
         for (key, text) in en {
             assert_eq!(placeholders(text), placeholders(&pl[key]), "{key}");
+        }
+    }
+
+    #[test]
+    fn numbers_take_their_form() {
+        let pl = "{n} {n:wiersz|wiersze|wierszy}";
+        for (n, text) in [
+            ("0", "0 wierszy"),
+            ("1", "1 wiersz"),
+            ("2", "2 wiersze"),
+            ("5", "5 wierszy"),
+            ("12", "12 wierszy"),
+            ("21", "21 wierszy"),
+            ("24", "24 wiersze"),
+            ("112", "112 wierszy"),
+            ("1 003", "1 003 wiersze"),
+        ] {
+            assert_eq!(fill(pl, &[("n", n)]), text);
+        }
+        let en = "{n} {n:row|rows} of {t}, {x}";
+        assert_eq!(fill(en, &[("n", "1"), ("t", "{n}")]), "1 row of {n}, {x}");
+        assert_eq!(fill(en, &[("n", "0"), ("t", "a")]), "0 rows of a, {x}");
+    }
+
+    #[test]
+    fn forms_fit_their_language() {
+        for (language, count) in [(Language::En, 2), (Language::Pl, 3)] {
+            for (key, text) in texts(language) {
+                for part in text.split('{').skip(1) {
+                    let inside = part.split('}').next().unwrap_or_default();
+                    if let Some((_, forms)) = inside.split_once(':') {
+                        assert_eq!(forms.split('|').count(), count, "{key}");
+                    }
+                }
+            }
         }
     }
 

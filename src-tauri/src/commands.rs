@@ -89,11 +89,7 @@ impl AppState {
 
 /// The text of `key` in `language` with `{name}` placeholders filled in.
 pub(crate) fn text_with(language: Language, key: &str, args: &[(&str, &str)]) -> String {
-    let mut text = i18n::text(language, key).unwrap_or(key).to_owned();
-    for (name, value) in args {
-        text = text.replace(&format!("{{{name}}}"), value);
-    }
-    text
+    i18n::fill(i18n::text(language, key).unwrap_or(key), args)
 }
 
 /// A message for the status bar: a text key with its placeholders, so the
