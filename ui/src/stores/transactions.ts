@@ -128,15 +128,23 @@ export const useTransactions = create<TransactionsStore>((set, get) => {
           useApp.getState().setNotice({ key: "transaction.lost", args: { session: sessionOf(event.conn) } });
           reloadData(event.conn);
           return;
-        case "connected":
-          // A new connection starts in auto-commit mode, as the worker.
-          if ("Ok" in event.result) patch(event.conn, IDLE);
-          return;
         default:
           return;
       }
     },
   };
+});
+
+// A connection that opens starts as its session says, as in the worker.
+// The list is watched rather than the connected event: a local file can
+// connect before the connection is in the list.
+useConnections.subscribe((now, before) => {
+  const known = new Set(before.list.map((c) => c.id));
+  for (const connection of now.list) {
+    if (known.has(connection.id)) continue;
+    const manual = !!connection.session.manual_commit && !connection.session.read_only;
+    useTransactions.setState((s) => ({ states: { ...s.states, [connection.id]: { ...IDLE, manual } } }));
+  }
 });
 
 /** The transaction of `conn`, idle for an unknown connection. */

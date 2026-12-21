@@ -157,6 +157,10 @@ pub struct Session {
     /// Use the time zone of this computer in the session.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub client_time_zone: bool,
+    /// Connections start in manual commit mode: changes wait in a
+    /// transaction until they are committed.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub manual_commit: bool,
     /// Allow the clear-text password plugin (MariaDB and MySQL).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub cleartext_auth: bool,
@@ -290,6 +294,7 @@ impl Default for Session {
             query_timeout: 0,
             keepalive: 0,
             client_time_zone: false,
+            manual_commit: false,
             cleartext_auth: false,
             tls_verify_host: true,
             tls_ca: String::new(),
@@ -350,6 +355,8 @@ impl Session {
                 query_timeout: self.query_timeout,
                 startup_script: self.startup_script.trim().to_owned(),
                 keepalive: self.keepalive,
+                // A read-only session changes nothing to commit.
+                manual_commit: self.manual_commit && !self.read_only,
                 log: self.query_log(),
             },
         }
@@ -1438,6 +1445,25 @@ theme = \"light\"
             PasswordAction::Keep
         );
         assert_eq!(on_save(&not_kept, None, true, "pw"), PasswordAction::Keep);
+    }
+
+    #[test]
+    fn manual_commit_reaches_the_connection_unless_read_only() {
+        let s = Session {
+            manual_commit: true,
+            ..session("x")
+        };
+        let params = s.checked("3306").unwrap().connect_params("pw", "");
+        assert!(params.setup.manual_commit);
+        let read_only = Session {
+            read_only: true,
+            ..s
+        };
+        let params = read_only.checked("3306").unwrap().connect_params("pw", "");
+        assert!(!params.setup.manual_commit);
+        // Saved only when on.
+        let text = toml::to_string(&session("y")).unwrap();
+        assert!(!text.contains("manual_commit"), "{text}");
     }
 
     #[test]

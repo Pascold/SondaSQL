@@ -1066,6 +1066,15 @@ export function SessionManager() {
                     label={t("sessions.read_only")}
                     hint={t("sessions.read_only_hint")}
                   />
+                  <span />
+                  <CheckField
+                    id="s-manual-commit"
+                    checked={(draft.session.manual_commit ?? false) && !draft.session.read_only}
+                    disabled={draft.session.read_only ?? false}
+                    onChange={(manual_commit) => edit({ manual_commit })}
+                    label={t("sessions.manual_commit")}
+                    hint={t("sessions.manual_commit_hint")}
+                  />
                   {/* A text area can shrink in the grid: its height is kept. */}
                   <Label htmlFor="s-comment" className="self-start pt-1.5">
                     {t("sessions.comment")}

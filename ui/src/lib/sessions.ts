@@ -41,6 +41,8 @@ export interface Session {
   /** Seconds between checks of an idle connection; 0 or missing for none. */
   keepalive?: number;
   client_time_zone?: boolean;
+  /** Connections start in manual commit mode. */
+  manual_commit?: boolean;
   cleartext_auth?: boolean;
   /** Missing means true: the certificate must fit the host name. */
   tls_verify_host?: boolean;

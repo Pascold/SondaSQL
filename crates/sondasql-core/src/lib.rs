@@ -120,6 +120,8 @@ pub struct SessionSetup {
     /// Seconds without work after which the connection is checked, so it
     /// stays open; 0 for never.
     pub keepalive: u32,
+    /// Start in manual commit mode, see [`worker::Command::SetManualCommit`].
+    pub manual_commit: bool,
     /// Where statements are written down, if anywhere.
     pub log: Option<log::QueryLog>,
 }

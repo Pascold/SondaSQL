@@ -790,6 +790,7 @@ async fn dispatch(
                             .then(|| Duration::from_secs(u64::from(route.params.setup.keepalive))),
                         log: route.params.setup.log.clone(),
                         query_timeout: route.params.setup.query_timeout,
+                        manual: AtomicBool::new(route.params.setup.manual_commit),
                         stopper: Some({
                             let (drivers, driver, route, emitter) = (
                                 drivers.clone(),
@@ -3153,6 +3154,24 @@ mod tests {
                 changes: 0
             })
         );
+    }
+
+    #[test]
+    fn a_session_can_start_in_manual_commit_mode() {
+        let (worker, _, seen) = stuck_worker_seeing(crate::SessionSetup {
+            manual_commit: true,
+            ..crate::SessionSetup::default()
+        });
+        run_user(&worker, 1, "UPDATE a");
+        assert_eq!(
+            run_events(&worker, 1).last(),
+            Some(&Event::Transaction {
+                conn: 1,
+                open: true,
+                changes: 1
+            })
+        );
+        assert_eq!(seen_since(&seen, 0), ["1: BEGIN", "1: UPDATE a"]);
     }
 
     #[test]
