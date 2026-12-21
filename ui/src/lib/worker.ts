@@ -65,6 +65,13 @@ export type WorkerEvent =
   | { type: "statementTimedOut"; conn: ConnId; request: RequestId; index: number; seconds: number }
   /** A broken connection was opened again. */
   | { type: "reconnected"; conn: ConnId }
+  /** The transaction of a connection opened, changed or closed. */
+  | { type: "transaction"; conn: ConnId; open: boolean; changes: number }
+  /** The server ended a transaction with changes by itself. */
+  | { type: "transactionClosed"; conn: ConnId; committed: boolean }
+  /** The connection broke in a transaction; the server rolled it back. */
+  | { type: "transactionLost"; conn: ConnId }
+  | { type: "transactionEnded"; conn: ConnId; request: RequestId; commit: boolean; result: Result<null> }
   | { type: "completions"; conn: ConnId; request: RequestId; database: string; result: Result<number> }
   | { type: "exportProgress"; request: RequestId; progress: ExportProgress }
   | { type: "exported"; request: RequestId; result: Result<ExportSummary>; cancelled: boolean }
@@ -145,7 +152,9 @@ export type WorkerCommand =
   | { type: "applyEdits"; conn: ConnId; request: RequestId; database: string | null; statements: string[] }
   | { type: "loadCompletions"; conn: ConnId; request: RequestId; database: string }
   | { type: "execute"; conn: ConnId; request: RequestId; database: string | null; statements: string[]; maxRows: number }
-  | { type: "cancel"; conn: ConnId };
+  | { type: "cancel"; conn: ConnId }
+  | { type: "setManualCommit"; conn: ConnId; manual: boolean }
+  | { type: "endTransaction"; conn: ConnId; request: RequestId; commit: boolean };
 
 
 

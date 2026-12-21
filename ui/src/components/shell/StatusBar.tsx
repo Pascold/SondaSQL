@@ -8,6 +8,7 @@ import { serverLabel } from "@/lib/worker";
 import type { Connection } from "@/stores/connections";
 
 import { SessionMark } from "./SessionMark";
+import { TransactionStatus } from "./TransactionControls";
 
 interface Props {
   /** The connection of the selected node or tab. */
@@ -43,6 +44,7 @@ export function StatusBar({ connection, detail, notice, noticeOk, onDismiss, rel
           {connection.info.tls && <Lock className="size-3 shrink-0" />}
           <SessionMark session={connection.session} />
           {connection.session.read_only && <span className="shrink-0 text-muted-foreground">{t("status.read_only")}</span>}
+          <TransactionStatus conn={connection.id} />
         </span>
       ) : (
         <span className="flex items-center gap-1.5">

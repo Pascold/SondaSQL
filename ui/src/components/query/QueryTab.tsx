@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { copyTargetOf, EditBar, keysOf, PreviewDialog, RecordToggle, useGridEditing } from "@/components/data/DataView";
 import { ResultGrid } from "@/components/grid/ResultGrid";
+import { TransactionButtons } from "@/components/shell/TransactionControls";
 import { Button } from "@/components/ui/button";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -214,6 +215,12 @@ export function QueryTab({ id }: { id: string }) {
           <Square className="size-3.5" />
         </ToolButton>
         <div className="mx-1 h-4 w-px bg-border" />
+        {!readOnly && (
+          <>
+            <TransactionButtons conn={tab.conn} />
+            <div className="mx-1 h-4 w-px bg-border" />
+          </>
+        )}
         <Select
           value={tab.database ?? DEFAULT_DATABASE}
           onValueChange={(value) => queries.setDatabase(id, value === DEFAULT_DATABASE ? null : value)}

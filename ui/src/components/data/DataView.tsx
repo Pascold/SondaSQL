@@ -9,11 +9,13 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { useI18n, type I18n } from "@/lib/i18n";
 import { keysLabel, useKeymap } from "@/lib/keymap";
 import { resultsApi, type CopyTarget, type ForeignKeyInfo } from "@/lib/results";
+import { cn } from "@/lib/utils";
 import type { ConnId } from "@/lib/worker";
 import { showError, useApp } from "@/stores/app";
 import { connectionOf, useConnections, type Node } from "@/stores/connections";
 import { filterDataTab, useData, type DataState, type SaveError } from "@/stores/data";
 import { useTabs } from "@/stores/tabs";
+import { transactionOf, useTransactions } from "@/stores/transactions";
 
 interface Props {
   tab: string;
@@ -278,6 +280,8 @@ export function EditBar({ tab, view, selectedRows }: { tab: string; view: DataSt
   const { t, tf } = i18n;
   const data = useData.getState();
   const key = view.key;
+  // Saved edits wait in the open transaction for a commit.
+  const inTransaction = useTransactions((s) => transactionOf(s.states, view.conn).open);
   const notice = (text: string, error = false) => (
     <div className={`flex h-8 shrink-0 items-center gap-1.5 border-b px-3 text-xs ${error ? "text-destructive" : "text-muted-foreground"}`}>
       <KeyRound className="size-3.5" />
@@ -353,11 +357,14 @@ export function EditBar({ tab, view, selectedRows }: { tab: string; view: DataSt
         {view.saving !== null && <Loader2 className="size-3.5 animate-spin text-muted-foreground" />}
         {view.saved !== null && changes === 0 && !view.saveError && (
           <span
-            className="flex items-center gap-1 text-xs whitespace-nowrap text-success"
-            title={view.owner !== null ? t("edit.saved_result_hint") : undefined}
+            className={cn(
+              "flex items-center gap-1 text-xs whitespace-nowrap",
+              inTransaction ? "text-foreground" : "text-success",
+            )}
+            title={inTransaction ? t("transaction.saved_hint") : view.owner !== null ? t("edit.saved_result_hint") : undefined}
           >
-            <CircleCheck className="size-3.5" />
-            {tf("edit.saved", { count: view.saved })}
+            <CircleCheck className={cn("size-3.5", inTransaction && "text-warning")} />
+            {tf(inTransaction ? "transaction.saved" : "edit.saved", { count: view.saved })}
           </span>
         )}
         <Tooltip>
@@ -406,12 +413,17 @@ export function PreviewDialog({ tab, view }: { tab: string; view: DataState }) {
   const statements = view.preview;
   const saving = view.saving !== null;
   const script = statements?.map((s) => `${s};\n`).join("") ?? "";
+  // In manual commit mode, or with a transaction open, they join it.
+  const joins = useTransactions((s) => {
+    const state = transactionOf(s.states, view.conn);
+    return state.manual || state.open;
+  });
   return (
     <Dialog open={statements !== null} onOpenChange={(open) => !open && useData.getState().closePreview(tab)}>
       <DialogContent className="sm:max-w-3xl" showCloseButton={!saving}>
         <DialogHeader>
           <DialogTitle>{tf("edit.preview_title", { count: statements?.length ?? 0 })}</DialogTitle>
-          <DialogDescription>{t("edit.preview_text")}</DialogDescription>
+          <DialogDescription>{t(joins ? "transaction.preview_text" : "edit.preview_text")}</DialogDescription>
         </DialogHeader>
         <pre className="selectable max-h-[50vh] overflow-auto rounded-md border bg-muted/40 p-3 font-mono text-xs whitespace-pre">
           {script}

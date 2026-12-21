@@ -41,6 +41,7 @@ import { MenuBar, type MenuActions } from "@/components/shell/MenuBar";
 import { SettingsDialog } from "@/components/shell/SettingsDialog";
 import { Sidebar } from "@/components/shell/Sidebar";
 import { StatusBar } from "@/components/shell/StatusBar";
+import { transactionOf, useTransactions } from "@/stores/transactions";
 import { TabBar, type TabInfo } from "@/components/shell/TabBar";
 import { ErrorBoundary } from "@/components/shell/ErrorBoundary";
 import { SyntaxOf } from "@/components/query/syntax";
@@ -125,7 +126,7 @@ function Shell({ startup }: { startup: Startup }) {
     () =>
       onWorkerEvent((event) => {
         // Each store gets the event, also when another one fails on it.
-        for (const store of [useConnections, useData, useQueries, useStructure]) {
+        for (const store of [useConnections, useData, useQueries, useStructure, useTransactions]) {
           try {
             store.getState().handle(event);
           } catch (error) {
@@ -359,6 +360,22 @@ function Shell({ startup }: { startup: Startup }) {
       "query.run_current": () => queryTab && useQueries.getState().run(queryTab, "current"),
       "query.explain": () => queryTab && useQueries.getState().run(queryTab, "explain"),
       "query.cancel": () => queryTab && useQueries.getState().cancel(queryTab),
+      // The transaction of the connection of the selected node or tab.
+      "transaction.toggle": () => {
+        if (!currentConnection || currentConnection.session.read_only) return;
+        const state = transactionOf(useTransactions.getState().states, currentConnection.id);
+        useTransactions.getState().setManual(currentConnection.id, !state.manual);
+      },
+      "transaction.commit": () => {
+        if (currentConnection && transactionOf(useTransactions.getState().states, currentConnection.id).open) {
+          useTransactions.getState().end(currentConnection.id, true);
+        }
+      },
+      "transaction.rollback": () => {
+        if (currentConnection && transactionOf(useTransactions.getState().states, currentConnection.id).open) {
+          useTransactions.getState().end(currentConnection.id, false);
+        }
+      },
     },
     Object.fromEntries(
       // Ctrl+1 to Ctrl+8 choose a tab, Ctrl+9 the last one, as in browsers.

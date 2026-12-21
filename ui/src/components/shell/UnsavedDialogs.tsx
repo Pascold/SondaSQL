@@ -18,6 +18,7 @@ import { isDirty, useDesigner } from "@/stores/designer";
 import { isObjectDirty, useObjectEditor } from "@/stores/objectEditor";
 import { closeQueryTab, flushEditors, releaseEditors, saveFile } from "@/stores/editors";
 import { tabConn, useTabs } from "@/stores/tabs";
+import { forgetTransaction, hasPendingChanges, useTransactions, type TransactionQuestion } from "@/stores/transactions";
 
 /** Tables whose unsaved changes would be lost by closing the tabs `ids`:
  *  in their Data tabs or in the results of their query tabs. */
@@ -57,8 +58,12 @@ export function closeTab(id: string) {
 }
 
 /** Closes a connection with its tabs, or asks first when one of them has
- *  unsaved changes. */
+ *  unsaved changes or its transaction changes not committed. */
 export function disconnect(conn: number) {
+  if (hasPendingChanges(conn)) {
+    useTransactions.setState({ question: { kind: "disconnect", conn, then: () => disconnect(conn) } });
+    return;
+  }
   const ids = useTabs
     .getState()
     .tabs.filter((tab) => tabConn(tab) === conn)
@@ -80,10 +85,13 @@ async function doDisconnect(conn: number) {
   await releaseEditors(conn);
   useTabs.getState().closeConnection(conn);
   useConnections.getState().disconnect(conn);
+  forgetTransaction(conn);
 }
 
 /** Set once the user chose to quit without saving. */
 let quitConfirmed = false;
+/** Set once the open transactions were committed or rolled back for quitting. */
+let transactionsEnded = false;
 
 /** Asks before closing the window while a Data tab has unsaved changes,
  *  and keeps the query editors. */
@@ -95,8 +103,73 @@ export function guardWindowClose() {
       useApp.setState({ quitAsked: true });
       return;
     }
+    const pending = useConnections
+      .getState()
+      .list.map((c) => c.id)
+      .filter(hasPendingChanges);
+    if (pending.length > 0 && !transactionsEnded) {
+      event.preventDefault();
+      const then = () => {
+        transactionsEnded = true;
+        getCurrentWindow().close().catch(() => {});
+      };
+      useTransactions.setState({ question: { kind: "quit", conns: pending, then } });
+      return;
+    }
     await flushEditors();
   });
+}
+
+const sessionName = (conn: number) =>
+  useConnections.getState().list.find((c) => c.id === conn)?.session.name ?? "";
+
+/** Commits or rolls back the transactions a question is about, then does
+ *  what waited for it. A failed commit keeps everything as it is. */
+async function answer(question: TransactionQuestion, commit: boolean) {
+  const transactions = useTransactions.getState();
+  useTransactions.setState({ question: null });
+  const conns = question.kind === "quit" ? question.conns : [question.conn];
+  for (const conn of conns) {
+    if (!(await transactions.end(conn, commit))) return;
+  }
+  if (question.kind === "auto") transactions.setManual(question.conn, false);
+  else question.then();
+}
+
+/** Asks to commit or roll back a transaction with changes before the
+ *  connection closes, the app quits or auto-commit comes back. */
+function TransactionDialog() {
+  const { t, tf } = useI18n();
+  const question = useTransactions((s) => s.question);
+  const states = useTransactions((s) => s.states);
+  const close = () => useTransactions.setState({ question: null });
+  let text = "";
+  if (question?.kind === "quit") {
+    text = tf("transaction.ask_quit", { sessions: question.conns.map(sessionName).join(", ") });
+  } else if (question) {
+    const count = String(states[question.conn]?.changes ?? 0);
+    text = tf(question.kind === "auto" ? "transaction.ask_auto" : "transaction.ask_disconnect", {
+      session: sessionName(question.conn),
+      count,
+    });
+  }
+  return (
+    <AlertDialog open={question !== null} onOpenChange={(open) => !open && close()}>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>{t("transaction.ask_title")}</AlertDialogTitle>
+          <AlertDialogDescription>{text}</AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
+          <AlertDialogAction variant="destructive" onClick={() => question && answer(question, false)}>
+            {t("transaction.rollback")}
+          </AlertDialogAction>
+          <AlertDialogAction onClick={() => question && answer(question, true)}>{t("transaction.commit")}</AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  );
 }
 
 /** The questions about unsaved changes in the Data tab. */
@@ -109,6 +182,7 @@ export function UnsavedDialogs() {
   const stay = () => useApp.setState({ leaving: null });
   return (
     <>
+      <TransactionDialog />
       <AlertDialog open={leaving !== null} onOpenChange={(open) => !open && stay()}>
         <AlertDialogContent>
           <AlertDialogHeader>
