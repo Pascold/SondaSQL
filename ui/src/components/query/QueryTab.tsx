@@ -191,6 +191,10 @@ export function QueryTab({ id }: { id: string }) {
     });
   };
 
+  // "Database:" before the name in the toolbar, where there is room; the
+  // open list, which is outside of the tab, has only the names.
+  const databaseLabel = <span className="hidden @4xl:inline">{tf("query.database", { database: "" })}</span>;
+
   return (
     // Labels of the toolbar show by the width of the tab, not the window:
     // the side panel takes its part.
@@ -228,15 +232,17 @@ export function QueryTab({ id }: { id: string }) {
           onValueChange={(value) => queries.setDatabase(id, value === DEFAULT_DATABASE ? null : value)}
         >
           <SelectTrigger size="sm" className="h-7 max-w-64 min-w-28 text-xs @4xl:min-w-40">
-            <SelectValue placeholder={tf("query.database", { database: t("query.no_database") })} />
+            <SelectValue placeholder={t("query.no_database")} />
           </SelectTrigger>
           <SelectContent>
             <SelectItem value={DEFAULT_DATABASE} className="text-xs">
-              {tf("query.database", { database: t("query.no_database") })}
+              {databaseLabel}
+              {t("query.no_database")}
             </SelectItem>
             {databases.map((name) => (
               <SelectItem key={name} value={name} className="text-xs">
-                {tf("query.database", { database: name })}
+                {databaseLabel}
+                {name}
               </SelectItem>
             ))}
           </SelectContent>

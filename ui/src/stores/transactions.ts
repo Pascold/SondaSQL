@@ -121,6 +121,8 @@ export const useTransactions = create<TransactionsStore>((set, get) => {
             key: event.committed ? "transaction.closed_committed" : "transaction.closed_rolled_back",
             args: { session: sessionOf(event.conn) },
             ok: event.committed,
+            // Nobody asked for it, so it must not go unseen.
+            keep: true,
           });
           if (!event.committed) reloadData(event.conn);
           return;

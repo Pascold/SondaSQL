@@ -1,4 +1,4 @@
-import { CircleCheck, CircleX, Loader2, Save, Square, TriangleAlert } from "lucide-react";
+import { CircleCheck, CircleX, Loader2, Save, Square } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -14,7 +14,8 @@ import { onWorkerEvent, requestId, type ExportProgress } from "@/lib/worker";
 import { useApp } from "@/stores/app";
 import { useDriver } from "@/stores/drivers";
 import { connectionOf, useConnections } from "@/stores/connections";
-import { transactionOf, useTransactions } from "@/stores/transactions";
+
+import { TransactionNote } from "./TransactionNote";
 
 type Running = { request: number; path: string; progress: ExportProgress | null };
 type Outcome = { ok: boolean; text: string };
@@ -41,8 +42,6 @@ export function ObjectExportDialog() {
   // Only databases a script can make and switch to (not PostgreSQL schemas
   // or SQLite files).
   const driverInfo = useDriver(target?.conn);
-  // The export has a connection of its own: it does not see these changes.
-  const transaction = useTransactions((s) => transactionOf(s.states, target?.conn));
   const [rowsPerInsert, setRowsPerInsert] = useState(100);
   const [running, setRunning] = useState<Running | null>(null);
   const [outcome, setOutcome] = useState<Outcome | null>(null);
@@ -147,12 +146,7 @@ export function ObjectExportDialog() {
           {single && <DialogDescription>{t("dump.whole_table")}</DialogDescription>}
         </DialogHeader>
 
-        {transaction.open && transaction.changes > 0 && (
-          <p className="flex items-start gap-1.5 rounded-md bg-warning/10 px-3 py-2 text-xs">
-            <TriangleAlert className="mt-px size-3.5 shrink-0 text-warning" />
-            {tf("dump.open_transaction", { count: transaction.changes })}
-          </p>
-        )}
+        <TransactionNote conn={target.conn} text="dump.open_transaction" />
 
         <fieldset disabled={running !== null} className="grid grid-cols-[9rem_1fr] items-center gap-x-4 gap-y-3">
           {single && (

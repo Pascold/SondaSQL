@@ -6,8 +6,12 @@ import { DEFAULT_EXPORT_OPTIONS, type ExportOptions, type ResultInfo } from "@/l
 import type { Operation } from "@/lib/tools";
 
 /** A status bar message: a text key with placeholders, or a text the Rust
- *  side already translated. A problem unless `ok` says something was done. */
-export type AppNotice = ({ key: string; args: Record<string, string> } | { text: string }) & { ok?: boolean };
+ *  side already translated. A problem unless `ok` says something was done;
+ *  `keep` keeps that too until it is closed. */
+export type AppNotice = ({ key: string; args: Record<string, string> } | { text: string }) & { ok?: boolean; keep?: boolean };
+
+/** How long a message that something was done shows, in milliseconds. */
+const NOTICE_TIME = 6000;
 
 /** Rows the export window writes. */
 export interface ExportSource {
@@ -102,7 +106,14 @@ export const useApp = create<AppStore>((set) => ({
   quitAsked: false,
 
   notice: null,
-  setNotice: (notice) => set({ notice }),
+  setNotice(notice) {
+    set({ notice });
+    // What was done needs no answer: it goes away by itself. Problems
+    // stay until they are closed.
+    if (notice?.ok && !notice.keep) {
+      setTimeout(() => set((s) => (s.notice === notice ? { notice: null } : s)), NOTICE_TIME);
+    }
+  },
   sessionManagerOpen: false,
   setSessionManagerOpen: (sessionManagerOpen) => set({ sessionManagerOpen }),
   pageSize: 1000,

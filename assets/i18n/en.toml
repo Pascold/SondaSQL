@@ -555,6 +555,7 @@ import = "Import"
 read_failed = "Cannot read the HeidiSQL sessions: {error}"
 
 [import]
+open_transaction = "A transaction is open (changes: {count}). The import runs over a connection of its own: it can wait for the locks of the transaction, and in SQLite it fails. Commit it or roll it back first."
 menu = "Import SQL file…"
 title = "Import an SQL file into {session}"
 hint = "The statements of the file (.sql, or .sql.gz compressed with gzip) run one after another, as the mysql client runs them, over a connection of their own. What ran stays done: an import is not rolled back."

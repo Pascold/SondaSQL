@@ -13,6 +13,8 @@ import { onWorkerEvent, requestId, type ImportIssue, type ImportProgress, type I
 import { useApp } from "@/stores/app";
 import { connectionOf, useConnections } from "@/stores/connections";
 
+import { TransactionNote } from "./TransactionNote";
+
 /** The value of the database list for the session's default database. */
 const DEFAULT_DATABASE = "\u0000default";
 
@@ -118,6 +120,7 @@ export function ImportDialog() {
           <DialogTitle>{tf("import.title", { session: connection?.session.name ?? "" })}</DialogTitle>
           <DialogDescription>{t("import.hint")}</DialogDescription>
         </DialogHeader>
+        <TransactionNote conn={target.conn} text="import.open_transaction" />
 
         <fieldset disabled={running !== null} className="grid grid-cols-[9rem_1fr] items-center gap-x-4 gap-y-3">
           <Label>{t("import.file")}</Label>

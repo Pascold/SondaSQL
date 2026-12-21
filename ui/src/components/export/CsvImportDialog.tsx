@@ -24,6 +24,8 @@ import { useApp } from "@/stores/app";
 import { connectionOf, useConnections } from "@/stores/connections";
 import { loadStructure } from "@/stores/tools";
 
+import { TransactionNote } from "./TransactionNote";
+
 /** The value of a column select that skips the column. */
 const SKIP = "\u0000skip";
 /** The value of the quote select for files without quotes. */
@@ -203,6 +205,7 @@ export function CsvImportDialog() {
           <DialogTitle>{tf("csv.title", { table: `${target.database}.${target.table}` })}</DialogTitle>
           <DialogDescription>{t("csv.hint")}</DialogDescription>
         </DialogHeader>
+        <TransactionNote conn={target.conn} text="import.open_transaction" />
 
         <fieldset disabled={running !== null} className="flex min-h-0 flex-col gap-3">
           <div className="flex min-w-0 items-center gap-2">

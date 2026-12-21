@@ -555,6 +555,7 @@ import = "Importuj"
 read_failed = "Nie można odczytać sesji HeidiSQL: {error}"
 
 [import]
+open_transaction = "Transakcja jest otwarta (zmiany: {count}). Import działa na osobnym połączeniu: może czekać na jej blokady, a w SQLite się nie uda. Najpierw ją zatwierdź albo wycofaj."
 menu = "Importuj plik SQL…"
 title = "Import pliku SQL do {session}"
 hint = "Polecenia z pliku (.sql albo spakowanego gzipem .sql.gz) wykonują się po kolei, tak jak w kliencie mysql, na osobnym połączeniu. Co się wykonało, zostaje: importu nie można wycofać."
