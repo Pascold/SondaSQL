@@ -1903,3 +1903,61 @@ async fn an_edited_row_keeps_its_place() {
     run_script(c.as_mut(), "DROP TABLE sondasql_order;").await;
     c.close().await.unwrap();
 }
+
+#[tokio::test]
+#[ignore = "needs the DBDock PostgreSQL database"]
+async fn exports_read_every_row_once_from_one_moment() {
+    let (target, mut c) = connect().await;
+    let (_, mut other) = connect().await;
+    let namespace = format!("{}.public", target.database);
+    for (columns, values) in [
+        ("id int PRIMARY KEY", "n"),
+        (
+            "k text, m int, PRIMARY KEY (k, m)",
+            "chr(97 + n % 5) || ' é', n",
+        ),
+        ("u uuid PRIMARY KEY", "md5(n::text)::uuid"),
+        ("b char(6) PRIMARY KEY", "n::text"),
+        (
+            "t timestamptz PRIMARY KEY",
+            "now() + n * interval '1 minute'",
+        ),
+        ("n int", "n"),
+    ] {
+        run_script(
+            other.as_mut(),
+            &format!(
+                "DROP TABLE IF EXISTS sondasql_chunks; CREATE TABLE sondasql_chunks ({columns}); \
+                 INSERT INTO sondasql_chunks SELECT {values} FROM generate_series(1, 3500) n;"
+            ),
+        )
+        .await;
+        let mut out = Vec::new();
+        sondasql_core::dump::run(
+            c.as_mut(),
+            PostgresDriver.dialect(),
+            &sondasql_core::dump::ExportJob::Csv {
+                database: namespace.clone(),
+                table: "sondasql_chunks".into(),
+                options: Default::default(),
+            },
+            &mut out,
+            &mut |_| {},
+            &AtomicBool::new(false),
+        )
+        .await
+        .unwrap();
+        let text = String::from_utf8(out).unwrap();
+        let lines: Vec<&str> = text.lines().skip(1).collect();
+        let unique: std::collections::HashSet<&&str> = lines.iter().collect();
+        assert_eq!((lines.len(), unique.len()), (3500, 3500), "{columns}");
+    }
+    let seen = "SELECT count(*) FROM sondasql_chunks";
+    c.begin_snapshot(&namespace).await.unwrap();
+    assert_eq!(int(&rows(c.as_mut(), seen).await[0][0]), 3500);
+    run_script(other.as_mut(), "DELETE FROM sondasql_chunks;").await;
+    assert_eq!(int(&rows(c.as_mut(), seen).await[0][0]), 3500);
+    c.end_snapshot(&namespace).await.unwrap();
+    assert_eq!(int(&rows(c.as_mut(), seen).await[0][0]), 0);
+    run_script(other.as_mut(), "DROP TABLE sondasql_chunks;").await;
+}

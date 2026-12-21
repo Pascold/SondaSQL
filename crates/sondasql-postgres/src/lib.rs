@@ -1019,6 +1019,40 @@ impl Connection for PgConnection {
         self.transaction.as_ref().map(|(_, number)| *number)
     }
 
+    /// Not followed as a transaction of the user: an error ends the export
+    /// anyway, so its statements need no savepoints.
+    fn begin_snapshot<'a>(&'a mut self, database: &'a str) -> BoxFuture<'a, Result<(), Error>> {
+        Box::pin(async move {
+            let address = self.address.clone();
+            let (server, _) = self.at(database).await?;
+            for sql in [
+                // A table without a key is read in the order it is stored in,
+                // from its start, also while others read it.
+                "SET synchronize_seqscans = off",
+                "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY",
+            ] {
+                server
+                    .client
+                    .batch_execute(sql)
+                    .await
+                    .map_err(|e| map_error(e, sql, &address))?;
+            }
+            Ok(())
+        })
+    }
+
+    fn end_snapshot<'a>(&'a mut self, database: &'a str) -> BoxFuture<'a, Result<(), Error>> {
+        Box::pin(async move {
+            let address = self.address.clone();
+            let (server, _) = self.at(database).await?;
+            server
+                .client
+                .batch_execute("COMMIT")
+                .await
+                .map_err(|e| map_error(e, "COMMIT", &address))
+        })
+    }
+
     fn use_database<'a>(&'a mut self, database: &'a str) -> BoxFuture<'a, Result<(), Error>> {
         Box::pin(self.switch(database))
     }

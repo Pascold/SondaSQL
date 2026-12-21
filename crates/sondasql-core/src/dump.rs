@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::edit::{primary_key, Dialect};
 use crate::export::{self, CsvOptions};
-use crate::{Connection, DbObject, DumpExtras, ObjectKind, PageQuery, TableStructure};
+use crate::{Connection, DbObject, DumpExtras, ObjectKind, PageQuery, TableStructure, Value};
 
 /// Rows read from the server at once.
 const CHUNK: u64 = 1000;
@@ -147,14 +147,27 @@ pub async fn run(
         total: 0,
         rows: 0,
     };
-    match job {
+    // Everything is read as it is now, so rows of one table fit those of
+    // another when people work in the database meanwhile.
+    let (ExportJob::Sql { database, .. } | ExportJob::Csv { database, .. }) = job;
+    let snapshot = export.connection.begin_snapshot(database).await;
+    if let Err(error) = &snapshot {
+        tracing::warn!("the export reads without a snapshot: {error}");
+    }
+    let result = match job {
         ExportJob::Sql { database, options } => export.sql(database, options).await,
         ExportJob::Csv {
             database,
             table,
             options,
         } => export.csv(database, table, options).await,
+    };
+    if snapshot.is_ok() {
+        if let Err(error) = export.connection.end_snapshot(database).await {
+            tracing::debug!("ending the snapshot of an export failed: {error}");
+        }
     }
+    result
 }
 
 struct Export<'a> {
@@ -419,7 +432,10 @@ impl Export<'_> {
     }
 
     /// Reads every row of `table` a chunk at a time, in the order of its
-    /// primary key when it has one, and hands each chunk to `write`.
+    /// primary key when it has one, and hands each chunk to `write`. A
+    /// chunk starts after the last key of the one before, so the last is
+    /// as quick as the first; without a usable key the server has to count
+    /// the rows before it.
     async fn rows_of(
         &mut self,
         database: &str,
@@ -436,15 +452,16 @@ impl Export<'_> {
             ..TableStructure::default()
         };
         let key = primary_key(&structure).unwrap_or_default();
-        let mut offset = 0;
+        let mut read = 0;
+        let mut after = None;
         loop {
             let query = PageQuery {
                 database: database.to_owned(),
                 table: table.to_owned(),
-                filter: None,
+                filter: after.clone(),
                 order: None,
                 key: key.clone(),
-                offset,
+                offset: if after.is_some() { 0 } else { read },
                 limit: CHUNK,
             };
             let page = match self.connection.select_page(&query).await {
@@ -461,9 +478,51 @@ impl Export<'_> {
             if !page.has_more {
                 return Ok(());
             }
-            offset += CHUNK;
+            read += page.rows.rows.len() as u64;
+            after = after_last(self.dialect, &page.rows, &key);
         }
     }
+}
+
+/// The condition for the rows after the last of `rows`, sorted by `key`.
+/// `None` where comparing is not sure to follow the order: only whole
+/// numbers and plain texts are (a `FLOAT` is not shown exactly, and MySQL
+/// sorts an `ENUM` by number but compares it as text).
+fn after_last(dialect: &dyn Dialect, rows: &crate::ResultSet, key: &[String]) -> Option<String> {
+    let last = rows.rows.last()?;
+    let mut parts = Vec::new();
+    for name in key {
+        let k = rows.columns.iter().position(|c| c.name == *name)?;
+        let kind = rows.columns[k].type_name.split('(').next()?.trim();
+        let sure = match &last[k] {
+            Value::Int(_) | Value::UInt(_) => true,
+            Value::Text(_) => ["VARCHAR", "CHAR", "BPCHAR", "TEXT", "UUID"]
+                .iter()
+                .any(|t| kind.eq_ignore_ascii_case(t)),
+            _ => false,
+        };
+        if !sure {
+            return None;
+        }
+        parts.push((dialect.quote_identifier(name), dialect.literal(&last[k])));
+    }
+    // `a >= 1 AND (a > 1 OR (a = 1 AND (b > 2)))`: the first part lets the
+    // server start in the index.
+    let (first, value) = parts.first()?;
+    let start = format!("{first} >= {value} AND ");
+    let mut condition = String::new();
+    for (k, (column, value)) in parts.iter().enumerate().rev() {
+        condition = if k == parts.len() - 1 {
+            format!("{column} > {value}")
+        } else {
+            format!("({column} > {value} OR ({column} = {value} AND {condition}))")
+        };
+    }
+    Some(if parts.len() == 1 {
+        condition
+    } else {
+        start + &condition
+    })
 }
 
 #[cfg(test)]
@@ -551,8 +610,12 @@ mod tests {
         ) -> BoxFuture<'a, Result<Page, Error>> {
             self.queries.lock().unwrap().push(query.clone());
             let total = if query.table == "a" { 2500 } else { 0 };
-            let from = query.offset.min(total);
-            let to = (query.offset + query.limit).min(total);
+            let after = query.filter.as_deref().map_or(0, |filter| {
+                let last: u64 = filter.rsplit(' ').next().unwrap().parse().unwrap();
+                last + 1
+            });
+            let from = (after + query.offset).min(total);
+            let to = (from + query.limit).min(total);
             Box::pin(async move {
                 Ok(Page {
                     rows: ResultSet {
@@ -709,15 +772,60 @@ mod tests {
         assert!(text.find("CREATE Table `b`").unwrap() < text.find("CREATE View `v`").unwrap());
         // Rows are read a chunk at a time, in the order of the key.
         let queries = fake.queries.lock().unwrap();
-        let offsets: Vec<u64> = queries
+        let starts: Vec<Option<&str>> = queries
             .iter()
             .filter(|q| q.table == "a")
-            .map(|q| q.offset)
+            .map(|q| q.filter.as_deref())
             .collect();
-        assert_eq!(offsets, [0, 1000, 2000]);
+        assert_eq!(starts, [None, Some("`id` > 999"), Some("`id` > 1999")]);
+        assert!(queries.iter().all(|q| q.offset == 0));
         assert_eq!(queries[0].key, ["id"]);
         assert!(queries.iter().any(|q| q.table == "b" && q.key.is_empty()));
         assert_eq!(progress.last().unwrap().rows, 2500);
+    }
+
+    #[test]
+    fn a_chunk_starts_after_the_last_key() {
+        let rows = |columns: &[(&str, &str)], last: Vec<Value>| ResultSet {
+            columns: columns
+                .iter()
+                .map(|(name, kind)| Column {
+                    name: (*name).into(),
+                    type_name: (*kind).into(),
+                    source: None,
+                })
+                .collect(),
+            rows: vec![last],
+        };
+        let key = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
+        let three = rows(
+            &[
+                ("n", "INT"),
+                ("a", "INT"),
+                ("b", "INT UNSIGNED"),
+                ("c", "INT"),
+            ],
+            vec![Value::Int(9), Value::Int(1), Value::UInt(2), Value::Int(3)],
+        );
+        assert_eq!(
+            after_last(&Plain, &three, &key(&["a", "b", "c"])).unwrap(),
+            "`a` >= 1 AND (`a` > 1 OR (`a` = 1 AND (`b` > 2 OR (`b` = 2 AND `c` > 3))))"
+        );
+        assert_eq!(after_last(&Plain, &three, &[]), None);
+        assert_eq!(after_last(&Plain, &three, &key(&["gone"])), None);
+        let text = |kind| rows(&[("k", kind)], vec![Value::Text("x".into())]);
+        assert!(after_last(&Plain, &text("varchar(20)"), &key(&["k"])).is_some());
+        for kind in ["ENUM", "TIMESTAMP", ""] {
+            assert_eq!(
+                after_last(&Plain, &text(kind), &key(&["k"])),
+                None,
+                "{kind}"
+            );
+        }
+        for value in [Value::Null, Value::Float(0.1)] {
+            let row = rows(&[("k", "FLOAT")], vec![value]);
+            assert_eq!(after_last(&Plain, &row, &key(&["k"])), None);
+        }
     }
 
     #[test]

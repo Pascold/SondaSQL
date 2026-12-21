@@ -2956,3 +2956,103 @@ async fn mariadb_follows_autocommit() {
 async fn mysql_follows_autocommit() {
     follows_autocommit("mysql").await;
 }
+
+/// An export reads every row once, whatever its key, and sees the
+/// database as it was at its start.
+async fn exports_whole_tables(engine: &str) {
+    use std::sync::atomic::AtomicBool;
+
+    use sondasql_core::dump::{self, ExportJob};
+
+    let target = target(engine);
+    let db = target.database.clone();
+    let open = || async {
+        MySqlDriver
+            .connect(&params(&target, TlsMode::Disabled))
+            .await
+            .unwrap_or_else(|e| panic!("{engine}: {e}"))
+    };
+    let (mut c, mut other) = (open().await, open().await);
+    let digits =
+        "(SELECT 0 AS n UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL \
+                  SELECT 4 UNION ALL SELECT 5 UNION ALL SELECT 6 UNION ALL SELECT 7 UNION ALL \
+                  SELECT 8 UNION ALL SELECT 9)";
+    let numbers = format!(
+        "(SELECT a.n + 10 * b.n + 100 * c.n + 1000 * d.n AS n \
+         FROM {digits} a, {digits} b, {digits} c, {digits} d) x WHERE x.n < 3500"
+    );
+    for (columns, values) in [
+        ("id INT PRIMARY KEY", "n"),
+        // Letters that are equal but for their case, and a second column.
+        (
+            "k VARCHAR(20), m INT, PRIMARY KEY (k, m)",
+            "CONCAT(IF(n % 2, 'a', 'A'), n DIV 700), n",
+        ),
+        (
+            "e ENUM('z','y','x'), m INT, PRIMARY KEY (e, m)",
+            "1 + n % 3, n",
+        ),
+        ("f FLOAT PRIMARY KEY", "n / 7"),
+        ("n INT", "n"),
+    ] {
+        let table = format!("{db}.sondasql_chunks");
+        for sql in [
+            format!("DROP TABLE IF EXISTS {table}"),
+            format!("CREATE TABLE {table} ({columns}) ENGINE = InnoDB"),
+            format!("INSERT INTO {table} SELECT {values} FROM {numbers}"),
+        ] {
+            other
+                .execute(&sql, 0)
+                .await
+                .unwrap_or_else(|e| panic!("{sql}: {e}"));
+        }
+        let mut out = Vec::new();
+        dump::run(
+            c.as_mut(),
+            MySqlDriver.dialect(),
+            &ExportJob::Csv {
+                database: db.clone(),
+                table: "sondasql_chunks".into(),
+                options: Default::default(),
+            },
+            &mut out,
+            &mut |_| {},
+            &AtomicBool::new(false),
+        )
+        .await
+        .unwrap();
+        let text = String::from_utf8(out).unwrap();
+        let lines: Vec<&str> = text.lines().skip(1).collect();
+        let unique: std::collections::HashSet<&&str> = lines.iter().collect();
+        assert_eq!(
+            (lines.len(), unique.len()),
+            (3500, 3500),
+            "{engine} {columns}"
+        );
+    }
+    let seen = format!("SELECT count(*) FROM {db}.sondasql_chunks");
+    c.begin_snapshot(&db).await.unwrap();
+    other
+        .execute(&format!("DELETE FROM {db}.sondasql_chunks"), 0)
+        .await
+        .unwrap();
+    assert_eq!(count(c.as_mut(), &seen).await, 3500, "{engine}");
+    c.end_snapshot(&db).await.unwrap();
+    assert_eq!(count(c.as_mut(), &seen).await, 0, "{engine}");
+    other
+        .execute(&format!("DROP TABLE {db}.sondasql_chunks"), 0)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs the DBDock MariaDB database"]
+async fn mariadb_exports_whole_tables() {
+    exports_whole_tables("mariadb").await;
+}
+
+#[tokio::test]
+#[ignore = "needs the DBDock MySQL database"]
+async fn mysql_exports_whole_tables() {
+    exports_whole_tables("mysql").await;
+}

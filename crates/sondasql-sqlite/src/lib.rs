@@ -551,6 +551,15 @@ impl Connection for SqliteConnection {
         self.transaction
     }
 
+    fn begin_snapshot<'a>(&'a mut self, _: &'a str) -> BoxFuture<'a, Result<(), Error>> {
+        // The first read fixes what the transaction sees.
+        self.with(|conn| conn.execute_batch("BEGIN"))
+    }
+
+    fn end_snapshot<'a>(&'a mut self, _: &'a str) -> BoxFuture<'a, Result<(), Error>> {
+        self.with(|conn| conn.execute_batch("COMMIT"))
+    }
+
     fn use_database<'a>(&'a mut self, database: &'a str) -> BoxFuture<'a, Result<(), Error>> {
         // Names without a database find `main` first, then the attached
         // ones; there is nothing to switch.

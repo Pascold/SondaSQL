@@ -575,6 +575,30 @@ impl Connection for MySqlConnection {
         self.transaction
     }
 
+    fn begin_snapshot<'a>(&'a mut self, _: &'a str) -> BoxFuture<'a, Result<(), Error>> {
+        Box::pin(async move {
+            for sql in [
+                "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ",
+                "START TRANSACTION WITH CONSISTENT SNAPSHOT",
+            ] {
+                self.conn
+                    .query_drop(sql)
+                    .await
+                    .map_err(|e| map_error(e, &self.address))?;
+            }
+            Ok(())
+        })
+    }
+
+    fn end_snapshot<'a>(&'a mut self, _: &'a str) -> BoxFuture<'a, Result<(), Error>> {
+        Box::pin(async move {
+            self.conn
+                .query_drop("COMMIT")
+                .await
+                .map_err(|e| map_error(e, &self.address))
+        })
+    }
+
     fn use_database<'a>(&'a mut self, database: &'a str) -> BoxFuture<'a, Result<(), Error>> {
         Box::pin(async move {
             self.conn

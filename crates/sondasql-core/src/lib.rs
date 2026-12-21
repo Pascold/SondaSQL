@@ -690,6 +690,17 @@ pub trait Connection: Send {
         None
     }
 
+    /// Starts a transaction that only reads and sees `database` as it is
+    /// now, for an export: what others change meanwhile does not show.
+    fn begin_snapshot<'a>(&'a mut self, _database: &'a str) -> BoxFuture<'a, Result<(), Error>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    /// Ends the transaction of [`Connection::begin_snapshot`].
+    fn end_snapshot<'a>(&'a mut self, _database: &'a str) -> BoxFuture<'a, Result<(), Error>> {
+        Box::pin(async { Ok(()) })
+    }
+
     /// Makes `database` the default database of this connection.
     fn use_database<'a>(&'a mut self, database: &'a str) -> BoxFuture<'a, Result<(), Error>>;
 
