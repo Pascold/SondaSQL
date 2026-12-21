@@ -489,6 +489,7 @@ replace_all = "zamień wszystkie"
 close = "zamknij"
 
 [dump]
+open_transaction = "Transakcja jest otwarta (zmiany: {count}). Eksport czyta osobnym połączeniem, więc w pliku nie będzie tych zmian, dopóki ich nie zatwierdzisz."
 menu_database = "Eksportuj bazę…"
 menu_table = "Eksportuj…"
 title_database = "Eksport bazy {database}"

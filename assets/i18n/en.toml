@@ -489,6 +489,7 @@ replace_all = "replace all"
 close = "close"
 
 [dump]
+open_transaction = "A transaction is open (changes: {count}). The export reads over a connection of its own, so the file will not have these changes until they are committed."
 menu_database = "Export database…"
 menu_table = "Export…"
 title_database = "Export the database {database}"
