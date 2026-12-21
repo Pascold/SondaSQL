@@ -194,6 +194,56 @@ pub fn selects_one_table(sql: &str, syntax: SqlSyntax) -> bool {
     part >= 1 && tables == 1
 }
 
+/// What a statement does to the transaction of its connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransactionControl {
+    /// `BEGIN`, `START TRANSACTION`.
+    Begin,
+    /// `COMMIT`, `END`.
+    Commit,
+    /// `ROLLBACK`, `ABORT`, but not `ROLLBACK TO` a savepoint.
+    Rollback,
+}
+
+/// The words of `sql` in capitals, without whitespace and comments.
+pub fn words(sql: &str) -> Vec<String> {
+    use super::tokens::{tokenize, TokenKind};
+    tokenize(sql)
+        .into_iter()
+        .filter(|t| !matches!(t.kind, TokenKind::Whitespace | TokenKind::Comment))
+        .map(|t| sql[t.start..t.end].to_ascii_uppercase())
+        .collect()
+}
+
+/// Whether `sql` starts, commits or rolls back a transaction. A block of
+/// MariaDB (`BEGIN NOT ATOMIC`), a rollback to a savepoint and the
+/// statements of prepared transactions (`COMMIT PREPARED`) do not.
+pub fn transaction_control(sql: &str) -> Option<TransactionControl> {
+    let words = words(sql);
+    let second = words.get(1).map(String::as_str);
+    let rest_has = |word: &str| words.iter().skip(1).any(|w| w == word);
+    match words.first().map(String::as_str)? {
+        "BEGIN" => match second {
+            None
+            | Some(
+                ";" | "WORK" | "TRANSACTION" | "DEFERRED" | "IMMEDIATE" | "EXCLUSIVE" | "ISOLATION"
+                | "READ",
+            ) => Some(TransactionControl::Begin),
+            _ => None,
+        },
+        "START" if second == Some("TRANSACTION") => Some(TransactionControl::Begin),
+        "COMMIT" if !rest_has("PREPARED") => Some(TransactionControl::Commit),
+        "END" => match second {
+            None | Some(";" | "WORK" | "TRANSACTION") => Some(TransactionControl::Commit),
+            _ => None,
+        },
+        "ROLLBACK" | "ABORT" if !rest_has("TO") && !rest_has("PREPARED") => {
+            Some(TransactionControl::Rollback)
+        }
+        _ => None,
+    }
+}
+
 /// True if `sql` can change the names of tables and columns, so the names
 /// for completion have to be read again.
 pub fn changes_names(sql: &str) -> bool {
@@ -241,6 +291,39 @@ pub fn utf16_offset(text: &str, byte: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn statements_that_control_transactions() {
+        use TransactionControl::*;
+        for (sql, control) in [
+            ("BEGIN", Some(Begin)),
+            ("begin;", Some(Begin)),
+            ("BEGIN WORK", Some(Begin)),
+            ("BEGIN IMMEDIATE TRANSACTION", Some(Begin)),
+            ("BEGIN ISOLATION LEVEL SERIALIZABLE", Some(Begin)),
+            ("START TRANSACTION READ ONLY", Some(Begin)),
+            ("/* x */ start transaction", Some(Begin)),
+            ("BEGIN NOT ATOMIC SELECT 1; END", None),
+            ("COMMIT", Some(Commit)),
+            ("COMMIT WORK", Some(Commit)),
+            ("COMMIT AND NO CHAIN", Some(Commit)),
+            ("END", Some(Commit)),
+            ("END TRANSACTION", Some(Commit)),
+            ("COMMIT PREPARED 'x'", None),
+            ("ROLLBACK", Some(Rollback)),
+            ("ROLLBACK WORK", Some(Rollback)),
+            ("ABORT", Some(Rollback)),
+            ("ROLLBACK TO SAVEPOINT a", None),
+            ("ROLLBACK TO a", None),
+            ("ROLLBACK PREPARED 'x'", None),
+            ("SAVEPOINT a", None),
+            ("SELECT 1", None),
+            ("UPDATE t SET begin = 1", None),
+            ("", None),
+        ] {
+            assert_eq!(transaction_control(sql), control, "{sql}");
+        }
+    }
 
     fn texts(statements: &[RunStatement]) -> Vec<(&str, usize)> {
         statements

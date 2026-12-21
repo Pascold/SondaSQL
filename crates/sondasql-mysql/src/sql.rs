@@ -13,6 +13,25 @@ pub(crate) fn quote_ident(name: &str) -> String {
     format!("`{}`", name.replace('`', "``"))
 }
 
+/// True if `sql` commits the open transaction before it runs, as MariaDB
+/// and MySQL do for statements that change the schema, users or locks.
+/// Statements that may not commit (`UNLOCK TABLES`) do not count: the
+/// transaction is rather taken as open too long than closed too soon.
+pub(crate) fn commits_implicitly(sql: &str) -> bool {
+    let words = sondasql_core::sql::run::words(sql);
+    let second = words.get(1).map(String::as_str);
+    match words.first().map(String::as_str) {
+        Some("CREATE" | "DROP") => second != Some("TEMPORARY"),
+        Some(
+            "ALTER" | "RENAME" | "TRUNCATE" | "GRANT" | "REVOKE" | "LOCK" | "INSTALL" | "UNINSTALL"
+            | "ANALYZE" | "CACHE" | "CHECK" | "FLUSH" | "OPTIMIZE" | "REPAIR" | "RESET",
+        ) => true,
+        Some("LOAD") => second == Some("INDEX"),
+        Some("SET") => second == Some("PASSWORD"),
+        _ => false,
+    }
+}
+
 /// Names and values for MariaDB and MySQL.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct MySqlDialect;
@@ -297,6 +316,35 @@ mod tests {
     use sondasql_core::SortOrder;
 
     use super::*;
+
+    #[test]
+    fn statements_that_commit() {
+        for sql in [
+            "CREATE TABLE t (id INT)",
+            "drop table t",
+            "ALTER TABLE t ADD c INT",
+            "TRUNCATE t",
+            "RENAME TABLE a TO b",
+            "GRANT SELECT ON *.* TO x",
+            "LOCK TABLES t WRITE",
+            "OPTIMIZE TABLE t",
+            "LOAD INDEX INTO CACHE t",
+            "SET PASSWORD = x",
+        ] {
+            assert!(commits_implicitly(sql), "{sql}");
+        }
+        for sql in [
+            "CREATE TEMPORARY TABLE t (id INT)",
+            "DROP TEMPORARY TABLE t",
+            "UPDATE t SET a = 1",
+            "SELECT 1",
+            "UNLOCK TABLES",
+            "LOAD DATA INFILE x INTO TABLE t",
+            "SET @a = 1",
+        ] {
+            assert!(!commits_implicitly(sql), "{sql}");
+        }
+    }
 
     fn query() -> PageQuery {
         PageQuery {

@@ -145,6 +145,8 @@ async fn connect(params: &ConnectParams) -> Result<MySqlConnection, Error> {
     tracing::debug!(%address, server = %info, "connected");
     Ok(MySqlConnection {
         conn,
+        transaction: None,
+        transactions: 0,
         info,
         address,
     })
@@ -277,6 +279,10 @@ fn convert_row(row: mysql_async::Row, kinds: &[values::Kind]) -> Vec<sondasql_co
 
 struct MySqlConnection {
     conn: mysql_async::Conn,
+    /// The open transaction, see [`Connection::transaction`].
+    transaction: Option<u64>,
+    /// Transactions started so far.
+    transactions: u64,
     info: ServerInfo,
     /// `host:port`, for error messages.
     address: String,
@@ -324,6 +330,84 @@ fn sort_objects(objects: &mut [DbObject]) {
     objects.sort_by(|a, b| {
         (group(a.kind), a.name.to_lowercase()).cmp(&(group(b.kind), b.name.to_lowercase()))
     });
+}
+
+impl MySqlConnection {
+    /// Runs `sql` and reads all its results.
+    async fn run_bytes(&mut self, sql: &[u8], max_rows: usize) -> Result<Vec<QueryOutcome>, Error> {
+        let address = &self.address;
+        let mut result = self
+            .conn
+            .query_iter(sql)
+            .await
+            .map_err(|e| map_error(e, address))?;
+        let mut outcomes = Vec::new();
+        loop {
+            let columns: Vec<mysql_async::Column> = result
+                .columns()
+                .map(|columns| columns.to_vec())
+                .unwrap_or_default();
+            if columns.is_empty() {
+                outcomes.push(QueryOutcome::Affected {
+                    rows: result.affected_rows(),
+                    last_insert_id: result.last_insert_id().filter(|id| *id > 0),
+                    warnings: result.warnings(),
+                });
+                // Moves on to the next result, if there is one.
+                result
+                    .for_each(drop)
+                    .await
+                    .map_err(|e| map_error(e, address))?;
+            } else {
+                let kinds: Vec<values::Kind> = columns.iter().map(values::Kind::of).collect();
+                let mut rows = Vec::new();
+                let mut total = 0u64;
+                result
+                    .for_each(|row| {
+                        total += 1;
+                        if rows.len() < max_rows {
+                            rows.push(convert_row(row, &kinds));
+                        }
+                    })
+                    .await
+                    .map_err(|e| map_error(e, address))?;
+                outcomes.push(QueryOutcome::Rows {
+                    rows: ResultSet {
+                        columns: columns.iter().map(values::column).collect(),
+                        rows,
+                    },
+                    truncated: total > max_rows as u64,
+                    total,
+                });
+            }
+            if result.is_empty() {
+                break;
+            }
+        }
+        Ok(outcomes)
+    }
+
+    /// Follows the transaction after `sql` ran with `result`.
+    fn follow_transaction(&mut self, sql: &str, result: &Result<Vec<QueryOutcome>, Error>) {
+        use sondasql_core::sql::run::{transaction_control, TransactionControl};
+        match result {
+            Ok(_) => match transaction_control(sql) {
+                // A BEGIN in a transaction commits it and starts another.
+                Some(TransactionControl::Begin) => {
+                    self.transactions += 1;
+                    self.transaction = Some(self.transactions);
+                }
+                Some(TransactionControl::Commit | TransactionControl::Rollback) => {
+                    self.transaction = None;
+                }
+                None if sql::commits_implicitly(sql) => self.transaction = None,
+                None => {}
+            },
+            // A deadlock rolls the whole transaction back.
+            Err(Error::Server { code: 1213, .. }) => self.transaction = None,
+            Err(_) => {}
+        }
+    }
 }
 
 impl Connection for MySqlConnection {
@@ -434,6 +518,10 @@ impl Connection for MySqlConnection {
         u64::from(self.conn.id())
     }
 
+    fn transaction(&self) -> Option<u64> {
+        self.transaction
+    }
+
     fn use_database<'a>(&'a mut self, database: &'a str) -> BoxFuture<'a, Result<(), Error>> {
         Box::pin(async move {
             self.conn
@@ -457,56 +545,9 @@ impl Connection for MySqlConnection {
         max_rows: usize,
     ) -> BoxFuture<'a, Result<Vec<QueryOutcome>, Error>> {
         Box::pin(async move {
-            let address = &self.address;
-            let mut result = self
-                .conn
-                .query_iter(sql)
-                .await
-                .map_err(|e| map_error(e, address))?;
-            let mut outcomes = Vec::new();
-            loop {
-                let columns: Vec<mysql_async::Column> = result
-                    .columns()
-                    .map(|columns| columns.to_vec())
-                    .unwrap_or_default();
-                if columns.is_empty() {
-                    outcomes.push(QueryOutcome::Affected {
-                        rows: result.affected_rows(),
-                        last_insert_id: result.last_insert_id().filter(|id| *id > 0),
-                        warnings: result.warnings(),
-                    });
-                    // Moves on to the next result, if there is one.
-                    result
-                        .for_each(drop)
-                        .await
-                        .map_err(|e| map_error(e, address))?;
-                } else {
-                    let kinds: Vec<values::Kind> = columns.iter().map(values::Kind::of).collect();
-                    let mut rows = Vec::new();
-                    let mut total = 0u64;
-                    result
-                        .for_each(|row| {
-                            total += 1;
-                            if rows.len() < max_rows {
-                                rows.push(convert_row(row, &kinds));
-                            }
-                        })
-                        .await
-                        .map_err(|e| map_error(e, address))?;
-                    outcomes.push(QueryOutcome::Rows {
-                        rows: ResultSet {
-                            columns: columns.iter().map(values::column).collect(),
-                            rows,
-                        },
-                        truncated: total > max_rows as u64,
-                        total,
-                    });
-                }
-                if result.is_empty() {
-                    break;
-                }
-            }
-            Ok(outcomes)
+            let result = self.run_bytes(sql, max_rows).await;
+            self.follow_transaction(&String::from_utf8_lossy(sql), &result);
+            result
         })
     }
 

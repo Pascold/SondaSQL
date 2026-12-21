@@ -148,6 +148,8 @@ fn open(params: &ConnectParams) -> Result<SqliteConnection, Error> {
     Ok(SqliteConnection {
         conn: Arc::new(Mutex::new(conn)),
         id,
+        transaction: None,
+        transactions: 0,
         info: ServerInfo {
             product: Product::Sqlite,
             version_string: format!("SQLite {version}"),
@@ -278,8 +280,10 @@ fn run(
 /// A script of several statements: it runs whole or is rolled back.
 fn run_batch(conn: &rusqlite::Connection, sql: &str) -> Result<Vec<QueryOutcome>, rusqlite::Error> {
     let before = conn.total_changes();
+    // A transaction open before the script is the user's, not the script's.
+    let own = conn.is_autocommit();
     if let Err(error) = conn.execute_batch(sql) {
-        if !conn.is_autocommit() {
+        if own && !conn.is_autocommit() {
             let _ = conn.execute_batch("ROLLBACK");
         }
         // A script that switched foreign keys off for its work switches
@@ -297,6 +301,10 @@ fn run_batch(conn: &rusqlite::Connection, sql: &str) -> Result<Vec<QueryOutcome>
 struct SqliteConnection {
     conn: Arc<Mutex<rusqlite::Connection>>,
     id: u64,
+    /// The open transaction, see [`Connection::transaction`].
+    transaction: Option<u64>,
+    /// Transactions started so far.
+    transactions: u64,
     info: ServerInfo,
 }
 
@@ -528,6 +536,10 @@ impl Connection for SqliteConnection {
         self.id
     }
 
+    fn transaction(&self) -> Option<u64> {
+        self.transaction
+    }
+
     fn use_database<'a>(&'a mut self, database: &'a str) -> BoxFuture<'a, Result<(), Error>> {
         // Names without a database find `main` first, then the attached
         // ones; there is nothing to switch.
@@ -555,7 +567,25 @@ impl Connection for SqliteConnection {
         max_rows: usize,
     ) -> BoxFuture<'a, Result<Vec<QueryOutcome>, Error>> {
         let sql = sql.to_owned();
-        self.with(move |conn| run(conn, &sql, max_rows))
+        let conn = self.conn.clone();
+        Box::pin(async move {
+            let (result, open) = blocking(move || {
+                let conn = lock(&conn);
+                let result = run(&conn, &sql, max_rows).map_err(map_error);
+                Ok((result, !conn.is_autocommit()))
+            })
+            .await?;
+            // SQLite knows whether a transaction is open.
+            self.transaction = match (open, self.transaction) {
+                (false, _) => None,
+                (true, Some(number)) => Some(number),
+                (true, None) => {
+                    self.transactions += 1;
+                    Some(self.transactions)
+                }
+            };
+            result
+        })
     }
 
     fn database_columns<'a>(

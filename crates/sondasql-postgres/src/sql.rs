@@ -8,7 +8,6 @@ use sondasql_core::maintenance::{Maintenance, MaintenanceKind};
 use sondasql_core::objects::{ObjectDesign, ObjectStatements};
 use sondasql_core::sql::SqlSyntax;
 use sondasql_core::{ColumnInfo, Error, ObjectKind, PageQuery, Value};
-use tokio_postgres::Client;
 
 use crate::namespace;
 
@@ -471,7 +470,7 @@ pub(crate) fn column_definition(column: &ColumnInfo) -> String {
 /// has no statement that shows it. Foreign keys, indexes and comments
 /// follow as statements of their own.
 pub(crate) async fn create_table(
-    client: &Client,
+    client: &crate::Server,
     schema: &str,
     table: &str,
     address: &str,

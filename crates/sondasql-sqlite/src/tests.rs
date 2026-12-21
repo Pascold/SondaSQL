@@ -835,3 +835,59 @@ async fn structures_compare_and_align() {
         "{statements:?}"
     );
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn transactions_are_followed() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = open(&dir).await;
+    run_script(c.as_mut(), SCHEMA).await;
+    assert_eq!(c.transaction(), None);
+    c.execute("BEGIN", 0).await.unwrap();
+    let first = c.transaction().expect("open");
+    c.execute("INSERT INTO customers (name) VALUES ('Ewa')", 0)
+        .await
+        .unwrap();
+    // A statement that fails keeps the transaction and what it did.
+    assert!(c
+        .execute("INSERT INTO customers (name) VALUES ('Ewa')", 0)
+        .await
+        .is_err());
+    assert_eq!(c.transaction(), Some(first));
+    // So does a script that fails: its rollback is not the user's.
+    assert!(c
+        .execute(
+            "INSERT INTO customers (name) VALUES ('Iza'); INSERT INTO nowhere VALUES (1)",
+            0
+        )
+        .await
+        .is_err());
+    assert_eq!(c.transaction(), Some(first));
+    assert_eq!(
+        rows(
+            c.as_mut(),
+            "SELECT count(*) FROM customers WHERE name = 'Ewa'"
+        )
+        .await[0][0],
+        Value::Int(1)
+    );
+    c.execute("ROLLBACK", 0).await.unwrap();
+    assert_eq!(c.transaction(), None);
+    assert_eq!(
+        rows(
+            c.as_mut(),
+            "SELECT count(*) FROM customers WHERE name = 'Ewa'"
+        )
+        .await[0][0],
+        Value::Int(0)
+    );
+    // The next one has another number; DDL stays in it.
+    c.execute("BEGIN", 0).await.unwrap();
+    let second = c.transaction().expect("open");
+    assert_ne!(second, first);
+    c.execute("CREATE TABLE later (id INTEGER)", 0)
+        .await
+        .unwrap();
+    assert_eq!(c.transaction(), Some(second));
+    c.execute("COMMIT", 0).await.unwrap();
+    assert_eq!(c.transaction(), None);
+}

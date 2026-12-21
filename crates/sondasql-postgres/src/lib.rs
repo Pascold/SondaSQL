@@ -225,6 +225,41 @@ struct Server {
     task: tokio::task::JoinHandle<()>,
     /// The schema its names are looked up in first.
     schema: Option<String>,
+    /// A transaction is open on it.
+    in_transaction: bool,
+}
+
+/// The savepoint that a statement in a transaction runs after.
+const GUARD: &str = "sondasql_statement";
+
+impl Server {
+    /// Runs `work` on the server connection. In a transaction it runs after
+    /// a savepoint and an error rolls back to it: PostgreSQL refuses every
+    /// statement of a transaction after an error, but a statement that
+    /// failed should not cost the changes before it.
+    async fn guarded<T>(
+        &self,
+        work: impl std::future::Future<Output = Result<T, tokio_postgres::Error>>,
+    ) -> Result<T, tokio_postgres::Error> {
+        if !self.in_transaction {
+            return work.await;
+        }
+        self.client
+            .batch_execute(&format!("SAVEPOINT {GUARD}"))
+            .await?;
+        let result = work.await;
+        let end = match result {
+            Ok(_) => format!("RELEASE SAVEPOINT {GUARD}"),
+            Err(_) => format!("ROLLBACK TO SAVEPOINT {GUARD}; RELEASE SAVEPOINT {GUARD}"),
+        };
+        if let Err(error) = self.client.batch_execute(&end).await {
+            tracing::warn!("ending the savepoint of a statement failed: {error}");
+            if result.is_ok() {
+                return Err(error);
+            }
+        }
+        result
+    }
 }
 
 impl Drop for Server {
@@ -235,6 +270,10 @@ impl Drop for Server {
 
 struct PgConnection {
     params: ConnectParams,
+    /// The database of the open transaction, see [`Connection::transaction`].
+    transaction: Option<(String, u64)>,
+    /// Transactions started so far.
+    transactions: u64,
     servers: HashMap<String, Server>,
     /// The database statements run in.
     current: String,
@@ -332,6 +371,7 @@ async fn open_server(params: &ConnectParams, database: &str) -> Result<Server, E
         client,
         task,
         schema: None,
+        in_transaction: false,
     })
 }
 
@@ -362,7 +402,7 @@ fn setup_statements(setup: &sondasql_core::SessionSetup) -> Vec<String> {
 /// their table and column numbers), where all of them come from one table:
 /// the only results whose rows can be edited.
 async fn column_sources(
-    client: &Client,
+    client: &Server,
     current: &str,
     origins: &[Option<(u32, i16)>],
     address: &str,
@@ -408,7 +448,7 @@ async fn column_sources(
 }
 
 async fn texts(
-    client: &Client,
+    server: &Server,
     sql: &str,
     params: &[&str],
     address: &str,
@@ -417,8 +457,8 @@ async fn texts(
         .iter()
         .map(|p| p as &(dyn tokio_postgres::types::ToSql + Sync))
         .collect();
-    let rows = client
-        .query(sql, &params)
+    let rows = server
+        .guarded(server.client.query(sql, &params))
         .await
         .map_err(|e| map_error(e, sql, address))?;
     Ok(rows
@@ -451,7 +491,7 @@ impl PgConnection {
         let server = open_server(params, &database).await?;
         let address = params.address();
         let version = texts(
-            &server.client,
+            &server,
             "SELECT current_setting('server_version')",
             &[],
             &address,
@@ -464,6 +504,8 @@ impl PgConnection {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let mut connection = PgConnection {
             params: params.clone(),
+            transaction: None,
+            transactions: 0,
             servers: HashMap::from([(database.clone(), server)]),
             current: database,
             info: ServerInfo {
@@ -512,7 +554,19 @@ impl PgConnection {
             .get(&database)
             .is_some_and(|s| s.client.is_closed());
         if broken {
-            self.servers.remove(&database);
+            let lost = self
+                .servers
+                .remove(&database)
+                .is_some_and(|s| s.in_transaction);
+            // A new server connection would run the next statements
+            // outside of the transaction the server rolled back.
+            if lost {
+                self.transaction = None;
+                return Err(Error::Connect {
+                    address: self.address.clone(),
+                    message: "the connection broke; the server rolled back its transaction".into(),
+                });
+            }
         }
         if !self.servers.contains_key(&database) {
             let server = open_server(&self.params, &database).await?;
@@ -522,13 +576,10 @@ impl PgConnection {
     }
 
     /// The client of a namespace's database and the schema.
-    async fn at(&mut self, namespace: &str) -> Result<(&Client, String), Error> {
+    async fn at(&mut self, namespace: &str) -> Result<(&Server, String), Error> {
         let (database, schema) = namespace::split(namespace);
         let server = self.server(&database).await?;
-        Ok((
-            &server.client,
-            schema.unwrap_or_else(|| "public".to_owned()),
-        ))
+        Ok((server, schema.unwrap_or_else(|| "public".to_owned())))
     }
 
     /// Statements run in the database of `namespace`, finding names in its
@@ -536,6 +587,15 @@ impl PgConnection {
     async fn switch(&mut self, namespace: &str) -> Result<(), Error> {
         let (database, schema) = namespace::split(namespace);
         let address = self.address.clone();
+        // A transaction is one server connection: its statements cannot
+        // go on in another database.
+        if let Some((open, _)) = &self.transaction {
+            if !database.is_empty() && database != *open {
+                return Err(Error::Other(format!(
+                    "a transaction is open in the database {open}: commit it or roll it back before running statements in {database}"
+                )));
+            }
+        }
         self.server(&database).await?;
         let database = if database.is_empty() {
             self.current.clone()
@@ -559,16 +619,91 @@ impl PgConnection {
         Ok(())
     }
 
+    /// Runs one statement on the current database. In a transaction it
+    /// runs after a savepoint, see [`Server::guarded`]; statements that
+    /// begin or end a transaction are followed.
+    async fn run(&mut self, sql: &str, max_rows: usize) -> Result<Vec<QueryOutcome>, Error> {
+        use sondasql_core::sql::run::{transaction_control, words, TransactionControl};
+        let control = transaction_control(sql);
+        let current = self.current.clone();
+        let words = words(sql);
+        // Savepoints of the user stay theirs.
+        let own_savepoint = match words.first().map(String::as_str) {
+            Some("SAVEPOINT" | "RELEASE") => true,
+            Some("ROLLBACK") => words.iter().any(|w| w == "TO"),
+            _ => false,
+        };
+        let guard = control.is_none()
+            && !own_savepoint
+            && self.servers.get(&current).is_some_and(|s| s.in_transaction);
+        let result = if guard {
+            let address = self.address.clone();
+            self.server(&current)
+                .await?
+                .client
+                .batch_execute(&format!("SAVEPOINT {GUARD}"))
+                .await
+                .map_err(|e| map_error(e, sql, &address))?;
+            let result = self.run_unguarded(sql, max_rows).await;
+            let end = match result {
+                Ok(_) => format!("RELEASE SAVEPOINT {GUARD}"),
+                Err(_) => format!("ROLLBACK TO SAVEPOINT {GUARD}; RELEASE SAVEPOINT {GUARD}"),
+            };
+            let ended = match self.servers.get(&current) {
+                Some(server) => server.client.batch_execute(&end).await,
+                None => Ok(()),
+            };
+            match ended {
+                Err(error) if result.is_ok() => Err(map_error(error, &end, &address)),
+                _ => result,
+            }
+        } else {
+            self.run_unguarded(sql, max_rows).await
+        };
+        match control {
+            Some(TransactionControl::Begin) if result.is_ok() => {
+                if let Some(server) = self.servers.get_mut(&current) {
+                    server.in_transaction = true;
+                }
+                if self.transaction.is_none() {
+                    self.transactions += 1;
+                    self.transaction = Some((current, self.transactions));
+                }
+            }
+            // A commit that fails rolls the transaction back.
+            Some(TransactionControl::Commit | TransactionControl::Rollback) => {
+                if let Some(server) = self.servers.get_mut(&current) {
+                    server.in_transaction = false;
+                }
+                if self
+                    .transaction
+                    .as_ref()
+                    .is_some_and(|(db, _)| *db == current)
+                {
+                    self.transaction = None;
+                }
+            }
+            _ => {}
+        }
+        result
+    }
+
     /// Runs one statement on the current database: its column types from a
     /// prepared statement, its rows as text.
-    async fn run(&mut self, sql: &str, max_rows: usize) -> Result<Vec<QueryOutcome>, Error> {
+    async fn run_unguarded(
+        &mut self,
+        sql: &str,
+        max_rows: usize,
+    ) -> Result<Vec<QueryOutcome>, Error> {
         let address = self.address.clone();
         let current = self.current.clone();
-        let client = &self.server(&current).await?.client;
+        let server = self.server(&current).await?;
+        let client = &server.client;
         // Statements with parameters or several commands cannot be prepared;
-        // their columns are text then.
+        // their columns are text then. In a transaction a failed prepare
+        // must not cost it.
         let mut origins: Vec<Option<(u32, i16)>> = Vec::new();
-        let types: Vec<(String, Type)> = match client.prepare(sql).await {
+        let types: Vec<(String, Type)> = match server.guarded(client.prepare(sql)).await {
             Ok(statement) => {
                 origins = statement
                     .columns()
@@ -596,7 +731,7 @@ impl PgConnection {
             }
             Err(_) => Vec::new(),
         };
-        let sources = column_sources(client, &current, &origins, &address).await;
+        let sources = column_sources(server, &current, &origins, &address).await;
         let stream = client
             .simple_query_raw(sql)
             .await
@@ -694,7 +829,7 @@ impl Connection for PgConnection {
         Box::pin(async move {
             let address = self.address.clone();
             let current = self.current.clone();
-            let client = &self.server(&current).await?.client;
+            let client = self.server(&current).await?;
             let rows = texts(
                 client,
                 "SELECT datname::text FROM pg_database WHERE datallowconn AND NOT datistemplate ORDER BY datname",
@@ -712,7 +847,7 @@ impl Connection for PgConnection {
     ) -> BoxFuture<'a, Result<Vec<Schema>, Error>> {
         Box::pin(async move {
             let address = self.address.clone();
-            let client = &self.server(database).await?.client;
+            let client = self.server(database).await?;
             let rows = texts(
                 client,
                 // Schemas of extensions (TimescaleDB keeps its catalog
@@ -806,6 +941,10 @@ impl Connection for PgConnection {
 
     fn connection_id(&self) -> u64 {
         self.id
+    }
+
+    fn transaction(&self) -> Option<u64> {
+        self.transaction.as_ref().map(|(_, number)| *number)
     }
 
     fn use_database<'a>(&'a mut self, database: &'a str) -> BoxFuture<'a, Result<(), Error>> {

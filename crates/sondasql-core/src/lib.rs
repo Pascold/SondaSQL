@@ -649,6 +649,14 @@ pub trait Connection: Send {
     /// another connection.
     fn connection_id(&self) -> u64;
 
+    /// The transaction open on this connection, if any: started by `BEGIN`
+    /// and ended by `COMMIT`, `ROLLBACK` or whatever the server ends it
+    /// with (in MySQL a `CREATE`, `ALTER` or `DROP` commits it). The number
+    /// tells a new transaction from the one before.
+    fn transaction(&self) -> Option<u64> {
+        None
+    }
+
     /// Makes `database` the default database of this connection.
     fn use_database<'a>(&'a mut self, database: &'a str) -> BoxFuture<'a, Result<(), Error>>;
 

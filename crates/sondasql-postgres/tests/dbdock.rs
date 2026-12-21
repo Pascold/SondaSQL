@@ -1712,3 +1712,83 @@ async fn structures_compare_and_align() {
     );
     run_script(c.as_mut(), "DROP SCHEMA sondasql_compare CASCADE").await;
 }
+
+#[tokio::test]
+#[ignore = "needs the DBDock PostgreSQL database"]
+async fn transactions_survive_errors_and_stay_in_their_database() {
+    let (target, mut c) = connect().await;
+    let mut other = PostgresDriver
+        .connect(&params(&target))
+        .await
+        .expect("connect");
+    let db = target.database.clone();
+    run_script(
+        c.as_mut(),
+        "DROP TABLE IF EXISTS sondasql_tx; DROP TABLE IF EXISTS sondasql_tx_ddl;
+         CREATE TABLE sondasql_tx (id int PRIMARY KEY);",
+    )
+    .await;
+    let count = "SELECT count(*) FROM sondasql_tx";
+    assert_eq!(c.transaction(), None);
+    c.execute("BEGIN", 0).await.unwrap();
+    let open = c.transaction().expect("open");
+    c.execute("INSERT INTO sondasql_tx VALUES (1)", 0)
+        .await
+        .unwrap();
+    // Errors cost only their statement: a duplicate, a syntax error and a
+    // failed read of the structure.
+    assert!(c
+        .execute("INSERT INTO sondasql_tx VALUES (1)", 0)
+        .await
+        .is_err());
+    assert!(c.execute("SELEC 1", 0).await.is_err());
+    assert!(c
+        .create_statement(&db, "no_such_view", ObjectKind::View)
+        .await
+        .is_err());
+    c.execute("INSERT INTO sondasql_tx VALUES (2)", 0)
+        .await
+        .expect("the transaction goes on after errors");
+    assert_eq!(c.transaction(), Some(open));
+    assert_eq!(int(&rows(c.as_mut(), count).await[0][0]), 2);
+    assert_eq!(int(&rows(other.as_mut(), count).await[0][0]), 0);
+    // Savepoints of the user work as they should.
+    c.execute("SAVEPOINT mine", 0).await.unwrap();
+    c.execute("INSERT INTO sondasql_tx VALUES (3)", 0)
+        .await
+        .unwrap();
+    c.execute("ROLLBACK TO SAVEPOINT mine", 0).await.unwrap();
+    c.execute("RELEASE SAVEPOINT mine", 0).await.unwrap();
+    assert_eq!(int(&rows(c.as_mut(), count).await[0][0]), 2);
+    // Edits as the worker runs them in a transaction.
+    for sql in [
+        "SAVEPOINT sondasql_edits",
+        "UPDATE sondasql_tx SET id = 20 WHERE id = 2",
+        "ROLLBACK TO SAVEPOINT sondasql_edits",
+        "RELEASE SAVEPOINT sondasql_edits",
+    ] {
+        c.execute(sql, 0)
+            .await
+            .unwrap_or_else(|e| panic!("{sql}: {e}"));
+    }
+    assert_eq!(c.transaction(), Some(open));
+    // Another database is out of reach, another schema is not.
+    let error = c.use_database("postgres").await.unwrap_err().to_string();
+    assert!(error.contains("transaction is open"), "{error}");
+    c.use_database(&format!("{db}.public")).await.unwrap();
+    c.execute("COMMIT", 0).await.unwrap();
+    assert_eq!(c.transaction(), None);
+    assert_eq!(int(&rows(other.as_mut(), count).await[0][0]), 2);
+    // DDL is part of a transaction in PostgreSQL.
+    c.execute("BEGIN", 0).await.unwrap();
+    assert_ne!(c.transaction(), Some(open));
+    c.execute("CREATE TABLE sondasql_tx_ddl (id int)", 0)
+        .await
+        .unwrap();
+    c.execute("ROLLBACK", 0).await.unwrap();
+    assert!(c.execute("SELECT * FROM sondasql_tx_ddl", 0).await.is_err());
+    // Outside of a transaction nothing is guarded.
+    c.execute("DROP TABLE sondasql_tx", 0).await.unwrap();
+    c.close().await.unwrap();
+    other.close().await.unwrap();
+}
