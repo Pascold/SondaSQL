@@ -264,7 +264,7 @@ export const useQueries = create<QueryStore>((set, get) => {
       const tab = get().tabs[id];
       if (!tab?.run?.running) return false;
       patch(id, { run: { ...tab.run, cancelRequested: true } });
-      sendToWorker({ type: "cancel", conn: tab.conn }).catch(showError);
+      sendToWorker({ type: "cancel", conn: tab.conn, request: tab.run.request }).catch(showError);
       return true;
     },
 
@@ -284,7 +284,7 @@ export const useQueries = create<QueryStore>((set, get) => {
     close(id) {
       const tab = get().tabs[id];
       if (!tab) return;
-      if (tab.run?.running) sendToWorker({ type: "cancel", conn: tab.conn }).catch(() => {});
+      if (tab.run?.running) sendToWorker({ type: "cancel", conn: tab.conn, request: tab.run.request }).catch(() => {});
       useData.getState().closeOwned(id);
       release(tab.run);
       set((s) => {

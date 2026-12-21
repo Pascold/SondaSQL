@@ -41,7 +41,7 @@ export function TransactionButtons({ conn }: { conn: ConnId }) {
           <span className="hidden @min-[1400px]:inline">{t(state.manual ? "transaction.manual" : "transaction.auto")}</span>
         </Button>
       </Hint>
-      {(state.manual || state.open) && (
+      {(state.manual || state.open || state.autocommitOff) && (
         <>
           <Hint label={withKeys(t("transaction.commit_hint"), keys("transaction.commit"))}>
             <Button

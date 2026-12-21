@@ -13,6 +13,12 @@ pub trait Dialect: Send + Sync {
     /// `value` as an SQL literal.
     fn literal(&self, value: &Value) -> String;
 
+    /// The end of a `SELECT` that keeps others from changing its rows until
+    /// the transaction ends.
+    fn lock_rows(&self) -> &'static str {
+        " FOR UPDATE"
+    }
+
     /// `name` in `database` (a namespace where databases have schemas),
     /// quoted for a statement.
     fn qualify(&self, database: &str, name: &str) -> String {
@@ -342,6 +348,18 @@ pub enum RowEdit {
     },
 }
 
+/// The cells an update changes, as they were loaded. They are read again
+/// before the update runs: if someone else changed them meanwhile, saving
+/// would undo that unseen.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct EditCheck {
+    /// The statement it is for, counted from 0.
+    pub index: usize,
+    /// Reads the cells and locks their row.
+    pub sql: String,
+    pub values: Vec<Value>,
+}
+
 /// The statement for `edit` on `database`.`table`.
 pub fn statement(dialect: &dyn Dialect, database: &str, table: &str, edit: &RowEdit) -> String {
     let target = dialect.qualify(database, table);
@@ -638,6 +656,88 @@ impl Edits {
             edits.push(RowEdit::Insert { values });
         }
         Ok(edits)
+    }
+}
+
+impl Edits {
+    /// The checks for the updates of [`Edits::row_edits`], with the same
+    /// numbers. Cells in `unsure` are left out: their shown values were
+    /// typed and saved, and the server may write them in another way.
+    pub fn checks(
+        &self,
+        result: &ResultSet,
+        key: &[String],
+        unsure: &BTreeSet<(usize, usize)>,
+        dialect: &dyn Dialect,
+        database: &str,
+        table: &str,
+    ) -> Vec<EditCheck> {
+        let position = |name: &String| result.columns.iter().position(|c| c.name == *name);
+        let Some(key) = key.iter().map(position).collect::<Option<Vec<usize>>>() else {
+            return Vec::new();
+        };
+        let mut rows: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for &(row, column) in self.changed.keys() {
+            if !self.deleted.contains(&row) {
+                rows.entry(row).or_default().push(column);
+            }
+        }
+        // The deletions come before the updates.
+        let first = self.deleted.len();
+        let named = |row: usize, column: usize| {
+            let name = result.columns[column].name.clone();
+            (name, result.rows[row][column].clone())
+        };
+        rows.into_iter()
+            .enumerate()
+            .filter_map(|(number, (row, columns))| {
+                let cells: Vec<(String, Value)> = columns
+                    .into_iter()
+                    .filter(|column| !unsure.contains(&(row, *column)))
+                    .map(|column| named(row, column))
+                    .collect();
+                if cells.is_empty() {
+                    return None;
+                }
+                let names: Vec<String> = cells
+                    .iter()
+                    .map(|(name, _)| dialect.quote_identifier(name))
+                    .collect();
+                let found: Vec<(String, Value)> = key.iter().map(|&k| named(row, k)).collect();
+                Some(EditCheck {
+                    index: first + number,
+                    sql: format!(
+                        "SELECT {} FROM {} WHERE {}{}",
+                        names.join(", "),
+                        dialect.qualify(database, table),
+                        condition(dialect, &found),
+                        dialect.lock_rows()
+                    ),
+                    values: cells.into_iter().map(|(_, value)| value).collect(),
+                })
+            })
+            .collect()
+    }
+
+    /// Where the cells of `unsure` and those saved now are after
+    /// [`Edits::apply`], for a result of `rows` rows and `columns` columns.
+    pub fn unsure_after(
+        &self,
+        unsure: &BTreeSet<(usize, usize)>,
+        rows: usize,
+        columns: usize,
+    ) -> BTreeSet<(usize, usize)> {
+        let moved = |row: usize| row - self.deleted.range(..row).count();
+        let kept = rows - self.deleted.len();
+        unsure
+            .iter()
+            .chain(self.changed.keys())
+            .filter(|(row, _)| !self.deleted.contains(row))
+            .map(|&(row, column)| (moved(row), column))
+            .chain(
+                (0..self.inserted.len()).flat_map(|new| (0..columns).map(move |c| (kept + new, c))),
+            )
+            .collect()
     }
 }
 
@@ -1005,6 +1105,20 @@ mod tests {
         assert_eq!(
             edits.row_edits(&result, &["nope".to_owned()]).unwrap_err(),
             "nope"
+        );
+    }
+
+    #[test]
+    fn unsure_cells_move_with_their_rows() {
+        let edits = Edits {
+            changed: BTreeMap::from([((3, 1), Value::Null), ((0, 0), Value::Null)]),
+            deleted: BTreeSet::from([0, 1]),
+            inserted: vec![vec![None, None]],
+        };
+        // Rows 0 and 1 go, 2 and 3 become 0 and 1, the new one is 2.
+        assert_eq!(
+            edits.unsure_after(&BTreeSet::from([(1, 0), (2, 0)]), 4, 2),
+            BTreeSet::from([(0, 0), (1, 1), (2, 0), (2, 1)])
         );
     }
 

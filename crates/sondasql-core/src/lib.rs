@@ -690,6 +690,12 @@ pub trait Connection: Send {
         None
     }
 
+    /// The server commits every statement by itself; false after
+    /// `SET autocommit = 0` in MariaDB and MySQL.
+    fn autocommit(&self) -> bool {
+        true
+    }
+
     /// Starts a transaction that only reads and sees `database` as it is
     /// now, for an export: what others change meanwhile does not show.
     fn begin_snapshot<'a>(&'a mut self, _database: &'a str) -> BoxFuture<'a, Result<(), Error>> {

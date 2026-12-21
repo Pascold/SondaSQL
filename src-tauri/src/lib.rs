@@ -105,6 +105,7 @@ pub fn run() {
             results::edit_discard,
             results::edit_commit,
             results::edit_preview,
+            results::edit_save,
             queries::run_query,
             exports::export_objects,
             exports::cancel_export,

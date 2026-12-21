@@ -2,13 +2,13 @@
 //! rows, too many to send to the web view at once. The web view gets a
 //! description of each result and asks for the rows it shows.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 use sondasql_core::edit::{primary_key, statement, Edits, Shown};
 use sondasql_core::export::{self, ExportOptions};
-use sondasql_core::worker::{ConnId, Event, RequestId};
+use sondasql_core::worker::{Command, ConnId, Event, RequestId};
 use sondasql_core::{clipboard, summary, Column, ResultSet, TableStructure, Value};
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -23,6 +23,9 @@ struct Kept {
     rows: ResultSet,
     /// Changes typed in the Data tab that are not saved yet.
     edits: Edits,
+    /// Cells of a query result that were typed and saved: the server may
+    /// write them in another way than they are shown.
+    unsure: BTreeSet<(usize, usize)>,
 }
 
 /// The results the web view shows. It releases them when it no longer
@@ -47,6 +50,7 @@ impl ResultStore {
                 conn,
                 rows,
                 edits: Edits::default(),
+                unsure: BTreeSet::new(),
             },
         );
         id
@@ -65,6 +69,7 @@ impl ResultStore {
                 conn,
                 rows,
                 edits: Edits::default(),
+                unsure: BTreeSet::new(),
             },
         );
         info
@@ -610,6 +615,9 @@ pub fn edit_toggle_delete(
 #[tauri::command]
 pub fn edit_commit(store: State<'_, ResultStore>, id: ResultId) -> Result<ResultInfo, String> {
     store.with_kept(id, |kept| {
+        kept.unsure =
+            kept.edits
+                .unsure_after(&kept.unsure, kept.rows.rows.len(), kept.rows.columns.len());
         kept.edits.apply(&mut kept.rows);
         ResultInfo::of(id, &kept.rows)
     })
@@ -661,6 +669,56 @@ pub fn edit_preview(
                 .map(|edit| statement(driver.dialect(), &database, &table, edit))
                 .collect()
         })
+}
+
+/// Runs the statements of the changes, as [`edit_preview`] shows them,
+/// after checking that nobody else changed the cells meanwhile. The answer
+/// is the worker event of the edits. `run_in` is the database they run in.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub fn edit_save(
+    store: State<'_, ResultStore>,
+    worker: State<'_, crate::worker::WorkerState>,
+    state: State<'_, crate::commands::AppState>,
+    id: ResultId,
+    conn: ConnId,
+    request: RequestId,
+    run_in: Option<String>,
+    database: String,
+    table: String,
+    driver: String,
+    key: Vec<String>,
+) -> Result<(), String> {
+    let dialect = crate::drivers::registry()
+        .find(&driver)
+        .ok_or_else(|| format!("unknown database type {driver}"))?
+        .dialect();
+    let (edits, checks) = store.with_kept(id, |kept| {
+        let edits = kept.edits.row_edits(&kept.rows, &key);
+        let checks = kept
+            .edits
+            .checks(&kept.rows, &key, &kept.unsure, dialect, &database, &table);
+        (edits, checks)
+    })?;
+    let command = Command::ApplyEdits {
+        conn,
+        request,
+        database: run_in,
+        statements: edits?
+            .iter()
+            .map(|edit| statement(dialect, &database, &table, edit))
+            .collect(),
+        checks,
+    };
+    if worker.send(command) {
+        Ok(())
+    } else {
+        Err(crate::commands::text_with(
+            state.language(),
+            "status.worker_missing",
+            &[],
+        ))
+    }
 }
 
 /// What to copy from a result.
@@ -1309,6 +1367,7 @@ mod tests {
             conn: 1,
             rows: result(),
             edits: Edits::default(),
+            unsure: BTreeSet::new(),
         }
     }
 

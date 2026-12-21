@@ -21,6 +21,7 @@ use tokio::task::JoinSet;
 use crate::csv_import::{self, CsvImport};
 use crate::drivers::Drivers;
 use crate::dump::{self, ExportError, ExportJob, ExportProgress, ExportSummary};
+use crate::edit::EditCheck;
 use crate::import::{self, ImportError, ImportIssue, ImportOptions, ImportProgress, ImportSummary};
 use crate::secrets::SecretStore;
 use crate::ssh::{HostKey, Tunnel};
@@ -150,11 +151,18 @@ pub enum Command {
         #[serde(default)]
         database: Option<String>,
         statements: Vec<String>,
+        /// What the changed cells must still hold, see [`EditCheck`].
+        #[serde(default)]
+        checks: Vec<EditCheck>,
     },
     /// Stops the statement the connection runs and skips the rest of the
-    /// running [`Command::Execute`].
+    /// running [`Command::Execute`]. With `request` it stops only that
+    /// command, or skips it if it still waits: another one that runs now,
+    /// such as the query of another tab, goes on.
     Cancel {
         conn: ConnId,
+        #[serde(default)]
+        request: Option<RequestId>,
     },
     /// Writes whole tables or a database to the file `path`, over a
     /// connection of its own, so the connection `conn` stays free.
@@ -275,6 +283,12 @@ pub enum Event {
         conn: ConnId,
         committed: bool,
     },
+    /// The session stopped or started to commit every statement by itself
+    /// (`SET autocommit`).
+    Autocommit {
+        conn: ConnId,
+        on: bool,
+    },
     /// The connection broke while a transaction was open: the server rolled
     /// it back. Statements that were to run in it did not run.
     TransactionLost {
@@ -373,7 +387,7 @@ impl Event {
                 Err(EditError::Statement { message, .. } | EditError::Other(message)) => {
                     tell(message);
                 }
-                Err(EditError::RowCount { .. }) | Ok(_) => {}
+                Err(EditError::RowCount { .. } | EditError::Changed { .. }) | Ok(_) => {}
             },
             Self::Imported { result, .. } => {
                 if let Err(issue) = result {
@@ -385,6 +399,7 @@ impl Event {
             | Self::Transaction { .. }
             | Self::TransactionClosed { .. }
             | Self::TransactionLost { .. }
+            | Self::Autocommit { .. }
             | Self::Executed { .. }
             | Self::ExportProgress { .. }
             | Self::ImportProgress { .. } => {}
@@ -402,6 +417,13 @@ pub enum EditError {
     /// A statement changed another number of rows than one, for example
     /// because someone else changed or deleted the row meanwhile.
     RowCount { index: usize, rows: u64 },
+    /// Someone else changed `column` of the row since it was loaded; it is
+    /// `now` (`None` for NULL).
+    Changed {
+        index: usize,
+        column: String,
+        now: Option<String>,
+    },
     /// Starting, committing or the connection itself failed.
     Other(String),
 }
@@ -438,6 +460,7 @@ enum ConnCommand {
         request: RequestId,
         database: Option<String>,
         statements: Vec<String>,
+        checks: Vec<EditCheck>,
     },
     Execute {
         request: RequestId,
@@ -465,6 +488,20 @@ impl ConnCommand {
             Self::ApplyEdits { .. } => "apply edits",
             Self::Execute { .. } => "execute",
             Self::EndTransaction { .. } => "end transaction",
+        }
+    }
+
+    fn request(&self) -> RequestId {
+        match self {
+            Self::ListDatabases { request }
+            | Self::ListObjects { request, .. }
+            | Self::ListSchemas { request, .. }
+            | Self::SelectPage { request, .. }
+            | Self::LoadStructure { request, .. }
+            | Self::LoadCompletions { request, .. }
+            | Self::ApplyEdits { request, .. }
+            | Self::Execute { request, .. }
+            | Self::EndTransaction { request, .. } => *request,
         }
     }
 
@@ -595,6 +632,12 @@ struct Link {
     cancelled: AtomicBool,
     /// Number of the command the connection runs (0 when idle).
     busy: AtomicU64,
+    /// The request of that command, for a cancel meant only for it.
+    running: std::sync::Mutex<Option<RequestId>>,
+    /// Cancelled requests that did not run yet.
+    skipped: std::sync::Mutex<std::collections::HashSet<RequestId>>,
+    /// The last request that was cancelled while it ran.
+    stopped: std::sync::Mutex<Option<RequestId>>,
     /// Cancels on their way to the server. The next command waits for
     /// them: a cancel that arrives late would stop it instead.
     cancels: std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>,
@@ -806,6 +849,9 @@ const SLOW_NOTE: Duration = Duration::from_secs(10);
 /// How long a ping of an idle connection may take.
 const PING_LIMIT: Duration = Duration::from_secs(15);
 
+/// Why a command that was cancelled before it ran has no answer.
+const CANCELLED: &str = "cancelled";
+
 const TIMED_OUT: &str = "the server did not answer in time; the connection was opened again";
 
 const GIVEN_UP: &str = "cancelled; the connection was opened again";
@@ -1016,6 +1062,7 @@ async fn dispatch(
                 request,
                 database,
                 statements,
+                checks,
             } => {
                 if !queue(
                     &connections,
@@ -1024,6 +1071,7 @@ async fn dispatch(
                         request,
                         database,
                         statements,
+                        checks,
                     },
                 ) {
                     emitter.emit(Event::EditsApplied {
@@ -1056,10 +1104,23 @@ async fn dispatch(
                     });
                 }
             }
-            Command::Cancel { conn } => {
+            Command::Cancel { conn, request } => {
                 if let Some(handle) = connections.get(&conn) {
                     let link = &handle.link;
-                    link.cancelled.store(true, Ordering::SeqCst);
+                    match request {
+                        None => link.cancelled.store(true, Ordering::SeqCst),
+                        Some(request) => {
+                            // Noted first: if the command starts right now, it
+                            // finds the note, or this finds it running.
+                            lock(&link.skipped).insert(request);
+                            if *lock(&link.running) != Some(request)
+                                || !lock(&link.skipped).remove(&request)
+                            {
+                                continue;
+                            }
+                            *lock(&link.stopped) = Some(request);
+                        }
+                    }
                     let server_id = link.server_id.load(Ordering::SeqCst);
                     if server_id != 0 {
                         let task = tokio::spawn(cancel(
@@ -1262,6 +1323,7 @@ async fn run_connection(
     // A transaction is open, and what the user interface was told of it.
     let mut in_transaction = false;
     let mut shown = (false, 0);
+    let mut autocommit = true;
     // The last command reported a broken connection.
     let broken = Arc::new(AtomicBool::new(false));
     let watched = {
@@ -1342,6 +1404,15 @@ async fn run_connection(
                 tracing::warn!(conn, "a cancel did not end in time");
             }
         }
+        *lock(&link.running) = Some(work.request());
+        if lock(&link.skipped).remove(&work.request()) {
+            *lock(&link.running) = None;
+            for event in work.failed(conn, CANCELLED, true) {
+                emitter.emit(event);
+            }
+            report(conn, &link, &emitter, in_transaction, &mut shown);
+            continue;
+        }
         tracing::debug!(conn, command = name, "started");
         let started = Instant::now();
         link.busy.store(number, Ordering::SeqCst);
@@ -1415,6 +1486,7 @@ async fn run_connection(
             break stop;
         };
         link.busy.store(0, Ordering::SeqCst);
+        *lock(&link.running) = None;
         last_used = Instant::now();
         match stop {
             None => tracing::debug!(
@@ -1450,7 +1522,16 @@ async fn run_connection(
                 link.server_id.store(0, Ordering::SeqCst);
                 drop(connection.take());
             }
-            Some(open) => in_transaction = open.transaction().is_some(),
+            Some(open) => {
+                in_transaction = open.transaction().is_some();
+                if open.autocommit() != autocommit {
+                    autocommit = open.autocommit();
+                    emitter.emit(Event::Autocommit {
+                        conn,
+                        on: autocommit,
+                    });
+                }
+            }
             None => {}
         }
         report(conn, &link, &emitter, in_transaction, &mut shown);
@@ -1576,11 +1657,16 @@ async fn perform(
                 query.key = page_key(connection, &query).await;
             }
             let started = Instant::now();
-            let result = connection
-                .select_page(&query)
-                .await
-                .map(|page| (page, started.elapsed()))
-                .map_err(|e| e.to_string());
+            // The cancel may have stopped reading the key instead.
+            let result = if *lock(&link.stopped) == Some(*request) {
+                Err(CANCELLED.to_owned())
+            } else {
+                connection
+                    .select_page(&query)
+                    .await
+                    .map(|page| (page, started.elapsed()))
+                    .map_err(|e| e.to_string())
+            };
             emitter.emit(Event::Page {
                 conn,
                 request: *request,
@@ -1603,6 +1689,7 @@ async fn perform(
             request,
             database,
             statements,
+            checks,
         } => {
             let result = if link.read_only {
                 Err(EditError::Other(READ_ONLY.into()))
@@ -1617,7 +1704,7 @@ async fn perform(
                         log.write(sql);
                     }
                 }
-                apply_edits(connection, statements, link).await
+                apply_edits(connection, statements, checks, link).await
             };
             emitter.emit(Event::EditsApplied {
                 conn,
@@ -1709,18 +1796,22 @@ async fn page_key(connection: &mut dyn Connection, query: &PageQuery) -> Vec<Str
 const EDITS: &str = "sondasql_edits";
 
 /// Runs `statements` in a transaction; each must change exactly one row.
-/// In manual commit mode, or with a transaction open, they join it after
+/// In manual commit mode, without autocommit or with a transaction open, they join it after
 /// a savepoint instead: a failure rolls back to it, and a success stays
 /// in the transaction until it is committed.
 async fn apply_edits(
     connection: &mut dyn Connection,
     statements: &[String],
+    checks: &[EditCheck],
     link: &Link,
 ) -> Result<usize, EditError> {
     let other = |e: crate::Error| EditError::Other(e.to_string());
-    let joined = link.manual.load(Ordering::SeqCst) || connection.transaction().is_some();
+    let joined = link.manual.load(Ordering::SeqCst)
+        || !connection.autocommit()
+        || connection.transaction().is_some();
     if joined {
-        if connection.transaction().is_none() {
+        let begun = connection.transaction().is_none();
+        if begun {
             connection.execute("BEGIN", 0).await.map_err(other)?;
         }
         let before = connection.transaction();
@@ -1728,7 +1819,14 @@ async fn apply_edits(
             .execute(&format!("SAVEPOINT {EDITS}"), 0)
             .await
             .map_err(other)?;
-        let failure = edit_rows(connection, statements).await;
+        let failure = edit_rows(connection, statements, checks).await;
+        if let (true, Some(failure)) = (begun, &failure) {
+            // Nothing else is in the transaction: it does not stay open.
+            if let Err(error) = connection.execute("ROLLBACK", 0).await {
+                tracing::error!("rolling back the edits failed: {error}");
+            }
+            return Err(failure.clone());
+        }
         let end = match failure {
             None => format!("RELEASE SAVEPOINT {EDITS}"),
             Some(_) => format!("ROLLBACK TO SAVEPOINT {EDITS}"),
@@ -1754,7 +1852,7 @@ async fn apply_edits(
         return Ok(statements.len());
     }
     connection.execute("BEGIN", 0).await.map_err(other)?;
-    if let Some(failure) = edit_rows(connection, statements).await {
+    if let Some(failure) = edit_rows(connection, statements, checks).await {
         if let Err(error) = connection.execute("ROLLBACK", 0).await {
             tracing::error!("rolling back the edits failed: {error}");
         }
@@ -1764,9 +1862,50 @@ async fn apply_edits(
     Ok(statements.len())
 }
 
-/// Runs the statements of edits; the failure of the first that did not
-/// change exactly one row.
-async fn edit_rows(connection: &mut dyn Connection, statements: &[String]) -> Option<EditError> {
+/// Reads the cells of `check` again; the failure if they are not what they
+/// were. A row that is gone is left to its statement, which changes none.
+async fn edit_check(connection: &mut dyn Connection, check: &EditCheck) -> Option<EditError> {
+    let index = check.index;
+    let mut outcomes = match connection.execute(&check.sql, 2).await {
+        Ok(outcomes) => outcomes,
+        Err(error) => {
+            return Some(EditError::Statement {
+                index,
+                message: error.to_string(),
+            })
+        }
+    };
+    let Some(QueryOutcome::Rows { mut rows, .. }) = outcomes.pop() else {
+        return None;
+    };
+    let row = rows.rows.pop()?;
+    let changed = row
+        .iter()
+        .zip(&check.values)
+        .position(|(now, was)| !crate::edit::same(now, was))?;
+    Some(EditError::Changed {
+        index,
+        column: rows.columns.get(changed)?.name.clone(),
+        now: (!row[changed].is_null()).then(|| row[changed].to_cell_text(SHOWN_CHARS)),
+    })
+}
+
+/// How much of a changed value an error shows.
+const SHOWN_CHARS: usize = 80;
+
+/// Runs the statements of edits, after their checks; the failure of the
+/// first that did not change exactly one row.
+async fn edit_rows(
+    connection: &mut dyn Connection,
+    statements: &[String],
+    checks: &[EditCheck],
+) -> Option<EditError> {
+    for check in checks {
+        let failure = edit_check(connection, check).await;
+        if failure.is_some() {
+            return failure;
+        }
+    }
     for (index, sql) in statements.iter().enumerate() {
         let failure = match connection.execute(sql, 0).await {
             Ok(outcomes) => match outcomes.as_slice() {
@@ -1832,6 +1971,11 @@ struct Run<'a> {
 }
 
 impl Run<'_> {
+    /// The run was cancelled, by its request or with whatever runs.
+    fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst) || *lock(&self.link.stopped) == Some(self.request)
+    }
+
     async fn execute(
         &self,
         connection: &mut dyn Connection,
@@ -1847,7 +1991,7 @@ impl Run<'_> {
             }
         }
         for (index, sql) in statements.iter().enumerate() {
-            if stopped || self.cancelled.load(Ordering::SeqCst) {
+            if stopped || self.is_cancelled() {
                 break;
             }
             let started = Instant::now();
@@ -1892,7 +2036,7 @@ impl Run<'_> {
             // (1317 "Query execution was interrupted"). That is the cancel
             // the user asked for, not a mistake in the statement, so it is
             // reported only as the cancel of the whole run.
-            if result.is_err() && self.cancelled.load(Ordering::SeqCst) {
+            if result.is_err() && self.is_cancelled() {
                 break;
             }
             stopped = result.is_err();
@@ -1901,7 +2045,7 @@ impl Run<'_> {
         self.emitter.emit(Event::Executed {
             conn: self.conn,
             request: self.request,
-            cancelled: self.cancelled.load(Ordering::SeqCst),
+            cancelled: self.is_cancelled(),
         });
     }
 
@@ -2565,7 +2709,10 @@ mod tests {
             }
         );
         // Cancelling a connection that is not open does nothing.
-        worker.send(Command::Cancel { conn: 9 });
+        worker.send(Command::Cancel {
+            conn: 9,
+            request: None,
+        });
     }
 
     #[test]
@@ -3139,6 +3286,50 @@ mod tests {
     }
 
     #[test]
+    fn a_cancel_of_one_request_leaves_the_others() {
+        let (worker, opened, seen) = stuck_worker_seeing(crate::SessionSetup::default());
+        execute(&worker, 1, "SELECT interruptible");
+        run_user(&worker, 2, "UPDATE two");
+        run_user(&worker, 3, "UPDATE three");
+        std::thread::sleep(Duration::from_millis(50));
+        // The second waits behind the first: it is skipped, and the first
+        // goes on.
+        let cancel = |request| {
+            worker.send(Command::Cancel {
+                conn: 1,
+                request: Some(request),
+            });
+        };
+        cancel(2);
+        cancel(99);
+        assert!(worker
+            .events
+            .as_ref()
+            .unwrap()
+            .recv_timeout(Duration::from_millis(150))
+            .is_err());
+        cancel(1);
+        let ended = |request, cancelled| Event::Executed {
+            conn: 1,
+            request,
+            cancelled,
+        };
+        assert_eq!(worker.wait(), ended(1, true));
+        assert_eq!(worker.wait(), ended(2, true));
+        assert!(matches!(
+            worker.wait(),
+            Event::Statement {
+                request: 3,
+                result: Ok(_),
+                ..
+            }
+        ));
+        assert_eq!(worker.wait(), ended(3, false));
+        assert_eq!(seen_since(&seen, 1), ["1: UPDATE three"]);
+        assert_eq!(opened.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
     fn own_messages_are_translated() {
         use crate::config::Language;
         use crate::i18n::message;
@@ -3316,6 +3507,7 @@ mod tests {
             request: 1,
             database: None,
             statements: vec!["UPDATE one 1".into()],
+            checks: Vec::new(),
         });
         assert!(matches!(
             worker.wait(),
@@ -3344,6 +3536,7 @@ mod tests {
             request: 2,
             database: None,
             statements: vec!["UPDATE one 2".into(), "UPDATE none".into()],
+            checks: Vec::new(),
         });
         assert!(matches!(
             worker.wait(),
@@ -3376,6 +3569,16 @@ mod tests {
             }
         ));
         assert_eq!(seen_since(&seen, 9), ["1: ROLLBACK"]);
+        // A failure of the first edits leaves no empty transaction open.
+        worker.send(Command::ApplyEdits {
+            conn: 1,
+            request: 4,
+            database: None,
+            statements: vec!["UPDATE none".into()],
+            checks: Vec::new(),
+        });
+        while !matches!(worker.wait(), Event::EditsApplied { result: Err(_), .. }) {}
+        assert_eq!(seen_since(&seen, 13), ["1: ROLLBACK"]);
     }
 
     #[test]
@@ -3506,7 +3709,10 @@ mod tests {
         execute(&worker, 1, "SELECT hang");
         // Wait until the connection runs the statement.
         std::thread::sleep(Duration::from_millis(100));
-        worker.send(Command::Cancel { conn: 1 });
+        worker.send(Command::Cancel {
+            conn: 1,
+            request: None,
+        });
         assert_eq!(
             worker.wait(),
             Event::Executed {
@@ -3601,6 +3807,7 @@ mod tests {
             request: 2,
             database: None,
             statements: vec!["UPDATE t SET a = 1 LIMIT 1".into()],
+            checks: Vec::new(),
         });
         assert!(matches!(
             worker.wait(),
@@ -3698,7 +3905,10 @@ mod tests {
             }
         ));
         std::thread::sleep(Duration::from_millis(100));
-        worker.send(Command::Cancel { conn: 1 });
+        worker.send(Command::Cancel {
+            conn: 1,
+            request: None,
+        });
         // No error for the interrupted statement, and the rest is skipped.
         assert_eq!(
             worker.wait(),
@@ -3727,7 +3937,10 @@ mod tests {
         execute(&worker, 1, "SELECT 1");
         assert!(matches!(worker.wait(), Event::Statement { .. }));
         assert!(matches!(worker.wait(), Event::Executed { .. }));
-        worker.send(Command::Cancel { conn: 1 });
+        worker.send(Command::Cancel {
+            conn: 1,
+            request: None,
+        });
         std::thread::sleep(CANCEL_GRACE + Duration::from_millis(200));
         execute(&worker, 2, "SELECT 2");
         assert!(matches!(

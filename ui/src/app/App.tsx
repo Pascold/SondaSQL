@@ -361,7 +361,10 @@ function Shell({ startup }: { startup: Startup }) {
       "query.run_selection": () => queryTab && useQueries.getState().run(queryTab, "selection"),
       "query.run_current": () => queryTab && useQueries.getState().run(queryTab, "current"),
       "query.explain": () => queryTab && useQueries.getState().run(queryTab, "explain"),
-      "query.cancel": () => queryTab && useQueries.getState().cancel(queryTab),
+      "query.cancel": () => {
+        if (queryTab) useQueries.getState().cancel(queryTab);
+        else if (dataTab) useData.getState().stop(dataTab);
+      },
       // The transaction of the connection of the selected node or tab.
       "transaction.toggle": () => {
         if (!currentConnection || currentConnection.session.read_only) return;

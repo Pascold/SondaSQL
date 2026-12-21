@@ -255,6 +255,18 @@ export const resultsApi = {
   duplicate: (id: ResultId, rows: number[], skip: number[]) => invoke<EditsSummary>("edit_duplicate", { id, rows, skip }),
   preview: (id: ResultId, database: string, table: string, driver: string, key: string[]) =>
     invoke<string[]>("edit_preview", { id, database, table, driver, key }),
+  /** Runs the statements of the preview; the answer comes as the worker
+   *  event `editsApplied`. `runIn` is the database they run in. */
+  save: (args: {
+    id: ResultId;
+    conn: number;
+    request: number;
+    runIn: string | null;
+    database: string;
+    table: string;
+    driver: string;
+    key: string[];
+  }) => invoke<void>("edit_save", args),
 
   /** The answer comes as the worker event `structure`. */
   loadStructure: (conn: number, request: number, database: string, name: string, kind: string) =>

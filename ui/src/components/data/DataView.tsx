@@ -1,4 +1,4 @@
-import { ChevronLeft, ChevronRight, ChevronsLeft, CircleCheck, Download, KeyRound, ListFilter, Loader2, Plus, Table2, TableProperties, Trash2, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, ChevronsLeft, CircleCheck, Download, KeyRound, ListFilter, Loader2, Plus, Square, Table2, TableProperties, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { ResultGrid, type GridEditing } from "@/components/grid/ResultGrid";
@@ -25,6 +25,7 @@ interface Props {
 /** The rows of a table or view, page by page, with sorting and a `WHERE`
  *  filter; tables with a primary key can be edited. */
 export function DataView({ tab, node }: Props) {
+  const { t } = useI18n();
   const view = useData((s) => s.views[tab]);
   const driver = useConnections((s) => connectionOf(s.list, node.conn)?.session.driver);
   const readOnly = useConnections((s) => connectionOf(s.list, node.conn)?.session.read_only ?? false);
@@ -88,13 +89,48 @@ export function DataView({ tab, node }: Props) {
           />
         )}
         {view.loading !== null && !page && (
-          <div className="grid h-full place-items-center">
+          <div className="flex h-full flex-col items-center justify-center gap-3">
             <Loader2 className="size-5 animate-spin text-muted-foreground" />
+            <StopLoading key={view.loading} tab={tab} view={view} label />
+          </div>
+        )}
+        {view.stopped && (
+          <div className="flex h-full flex-col items-center justify-center gap-3 text-sm text-muted-foreground">
+            {t("data.stopped")}
+            <Button size="sm" variant="outline" onClick={() => useData.getState().reload(tab)}>
+              {t("data.load_again")}
+            </Button>
           </div>
         )}
       </div>
       <PreviewDialog tab={tab} view={view} />
     </div>
+  );
+}
+
+/** Stops a page that takes long. It shows after a moment, so pages that
+ *  come at once do not flicker. */
+function StopLoading({ tab, view, label }: { tab: string; view: DataState; label?: boolean }) {
+  const { t } = useI18n();
+  const [shown, setShown] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setShown(true), 500);
+    return () => clearTimeout(timer);
+  }, []);
+  const text = view.stopping ? t("query.cancelling") : `${t("data.stop")} (Esc)`;
+  return (
+    <Button
+      size="sm"
+      variant={label ? "outline" : "ghost"}
+      className={cn("h-7 gap-1.5 px-2", !shown && "invisible")}
+      title={text}
+      aria-label={text}
+      disabled={view.stopping}
+      onClick={() => useData.getState().stop(tab)}
+    >
+      <Square className="size-3.5" />
+      {label && text}
+    </Button>
   );
 }
 
@@ -262,7 +298,12 @@ function Toolbar(props: {
           </span>
         </span>
       )}
-      {view.loading !== null && page && <Loader2 className="size-3.5 animate-spin text-muted-foreground" />}
+      {view.loading !== null && page && (
+        <>
+          <Loader2 className="size-3.5 shrink-0 animate-spin text-muted-foreground" />
+          <StopLoading key={view.loading} tab={tab} view={view} />
+        </>
+      )}
 
       <RecordToggle record={props.record} onRecord={props.onRecord} />
       <Tooltip>
@@ -416,6 +457,12 @@ function saveErrorText(error: SaveError, { t, tf }: I18n): string {
         rows: e.detail.rows,
         refresh: keysLabel(useKeymap.getState().keymap.refresh) || t("shortcuts.none"),
       });
+      if (e.kind === "changed") return tf("edit.changed", {
+        number: e.detail.index + 1,
+        column: e.detail.column,
+        now: e.detail.now ?? "NULL",
+        refresh: keysLabel(useKeymap.getState().keymap.refresh) || t("shortcuts.none"),
+      });
       return tf("edit.failed", { message: e.detail });
     }
   }
@@ -430,7 +477,7 @@ export function PreviewDialog({ tab, view }: { tab: string; view: DataState }) {
   // In manual commit mode, or with a transaction open, they join it.
   const joins = useTransactions((s) => {
     const state = transactionOf(s.states, view.conn);
-    return state.manual || state.open;
+    return state.manual || state.open || state.autocommitOff;
   });
   return (
     <Dialog open={statements !== null} onOpenChange={(open) => !open && useData.getState().closePreview(tab)}>

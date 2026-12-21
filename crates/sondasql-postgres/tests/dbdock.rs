@@ -1961,3 +1961,62 @@ async fn exports_read_every_row_once_from_one_moment() {
     assert_eq!(int(&rows(c.as_mut(), seen).await[0][0]), 0);
     run_script(other.as_mut(), "DROP TABLE sondasql_chunks;").await;
 }
+
+/// The cells of a row read the same twice, whatever their type, so saving
+/// finds a change only where there is one.
+#[tokio::test]
+#[ignore = "needs the DBDock PostgreSQL database"]
+async fn checks_of_edits_read_what_the_page_showed() {
+    use std::collections::BTreeSet;
+
+    use sondasql_core::edit::{same, Edits};
+    let (target, mut c) = connect().await;
+    run_script(
+        c.as_mut(),
+        "DROP TABLE IF EXISTS sondasql_care;
+         CREATE TABLE sondasql_care (id int PRIMARY KEY, c char(5), f real, d double precision,
+           j json, jb jsonb, x xml, p point, t timestamptz, b bytea, o boolean, a int[], m money, i interval);
+         INSERT INTO sondasql_care VALUES (1, 'ab', 0.1, 'NaN', '{\"a\":  1}', '{\"a\": 1}', '<a/>',
+           '(1,2)', now(), '\\x00ff', true, '{1,2}', 3, '1 day');",
+    )
+    .await;
+    let namespace = format!("{}.public", target.database);
+    let page = c
+        .select_page(&PageQuery {
+            database: namespace.clone(),
+            table: "sondasql_care".into(),
+            filter: None,
+            order: None,
+            key: vec!["id".into()],
+            offset: 0,
+            limit: 10,
+        })
+        .await
+        .unwrap()
+        .rows;
+    let mut edits = Edits::default();
+    for column in 1..page.columns.len() {
+        edits.set(&page, 0, column, Some(Value::Null));
+    }
+    let checks = edits.checks(
+        &page,
+        &["id".into()],
+        &BTreeSet::new(),
+        PostgresDriver.dialect(),
+        &namespace,
+        "sondasql_care",
+    );
+    assert_eq!(checks.len(), 1);
+    c.execute("BEGIN", 0).await.unwrap();
+    let now = rows(c.as_mut(), &checks[0].sql).await;
+    assert_eq!(now[0].len(), 13);
+    for (k, (now, was)) in now[0].iter().zip(&checks[0].values).enumerate() {
+        assert!(
+            same(now, was),
+            "{}: {now:?} {was:?}",
+            page.columns[k + 1].name
+        );
+    }
+    c.execute("ROLLBACK", 0).await.unwrap();
+    run_script(c.as_mut(), "DROP TABLE sondasql_care;").await;
+}

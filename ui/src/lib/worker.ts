@@ -69,6 +69,8 @@ export type WorkerEvent =
   | { type: "transaction"; conn: ConnId; open: boolean; changes: number }
   /** The server ended a transaction with changes by itself. */
   | { type: "transactionClosed"; conn: ConnId; committed: boolean }
+  /** The session stopped or started to commit by itself. */
+  | { type: "autocommit"; conn: ConnId; on: boolean }
   /** The connection broke in a transaction; the server rolled it back. */
   | { type: "transactionLost"; conn: ConnId }
   | { type: "transactionEnded"; conn: ConnId; request: RequestId; commit: boolean; result: Result<null> }
@@ -123,6 +125,8 @@ export interface ImportSummary {
 export type EditError =
   | { kind: "statement"; detail: { index: number; message: string } }
   | { kind: "rowCount"; detail: { index: number; rows: number } }
+  /** Someone else changed the cell since it was loaded; `null` is NULL. */
+  | { kind: "changed"; detail: { index: number; column: string; now: string | null } }
   | { kind: "other"; detail: string };
 
 export interface SortOrder {
@@ -149,10 +153,10 @@ export type WorkerCommand =
   | { type: "listSchemas"; conn: ConnId; request: RequestId; database: string }
   | { type: "selectPage"; conn: ConnId; request: RequestId; query: PageQuery }
   | { type: "loadStructure"; conn: ConnId; request: RequestId; database: string; name: string; kind: ObjectKind }
-  | { type: "applyEdits"; conn: ConnId; request: RequestId; database: string | null; statements: string[] }
   | { type: "loadCompletions"; conn: ConnId; request: RequestId; database: string }
   | { type: "execute"; conn: ConnId; request: RequestId; database: string | null; statements: string[]; maxRows: number }
-  | { type: "cancel"; conn: ConnId }
+  /** With `request` only that command stops, not another that runs now. */
+  | { type: "cancel"; conn: ConnId; request?: RequestId }
   | { type: "setManualCommit"; conn: ConnId; manual: boolean }
   | { type: "endTransaction"; conn: ConnId; request: RequestId; commit: boolean };
 

@@ -950,7 +950,10 @@ fn query_tabs_get_answers(engine: &str) {
             });
             if slow {
                 std::thread::sleep(Duration::from_millis(100));
-                worker.send(Command::Cancel { conn });
+                worker.send(Command::Cancel {
+                    conn,
+                    request: None,
+                });
             }
         }
         while !pending.is_empty() {
@@ -1036,7 +1039,10 @@ fn late_cancels_stop_nothing(engine: &str) {
         // reaches the server over a connection of its own, while the next
         // statement runs.
         run(round * 2 + 1, "SELECT 1");
-        worker.send(Command::Cancel { conn: 1 });
+        worker.send(Command::Cancel {
+            conn: 1,
+            request: None,
+        });
         run(round * 2 + 2, "SELECT SLEEP(1)");
         loop {
             match next() {
@@ -2790,6 +2796,7 @@ fn commits_by_hand(engine: &str) {
         request: 4,
         database: None,
         statements: vec![format!("UPDATE {table} SET n = 1 WHERE id = 10")],
+        checks: Vec::new(),
     });
     loop {
         if let Event::EditsApplied { result, .. } = next() {
@@ -2955,6 +2962,221 @@ async fn mariadb_follows_autocommit() {
 #[ignore = "needs the DBDock MySQL database"]
 async fn mysql_follows_autocommit() {
     follows_autocommit("mysql").await;
+}
+
+/// Saving from the grid: a cell someone else changed is not overwritten,
+/// and without autocommit the changes wait for a commit.
+fn saves_edits_with_care(engine: &str) {
+    use std::collections::BTreeSet;
+    use std::sync::{mpsc, Arc};
+    use std::time::Duration;
+
+    use sondasql_core::drivers::Drivers;
+    use sondasql_core::edit::{statement, Edits};
+    use sondasql_core::secrets::MemoryStore;
+    use sondasql_core::worker::{Command, EditError, Event, Worker};
+    use sondasql_core::{PageQuery, ResultSet, Value};
+
+    let target = target(engine);
+    let db = target.database.clone();
+    let table = "sondasql_care_test";
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let mut other = runtime.block_on(async {
+        MySqlDriver
+            .connect(&params(&target, TlsMode::Disabled))
+            .await
+            .unwrap_or_else(|e| panic!("{engine}: {e}"))
+    });
+    for sql in [
+        format!("DROP TABLE IF EXISTS {db}.{table}"),
+        format!(
+            "CREATE TABLE {db}.{table} (id INT PRIMARY KEY, name VARCHAR(20), f FLOAT, \
+             t TIMESTAMP(3) NULL, j JSON, d DECIMAL(8,3), b VARBINARY(9), e ENUM('x','y'), n INT)"
+        ),
+        format!(
+            "INSERT INTO {db}.{table} VALUES (1, 'a ', 0.1, '2026-05-06 07:08:09.123', \
+             '{{\"a\": [1, 2.50]}}', 1.5, X'00FF', 'y', NULL), (2, 'b', 0.3, NULL, NULL, 2, NULL, 'x', 5)"
+        ),
+    ] {
+        runtime.block_on(other.execute(&sql, 0)).expect(&sql);
+    }
+    let (tx, events) = mpsc::channel();
+    let worker = Worker::start(
+        Drivers::new(vec![Arc::new(MySqlDriver)]),
+        Arc::new(MemoryStore::default()),
+        move |event| {
+            let _ = tx.send(event);
+        },
+    )
+    .expect("worker");
+    let next = || {
+        events
+            .recv_timeout(Duration::from_secs(15))
+            .expect("an answer")
+    };
+    worker.send(Command::Connect {
+        conn: 1,
+        driver: MySqlDriver.id().into(),
+        params: params(&target, TlsMode::Disabled),
+    });
+    let load = || -> ResultSet {
+        worker.send(Command::SelectPage {
+            conn: 1,
+            request: 1,
+            query: PageQuery {
+                database: db.clone(),
+                table: table.into(),
+                filter: None,
+                order: None,
+                key: Vec::new(),
+                offset: 0,
+                limit: 10,
+            },
+        });
+        loop {
+            if let Event::Page { result, .. } = next() {
+                return result.expect("page").0.rows;
+            }
+        }
+    };
+    let save = |rows: &ResultSet, cells: &[(usize, usize, &str)]| {
+        let mut edits = Edits::default();
+        for (row, column, text) in cells {
+            edits.set(rows, *row, *column, Some(Value::Text((*text).into())));
+        }
+        let key = ["id".to_owned()];
+        let dialect = MySqlDriver.dialect();
+        worker.send(Command::ApplyEdits {
+            conn: 1,
+            request: 2,
+            database: None,
+            statements: edits
+                .row_edits(rows, &key)
+                .unwrap()
+                .iter()
+                .map(|edit| statement(dialect, &db, table, edit))
+                .collect(),
+            checks: edits.checks(rows, &key, &BTreeSet::new(), dialect, &db, table),
+        });
+        loop {
+            if let Event::EditsApplied { result, .. } = next() {
+                return result;
+            }
+        }
+    };
+    // Every type reads the same twice: no false alarm.
+    let rows = load();
+    let all = [
+        (0, 1, "z"),
+        (0, 2, "0.2"),
+        (0, 3, "2027-01-01 00:00:00"),
+        (0, 4, "[]"),
+        (0, 5, "3"),
+        (0, 6, "abc"),
+        (0, 7, "x"),
+        (0, 8, "7"),
+        (1, 3, "2027-01-01 00:00:00"),
+        (1, 8, "6"),
+    ];
+    assert_eq!(save(&rows, &all), Ok(2), "{engine}");
+    // Someone else changes a cell: another cell of the row still saves,
+    // the same one does not.
+    let rows = load();
+    runtime
+        .block_on(other.execute(
+            &format!("UPDATE {db}.{table} SET name = 'theirs' WHERE id = 1"),
+            0,
+        ))
+        .unwrap();
+    assert_eq!(save(&rows, &[(0, 8, "8")]), Ok(1), "{engine}");
+    assert_eq!(
+        save(&rows, &[(1, 1, "mine"), (0, 1, "mine")]),
+        Err(EditError::Changed {
+            index: 0,
+            column: "name".into(),
+            now: Some("theirs".into())
+        }),
+        "{engine}"
+    );
+    let mut on_other = |sql: &str| runtime.block_on(count(other.as_mut(), sql));
+    let mine = format!("SELECT count(*) FROM {db}.{table} WHERE name = 'mine'");
+    assert_eq!(on_other(&mine), 0, "{engine}: nothing is saved");
+    // Without autocommit a save waits for the commit.
+    worker.send(Command::Execute {
+        conn: 1,
+        request: 3,
+        database: None,
+        statements: vec!["SET autocommit = 0".into()],
+        max_rows: 1,
+        user: true,
+    });
+    loop {
+        if let Event::Autocommit { on, .. } = next() {
+            assert!(!on);
+            break;
+        }
+    }
+    let rows = load();
+    assert_eq!(save(&rows, &[(1, 1, "mine")]), Ok(1), "{engine}");
+    assert_eq!(on_other(&mine), 0, "{engine}: not committed yet");
+    worker.send(Command::EndTransaction {
+        conn: 1,
+        request: 4,
+        commit: true,
+    });
+    loop {
+        if let Event::TransactionEnded { result, .. } = next() {
+            result.expect("commit");
+            break;
+        }
+    }
+    assert_eq!(on_other(&mine), 1, "{engine}");
+    // A page that takes long stops, and the connection goes on.
+    worker.send(Command::SelectPage {
+        conn: 1,
+        request: 5,
+        query: PageQuery {
+            database: db.clone(),
+            table: table.into(),
+            filter: Some("SLEEP(20) = 0".into()),
+            order: None,
+            key: Vec::new(),
+            offset: 0,
+            limit: 10,
+        },
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    let started = std::time::Instant::now();
+    worker.send(Command::Cancel {
+        conn: 1,
+        request: Some(5),
+    });
+    loop {
+        if let Event::Page { .. } = next() {
+            break;
+        }
+    }
+    assert!(started.elapsed() < Duration::from_secs(4), "{engine}");
+    assert_eq!(load().rows.len(), 2);
+    worker.send(Command::Disconnect { conn: 1 });
+    runtime
+        .block_on(other.execute(&format!("DROP TABLE {db}.{table}"), 0))
+        .unwrap();
+}
+
+#[test]
+#[ignore = "needs the DBDock MariaDB database"]
+fn mariadb_saves_edits_with_care() {
+    saves_edits_with_care("mariadb");
+}
+
+#[test]
+#[ignore = "needs the DBDock MySQL database"]
+fn mysql_saves_edits_with_care() {
+    saves_edits_with_care("mysql");
 }
 
 /// An export reads every row once, whatever its key, and sees the

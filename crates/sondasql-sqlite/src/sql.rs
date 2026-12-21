@@ -86,6 +86,11 @@ impl Dialect for SqliteDialect {
         literal(value)
     }
 
+    /// A transaction that writes has the file for itself.
+    fn lock_rows(&self) -> &'static str {
+        ""
+    }
+
     fn syntax(&self) -> SqlSyntax {
         SqlSyntax::Sqlite
     }

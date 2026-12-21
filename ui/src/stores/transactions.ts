@@ -17,11 +17,13 @@ export interface TransactionState {
   open: boolean;
   /** Statements that changed something in it. */
   changes: number;
+  /** The server does not commit by itself (`SET autocommit = 0`). */
+  autocommitOff: boolean;
   /** A commit or rollback on its way. */
   ending: RequestId | null;
 }
 
-const IDLE: TransactionState = { manual: false, open: false, changes: 0, ending: null };
+const IDLE: TransactionState = { manual: false, open: false, changes: 0, autocommitOff: false, ending: null };
 
 /** What waits for the user to commit or roll back first. */
 export type TransactionQuestion =
@@ -93,6 +95,9 @@ export const useTransactions = create<TransactionsStore>((set, get) => {
       switch (event.type) {
         case "transaction":
           patch(event.conn, { open: event.open, changes: event.changes });
+          return;
+        case "autocommit":
+          patch(event.conn, { autocommitOff: !event.on });
           return;
         case "transactionEnded": {
           if (get().states[event.conn]?.ending === event.request) patch(event.conn, { ending: null });

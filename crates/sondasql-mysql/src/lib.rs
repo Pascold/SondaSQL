@@ -575,6 +575,10 @@ impl Connection for MySqlConnection {
         self.transaction
     }
 
+    fn autocommit(&self) -> bool {
+        self.autocommit
+    }
+
     fn begin_snapshot<'a>(&'a mut self, _: &'a str) -> BoxFuture<'a, Result<(), Error>> {
         Box::pin(async move {
             for sql in [

@@ -293,6 +293,9 @@ tab_structure = "Structure"
 tab_query = "Query"
 
 [data]
+stop = "Stop loading"
+stopped = "Loading was stopped."
+load_again = "Load again"
 filter_equal = "Filter: this value"
 filter_not_equal = "Filter: other values"
 filter_hint = "condition, for example total > 10 AND name LIKE 'A%'"
@@ -404,6 +407,7 @@ preview_text = "They run in one transaction: if one fails or does not change exa
 run = "Save"
 failed_statement = "Nothing was saved. Statement {number} failed: {message}"
 failed_rows = "Nothing was saved. Statement {number} changed {rows} rows instead of 1; the row may have been changed or deleted meanwhile. Reload with {refresh} after discarding."
+changed = "Nothing was saved. Statement {number}: someone else changed the column {column} of the row since you loaded it; it is now: {now}. Discard your changes and reload with {refresh} to see the row as it is."
 failed = "Nothing was saved: {message}"
 unsaved_title = "Unsaved changes in {table}"
 unsaved_text = "The Data tab has changes that are not saved. Discard them, or stay and save them first."
@@ -1173,6 +1177,7 @@ preview_text = "Manual commit: the statements join the open transaction and wait
 # Messages of the worker and the drivers. The English texts are also the
 # patterns that find them: they must say what the code says.
 [worker]
+cancelled = "cancelled"
 not_connected = "the connection is closed"
 read_only = "the session is read-only: only statements that read can run"
 timed_out = "the server did not answer in time; the connection was opened again"

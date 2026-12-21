@@ -78,6 +78,13 @@ export interface DataState {
   edits: EditsSummary;
   /** Grows with every change, so the grid fetches the rows again. */
   version: number;
+  /** What the shown page was loaded with, to go back to when loading the
+   *  next one is stopped. */
+  shown: Change;
+  /** The user stopped loading; the answer is on its way. */
+  stopping: boolean;
+  /** Loading was stopped before there was a page. */
+  stopped: boolean;
   /** Statements waiting for confirmation. */
   preview: string[] | null;
   saving: RequestId | null;
@@ -118,6 +125,8 @@ interface DataStore {
   sort: (tab: string, column: string) => void;
   /** Loads the page again (F5). Not while there are changes. */
   reload: (tab: string) => void;
+  /** Stops loading; false when nothing loads. The page before stays. */
+  stop: (tab: string) => boolean;
   /** True if the tab has unsaved changes. */
   hasEdits: (tab: string) => boolean;
   editCell: (tab: string, row: number, column: number, edit: CellEdit) => void;
@@ -164,7 +173,7 @@ export const useData = create<DataStore>((set, get) => {
     if (!current || current.edits.changes > 0 || current.owner !== null) return;
     const next = { ...current, ...change };
     const request = requestId();
-    set((s) => ({ views: { ...s.views, [tab]: { ...next, loading: request, saved: null } } }));
+    set((s) => ({ views: { ...s.views, [tab]: { ...next, loading: request, stopping: false, stopped: false, saved: null } } }));
     sendToWorker({
       type: "selectPage",
       conn: next.conn,
@@ -229,6 +238,9 @@ export const useData = create<DataStore>((set, get) => {
             foreignKeys: [],
             references: [],
             version: 0,
+            shown: {},
+            stopping: false,
+            stopped: false,
             preview: null,
             saving: null,
             saveError: null,
@@ -273,6 +285,9 @@ export const useData = create<DataStore>((set, get) => {
             foreignKeys: [],
             references: [],
             version: 0,
+            shown: {},
+            stopping: false,
+            stopped: false,
             preview: null,
             saving: null,
             saveError: null,
@@ -319,6 +334,15 @@ export const useData = create<DataStore>((set, get) => {
       load(tab, { order: next, offset: 0 });
     },
     reload: (tab) => load(tab),
+    stop(tab) {
+      const current = view(tab);
+      if (!current || current.loading === null) return false;
+      if (!current.stopping) {
+        patch(tab, { stopping: true });
+        sendToWorker({ type: "cancel", conn: current.conn, request: current.loading }).catch(showError);
+      }
+      return true;
+    },
     hasEdits: (tab) => (view(tab)?.edits.changes ?? 0) > 0,
 
     editCell: (tab, row, column, change) => edit(tab, (id) => resultsApi.editCell(id, row, column, change)),
@@ -369,15 +393,26 @@ export const useData = create<DataStore>((set, get) => {
       // Statements of PostgreSQL name only the schema: they run in the
       // database of the table, wherever the connection was before.
       const schemas = driverInfo(useDrivers.getState().list, current.driver)?.schemas ?? false;
-      const database = schemas ? current.database : null;
-      sendToWorker({ type: "applyEdits", conn: current.conn, request, database, statements: current.preview }).catch((error) =>
-        patch(tab, { saving: null, preview: null, saveError: { kind: "text", text: String(error) } }),
-      );
+      if (!current.page || current.key.state !== "primary") return;
+      resultsApi
+        .save({
+          id: current.page.result.id,
+          conn: current.conn,
+          request,
+          runIn: schemas ? current.database : null,
+          database: current.database,
+          table: current.table,
+          driver: current.driver,
+          key: current.key.columns,
+        })
+        .catch((error) => patch(tab, { saving: null, preview: null, saveError: { kind: "text", text: String(error) } }));
     },
 
     close(tab) {
       const current = view(tab);
       if (!current) return;
+      // Nobody waits for the page any more, and it keeps the connection busy.
+      if (current.loading !== null) get().stop(tab);
       // The rows of a query result belong to its query tab.
       if (current.page && current.owner === null) resultsApi.release(current.page.result.id);
       set((s) => {
@@ -399,13 +434,26 @@ export const useData = create<DataStore>((set, get) => {
           }
           const [tab, current] = entry;
           if ("Err" in event.result) {
-            patch(tab, { loading: null, error: event.result.Err });
+            if (!current.stopping) patch(tab, { loading: null, error: event.result.Err });
+            else if (current.page) patch(tab, { ...current.shown, loading: null, stopping: false });
+            else patch(tab, { loading: null, stopping: false, stopped: true });
             return;
           }
           if (current.page) resultsApi.release(current.page.result.id);
           const page = event.result.Ok;
           // A new page has no changes yet.
-          patch(tab, { loading: null, error: null, page, edits: NO_EDITS(page), version: current.version + 1 });
+          // Not the text in the filter field: after a stop it stays, to be
+          // corrected.
+          const { offset, order, filter, columnFilters, columnFilter } = current;
+          patch(tab, {
+            loading: null,
+            stopping: false,
+            shown: { offset, order, filter, columnFilters, columnFilter },
+            error: null,
+            page,
+            edits: NO_EDITS(page),
+            version: current.version + 1,
+          });
           return;
         }
         case "structure": {
