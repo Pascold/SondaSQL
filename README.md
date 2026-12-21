@@ -161,6 +161,7 @@ and run it.
   statements changed something in it. Closing the connection, quitting or
   going back to auto-commit asks first. A connection that breaks in a
   transaction says that the server rolled it back and runs nothing again.
+  A session can **start in manual commit mode**, for production databases.
 - **Settings to another computer**: Settings > Another computer exports
   the settings and the sessions to a file and imports them; passwords stay
   in the password store.

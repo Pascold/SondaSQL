@@ -160,7 +160,8 @@ oglądasz jej dane albo piszesz SQL i go uruchamiasz.
   poleceń, które coś w niej zmieniły. Zamknięcie połączenia, wyjście z
   aplikacji albo powrót do autocommit najpierw pytają. Gdy połączenie
   zerwie się w transakcji, SondaSQL mówi, że serwer ją wycofał, i niczego
-  nie wykonuje ponownie.
+  nie wykonuje ponownie. Sesja może **zaczynać w trybie ręcznego
+  zatwierdzania**, przydatnym przy bazach produkcyjnych.
 - **Ustawienia na inny komputer**: Ustawienia > Inny komputer eksportuje
   ustawienia i sesje do pliku i je importuje; hasła zostają w magazynie
   haseł.

@@ -16,6 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   statements changed something in it. Closing the connection, quitting or
   going back to auto-commit asks to commit or roll back first. A
   transaction typed with `BEGIN` is followed too.
+- **Start in manual commit mode**, an option of a session (under
+  Read-only), as a safety net for production databases: its connections
+  begin in manual commit mode.
 - When a connection breaks during a transaction, SondaSQL says that the
   server rolled it back and runs nothing of it again on the new
   connection. It also says when MariaDB or MySQL commit a transaction by
@@ -24,6 +27,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - In a PostgreSQL transaction a failed statement undoes only itself, so the
   changes before it stay; the transaction stays in the database it began
   in.
+
+### Changed
+
+- The toolbar of a query tab fits narrow windows and a wide side panel:
+  its labels show by the width of the tab, the database list gets
+  narrower, and what does not fit scrolls instead of being cut off.
 
 ### Fixed
 
