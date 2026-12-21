@@ -9,12 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Stop loading** in the Data tab (its button, or Esc): a sort or filter
+  that takes long no longer holds up the whole session. The rows shown
+  before stay.
 - **A question before `UPDATE` and `DELETE` without `WHERE`**: a statement
   that would change every row of a table runs only after a yes. The
   settings can switch it off.
 
 ### Changed
 
+- Saving in a grid checks that nobody else changed the cells since they
+  were loaded. If someone did, nothing is saved and the message shows what
+  the cell holds now.
+- Exports see the database as it was when they began, so the rows of its
+  tables fit each other while others work in it (not for MyISAM tables).
+- Exports of large tables with a primary key no longer get slower with
+  every chunk.
 - The Data tab sorts by the primary key unless another column is chosen,
   and uses the key after that column. An edited row stays in its place in
   PostgreSQL, and pages no longer repeat or miss rows.
@@ -33,6 +43,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- After `SET autocommit = 0`, rows saved in the Data tab wait for a commit
+  like everything else.
+- Cancelling a query that still waits for its turn no longer stops the
+  query of another tab.
 - The export of a table with a primary key of several columns reads it in
   the order of the key, so no row is left out or written twice.
 - Messages of SondaSQL about the connection, such as a broken or read-only

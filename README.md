@@ -105,7 +105,9 @@ and run it.
 - **Data editing**: edit cells, set them to `NULL` or `DEFAULT`, add and
   delete rows. SondaSQL generates the `UPDATE`, `INSERT` and `DELETE`
   statements by primary key, shows them before saving and runs them in one
-  transaction. Binary values are typed as hex (`0x0AFF`). Tables without a
+  transaction. A cell that someone else changed since it was loaded is not
+  overwritten: nothing is saved, and the message shows its value now.
+  Binary values are typed as hex (`0x0AFF`). Tables without a
   primary key and views are read-only.
   Closing a tab or SondaSQL with unsaved changes asks first.
   A query result that shows the rows of one table with its primary key
@@ -189,7 +191,8 @@ and run it.
   tables and views, with procedures, functions and triggers, as an SQL script:
   structure, data or both. A right click on a table exports the whole
   table as SQL or CSV. Large tables are read in chunks, with progress and
-  cancel.
+  cancel. The file shows the database as it was when the export began, also
+  when others work in it (not for MyISAM tables).
 - **Import of SQL files**: File > Import SQL file…, or a right click on a
   server or database, runs a script or dump (from SondaSQL, `mysqldump` or
   another client, also compressed as `.sql.gz`) statement by statement

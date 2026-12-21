@@ -102,7 +102,9 @@ oglądasz jej dane albo piszesz SQL i go uruchamiasz.
 - **Edycja danych**: edytuj komórki, ustawiaj je na `NULL` albo `DEFAULT`,
   dodawaj i usuwaj wiersze. SondaSQL generuje polecenia `UPDATE`, `INSERT`
   i `DELETE` po kluczu głównym, pokazuje je przed zapisem i wykonuje w
-  jednej transakcji. Wartości binarne wpisuje się szesnastkowo (`0x0AFF`).
+  jednej transakcji. Komórki, którą ktoś inny zmienił po wczytaniu, zapis
+  nie nadpisze: nic się nie zapisuje, a komunikat pokazuje jej obecną
+  wartość. Wartości binarne wpisuje się szesnastkowo (`0x0AFF`).
   Tabele bez klucza głównego i widoki są tylko do odczytu.
   Zamknięcie karty albo SondaSQL z niezapisanymi zmianami najpierw pyta.
   Wynik zapytania, który pokazuje wiersze jednej tabeli z jej kluczem
@@ -190,6 +192,8 @@ oglądasz jej dane albo piszesz SQL i go uruchamiasz.
   widoki, z procedurami, funkcjami i wyzwalaczami, jako skrypt SQL: strukturę, dane albo
   jedno i drugie. Prawy klik na tabeli eksportuje całą tabelę jako SQL albo
   CSV. Duże tabele są czytane porcjami, z postępem i możliwością anulowania.
+  Plik pokazuje bazę z chwili rozpoczęcia eksportu, także gdy inni w niej
+  pracują (nie dotyczy tabel MyISAM).
 - **Import plików SQL**: Plik > Importuj plik SQL… albo prawy klik na
   serwerze lub bazie wykonuje skrypt albo zrzut (z SondaSQL, `mysqldump`
   albo innego klienta, także spakowany jako `.sql.gz`) polecenie po
