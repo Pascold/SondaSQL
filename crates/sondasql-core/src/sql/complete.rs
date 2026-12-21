@@ -209,6 +209,13 @@ const SQLITE_FUNCTIONS: &[&str] = &[
     "UNIXEPOCH",
 ];
 
+/// True if `name` is a function that comes with the database: it changes
+/// nothing.
+pub(super) fn built_in(name: &str, syntax: SqlSyntax) -> bool {
+    let name = name.to_ascii_uppercase();
+    functions(syntax).contains(&name.as_str())
+}
+
 /// The functions of `syntax`, sorted.
 fn functions(syntax: SqlSyntax) -> Vec<&'static str> {
     let own = match syntax {

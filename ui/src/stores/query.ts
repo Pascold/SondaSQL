@@ -35,6 +35,8 @@ export interface RowsResult {
   result: ResultInfo;
   truncated: boolean;
   total: number;
+  /** Reading stopped: there are more rows than `total`. */
+  stopped: boolean;
   /** Editor line of its statement, from 0. */
   line: number;
   /** The statement, as it ran. */
@@ -87,6 +89,7 @@ export function rowsResults(run: QueryRun | null): RowsResult[] {
         result: o.result,
         truncated: o.truncated,
         total: o.total,
+        stopped: o.stopped,
         line: run.statements[index]?.line ?? 0,
         sql: run.statements[index]?.text ?? "",
       })),

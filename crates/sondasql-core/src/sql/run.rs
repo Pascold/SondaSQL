@@ -194,6 +194,54 @@ pub fn selects_one_table(sql: &str, syntax: SqlSyntax) -> bool {
     part >= 1 && tables == 1
 }
 
+/// How many rows past the kept ones are read before reading stops: the
+/// count of a result a little over the limit stays exact, and small
+/// results are not worth a cancel.
+const READ_ON: u64 = 10_000;
+
+/// After how many rows reading the result of `sql` can stop, when only
+/// `max_rows` are kept; `None` if it has to be read to its end. Stopping
+/// cancels the statement, and what it did is undone. So it must only read
+/// for certain: one query without locks (`FOR UPDATE`), without a
+/// statement that writes in its `WITH`, and with no function but those
+/// that come with the database, as others may change something.
+pub fn stop_reading_at(sql: &str, max_rows: usize, syntax: SqlSyntax) -> Option<u64> {
+    use super::tokens::{tokenize_with, TokenKind};
+    let tokens: Vec<(&str, TokenKind)> = tokenize_with(sql, syntax)
+        .into_iter()
+        .filter(|t| !matches!(t.kind, TokenKind::Whitespace | TokenKind::Comment))
+        .map(|t| (&sql[t.start..t.end], t.kind))
+        .collect();
+    let is = |text: &str, words: &[&str]| words.iter().any(|w| text.eq_ignore_ascii_case(w));
+    let first = tokens.iter().find(|(text, _)| *text != "(")?;
+    if !is(first.0, &["SELECT", "WITH", "TABLE", "VALUES"]) {
+        return None;
+    }
+    const WRITES: &[&str] = &[
+        "INSERT", "UPDATE", "DELETE", "MERGE", "INTO", "CALL", "FOR", "LOCK",
+    ];
+    for (k, (text, kind)) in tokens.iter().enumerate() {
+        // Several statements in one piece.
+        if *text == ";" && k + 1 < tokens.len() {
+            return None;
+        }
+        if is(text, WRITES) {
+            return None;
+        }
+        let called = tokens.get(k + 1).is_some_and(|(next, _)| *next == "(");
+        let named = text.starts_with(|c: char| c.is_alphabetic() || "_`\"".contains(c));
+        let of_schema = k > 0 && tokens[k - 1].0 == ".";
+        let known =
+            (*kind == TokenKind::Keyword || super::complete::built_in(text, syntax)) && !of_schema;
+        // `WITH RECURSIVE n (i) AS`: a name with its columns.
+        let table = k > 0 && is(tokens[k - 1].0, &["WITH", "RECURSIVE"]);
+        if called && named && !known && !table {
+            return None;
+        }
+    }
+    Some((max_rows as u64).saturating_add(READ_ON))
+}
+
 /// What a statement does to the transaction of its connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransactionControl {
@@ -291,6 +339,37 @@ pub fn utf16_offset(text: &str, byte: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reading_stops_only_where_nothing_changes() {
+        for sql in [
+            "SELECT * FROM big",
+            "(select a, count(*) from big group by a);",
+            "WITH x AS (SELECT * FROM big WHERE a IN (1, 2)) SELECT upper(a) FROM x",
+            "SELECT 'update; my_function(1)' FROM big -- FOR UPDATE",
+            "TABLE big",
+            "WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT i FROM n",
+        ] {
+            let at = stop_reading_at(sql, 5, SqlSyntax::Postgres);
+            assert_eq!(at, Some(10_005), "{sql}");
+        }
+        for sql in [
+            "SELECT touch(id) FROM big",
+            "SELECT audit.count(id) FROM big",
+            "SELECT \"touch\"(id) FROM big",
+            "SELECT * FROM big FOR UPDATE",
+            "SELECT * INTO copy FROM big",
+            "WITH gone AS (DELETE FROM big RETURNING *) SELECT * FROM gone",
+            "SELECT 1; SELECT * FROM big",
+            "INSERT INTO big SELECT * FROM big RETURNING *",
+            "UPDATE big SET a = 1 RETURNING *",
+            "SHOW TABLES",
+            "CALL report()",
+            "",
+        ] {
+            assert_eq!(stop_reading_at(sql, 5, SqlSyntax::Postgres), None, "{sql}");
+        }
+    }
 
     #[test]
     fn statements_that_control_transactions() {

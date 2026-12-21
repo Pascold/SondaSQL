@@ -204,6 +204,8 @@ pub enum OutcomeInfo {
         /// The server sent more rows than were kept.
         truncated: bool,
         total: u64,
+        /// There are more than `total`: reading stopped.
+        stopped: bool,
     },
     Affected {
         rows: u64,
@@ -270,10 +272,12 @@ pub fn forward(app: &AppHandle, event: Event) -> tauri::Result<()> {
                                 rows,
                                 truncated,
                                 total,
+                                stopped,
                             } => OutcomeInfo::Rows {
                                 result: store.keep(conn, rows),
                                 truncated,
                                 total,
+                                stopped,
                             },
                             QueryOutcome::Affected {
                                 rows,

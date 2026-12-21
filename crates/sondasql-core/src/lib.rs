@@ -620,6 +620,10 @@ pub enum QueryOutcome {
         truncated: bool,
         /// How many rows the server sent.
         total: u64,
+        /// Reading stopped before the end, see
+        /// [`sql::run::stop_reading_at`]: there are more than `total`.
+        #[serde(default)]
+        stopped: bool,
     },
     /// A statement without rows, such as `UPDATE`.
     Affected {
@@ -1004,6 +1008,7 @@ mod tests {
             },
             truncated: false,
             total: 2,
+            stopped: false,
         };
         let json = serde_json::to_value(&outcome).unwrap();
         assert_eq!(json["kind"], "rows");

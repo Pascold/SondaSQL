@@ -334,7 +334,7 @@ export function QueryTab({ id }: { id: string }) {
                 <div className="flex h-full flex-col">
                   {shown.truncated && (
                     <p className="shrink-0 border-b bg-warning/10 px-3 py-1 text-xs text-warning">
-                      {tf("query.truncated", { shown: shown.result.rowCount, total: shown.total })}
+                      {tf(shown.stopped ? "query.truncated_more" : "query.truncated", { shown: shown.result.rowCount, total: shown.total })}
                     </p>
                   )}
                   {resultView && <EditBar tab={viewId} view={resultView} selectedRows={() => selectedRows.current} />}
@@ -433,7 +433,8 @@ function Messages({ run, i18n }: { run: QueryRun; i18n: I18n }) {
     const seconds = info.seconds.toFixed(3);
     for (const outcome of info.outcomes) {
       if (outcome.kind === "rows") {
-        lines.push({ text: tf("query.message_rows", { line, rows: outcome.total, seconds }) });
+        const key = outcome.stopped ? "query.message_rows_more" : "query.message_rows";
+        lines.push({ text: tf(key, { line, rows: outcome.stopped ? outcome.result.rowCount : outcome.total, seconds }) });
       } else {
         let text = tf("query.message_affected", { line, rows: outcome.rows, seconds });
         if (outcome.lastInsertId) text += tf("query.message_insert_id", { id: outcome.lastInsertId });

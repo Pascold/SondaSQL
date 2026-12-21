@@ -145,6 +145,7 @@ async fn connect(params: &ConnectParams) -> Result<MySqlConnection, Error> {
     tracing::debug!(%address, server = %info, "connected");
     Ok(MySqlConnection {
         conn,
+        params: params.clone(),
         transaction: None,
         transactions: 0,
         info,
@@ -283,6 +284,8 @@ struct MySqlConnection {
     transaction: Option<u64>,
     /// Transactions started so far.
     transactions: u64,
+    /// Where it is connected, to stop a statement from another connection.
+    params: ConnectParams,
     info: ServerInfo,
     /// `host:port`, for error messages.
     address: String,
@@ -336,6 +339,14 @@ impl MySqlConnection {
     /// Runs `sql` and reads all its results.
     async fn run_bytes(&mut self, sql: &[u8], max_rows: usize) -> Result<Vec<QueryOutcome>, Error> {
         let address = &self.address;
+        let stop_at = std::str::from_utf8(sql).ok().and_then(|sql| {
+            sondasql_core::sql::run::stop_reading_at(
+                sql,
+                max_rows,
+                sondasql_core::sql::SqlSyntax::MySql,
+            )
+        });
+        let id = u64::from(self.conn.id());
         let mut result = self
             .conn
             .query_iter(sql)
@@ -362,15 +373,33 @@ impl MySqlConnection {
                 let kinds: Vec<values::Kind> = columns.iter().map(values::Kind::of).collect();
                 let mut rows = Vec::new();
                 let mut total = 0u64;
-                result
-                    .for_each(|row| {
-                        total += 1;
-                        if rows.len() < max_rows {
-                            rows.push(convert_row(row, &kinds));
+                let mut asked_to_stop = false;
+                let mut stopped = false;
+                loop {
+                    let row = match result.next().await {
+                        Ok(Some(row)) => row,
+                        Ok(None) => break,
+                        // The end of the statement that was stopped here.
+                        Err(mysql_async::Error::Server(e)) if asked_to_stop && e.code == 1317 => {
+                            stopped = true;
+                            break;
                         }
-                    })
-                    .await
-                    .map_err(|e| map_error(e, address))?;
+                        Err(e) => return Err(map_error(e, address)),
+                    };
+                    total += 1;
+                    if rows.len() < max_rows {
+                        rows.push(convert_row(row, &kinds));
+                    }
+                    if stop_at == Some(total) {
+                        // Without the cancel the result is read to its end.
+                        match MySqlDriver.cancel(&self.params, id).await {
+                            Ok(()) => asked_to_stop = true,
+                            Err(error) => {
+                                tracing::debug!("a long result could not be stopped: {error}");
+                            }
+                        }
+                    }
+                }
                 outcomes.push(QueryOutcome::Rows {
                     rows: ResultSet {
                         columns: columns.iter().map(values::column).collect(),
@@ -378,7 +407,11 @@ impl MySqlConnection {
                     },
                     truncated: total > max_rows as u64,
                     total,
+                    stopped,
                 });
+                if stopped {
+                    break;
+                }
             }
             if result.is_empty() {
                 break;

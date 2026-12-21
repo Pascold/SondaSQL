@@ -259,9 +259,19 @@ fn run(
     let width = columns.len();
     let mut rows = Vec::new();
     let mut total = 0u64;
+    let stop_at = sondasql_core::sql::run::stop_reading_at(
+        sql,
+        max_rows,
+        sondasql_core::sql::SqlSyntax::Sqlite,
+    );
+    let mut stopped = false;
     let mut cursor = statement.raw_query();
     while let Some(row) = cursor.next()? {
         total += 1;
+        if stop_at.is_some_and(|at| total > at) {
+            stopped = true;
+            break;
+        }
         if rows.len() < max_rows {
             let mut values = Vec::with_capacity(width);
             for k in 0..width {
@@ -274,6 +284,7 @@ fn run(
         rows: ResultSet { columns, rows },
         truncated: total > max_rows as u64,
         total,
+        stopped,
     }])
 }
 

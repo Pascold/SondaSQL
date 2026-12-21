@@ -109,17 +109,28 @@ impl Driver for PostgresDriver {
             let Some(canceller) = lock(cancellers()).get(&connection_id).cloned() else {
                 return Ok(());
             };
-            let result = match canceller.tls {
-                TlsMode::Disabled => canceller.token.cancel_query(tokio_postgres::NoTls).await,
-                mode => {
-                    let tls =
-                        tls::connector(mode, canceller.tls_host.as_deref(), &canceller.tls_files)?;
-                    canceller.token.cancel_query(tls).await
-                }
-            };
-            result.map_err(|e| Error::Other(e.to_string()))
+            canceller.cancel().await
         })
     }
+}
+
+impl Canceller {
+    /// Asks the server to stop what the server connection runs.
+    async fn cancel(&self) -> Result<(), Error> {
+        let result = match self.tls {
+            TlsMode::Disabled => self.token.cancel_query(tokio_postgres::NoTls).await,
+            mode => {
+                let tls = tls::connector(mode, self.tls_host.as_deref(), &self.tls_files)?;
+                self.token.cancel_query(tls).await
+            }
+        };
+        result.map_err(|e| Error::Other(e.to_string()))
+    }
+}
+
+/// The error of a statement that was cancelled.
+fn is_cancelled(error: &tokio_postgres::Error) -> bool {
+    error.code() == Some(&tokio_postgres::error::SqlState::QUERY_CANCELED)
 }
 
 /// The line of the statement an error position falls on, the way MySQL
@@ -645,9 +656,17 @@ impl PgConnection {
                 .await
                 .map_err(|e| map_error(e, sql, &address))?;
             let result = self.run_unguarded(sql, max_rows).await;
-            let end = match result {
-                Ok(_) => format!("RELEASE SAVEPOINT {GUARD}"),
-                Err(_) => format!("ROLLBACK TO SAVEPOINT {GUARD}; RELEASE SAVEPOINT {GUARD}"),
+            // A query whose reading stopped was cancelled: an error for the
+            // server too.
+            let whole = result.as_ref().is_ok_and(|outcomes| {
+                !outcomes
+                    .iter()
+                    .any(|o| matches!(o, QueryOutcome::Rows { stopped: true, .. }))
+            });
+            let end = if whole {
+                format!("RELEASE SAVEPOINT {GUARD}")
+            } else {
+                format!("ROLLBACK TO SAVEPOINT {GUARD}; RELEASE SAVEPOINT {GUARD}")
             };
             let ended = match self.servers.get(&current) {
                 Some(server) => server.client.batch_execute(&end).await,
@@ -697,6 +716,16 @@ impl PgConnection {
     ) -> Result<Vec<QueryOutcome>, Error> {
         let address = self.address.clone();
         let current = self.current.clone();
+        let stop_at = sondasql_core::sql::run::stop_reading_at(
+            sql,
+            max_rows,
+            sondasql_core::sql::SqlSyntax::Postgres,
+        );
+        let (tls, tls_host, tls_files) = (
+            self.params.tls,
+            self.params.tls_host.clone(),
+            self.params.tls_files.clone(),
+        );
         let server = self.server(&current).await?;
         let client = &server.client;
         // Statements with parameters or several commands cannot be prepared;
@@ -742,11 +771,27 @@ impl PgConnection {
         let mut kinds: Vec<Option<Type>> = Vec::new();
         let mut rows = Vec::new();
         let mut total = 0u64;
-        while let Some(message) = stream
-            .try_next()
-            .await
-            .map_err(|e| map_error(e, sql, &address))?
-        {
+        let mut asked_to_stop = false;
+        loop {
+            let message = match stream.try_next().await {
+                Ok(Some(message)) => message,
+                Ok(None) => break,
+                // The end of the query that was stopped here.
+                Err(error) if asked_to_stop && is_cancelled(&error) => {
+                    asked_to_stop = false;
+                    outcomes.push(QueryOutcome::Rows {
+                        rows: ResultSet {
+                            columns: columns.take().unwrap_or_default(),
+                            rows: std::mem::take(&mut rows),
+                        },
+                        truncated: true,
+                        total,
+                        stopped: true,
+                    });
+                    break;
+                }
+                Err(error) => return Err(map_error(error, sql, &address)),
+            };
             match message {
                 SimpleQueryMessage::RowDescription(described) => {
                     kinds = described
@@ -787,6 +832,21 @@ impl PgConnection {
                                 .collect(),
                         );
                     }
+                    if stop_at == Some(total) {
+                        let canceller = Canceller {
+                            token: client.cancel_token(),
+                            tls,
+                            tls_host: tls_host.clone(),
+                            tls_files: tls_files.clone(),
+                        };
+                        // Without the cancel the result is read to its end.
+                        match canceller.cancel().await {
+                            Ok(()) => asked_to_stop = true,
+                            Err(error) => {
+                                tracing::debug!("a long result could not be stopped: {error}");
+                            }
+                        }
+                    }
                 }
                 SimpleQueryMessage::CommandComplete(count) => {
                     match columns.take() {
@@ -797,6 +857,7 @@ impl PgConnection {
                             },
                             truncated: total > max_rows as u64,
                             total,
+                            stopped: false,
                         }),
                         None => outcomes.push(QueryOutcome::Affected {
                             rows: count,
@@ -807,6 +868,17 @@ impl PgConnection {
                     total = 0;
                 }
                 _ => {}
+            }
+        }
+        // The query ended before the cancel reached it: the cancel is caught
+        // here, or it would stop the next statement.
+        if asked_to_stop {
+            for _ in 0..3 {
+                let wait = server.guarded(client.batch_execute("SELECT pg_sleep(0.1)"));
+                match wait.await {
+                    Err(error) if is_cancelled(&error) => break,
+                    _ => {}
+                }
             }
         }
         if outcomes.is_empty() {

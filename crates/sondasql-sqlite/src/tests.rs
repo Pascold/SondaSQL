@@ -891,3 +891,30 @@ async fn transactions_are_followed() {
     c.execute("COMMIT", 0).await.unwrap();
     assert_eq!(c.transaction(), None);
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn long_results_stop_after_the_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = open(&dir).await;
+    // Without an end: reading it all would never return.
+    let endless =
+        "WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT i FROM n";
+    match c.execute(endless, 5).await.unwrap().remove(0) {
+        QueryOutcome::Rows {
+            rows,
+            truncated,
+            stopped,
+            ..
+        } => {
+            assert_eq!(rows.rows.len(), 5);
+            assert!(truncated && stopped);
+        }
+        other => panic!("{other:?}"),
+    }
+    // A little over the limit is still counted.
+    let more = format!("{endless} LIMIT 100");
+    match c.execute(&more, 5).await.unwrap().remove(0) {
+        QueryOutcome::Rows { total, stopped, .. } => assert!(total == 100 && !stopped),
+        other => panic!("{other:?}"),
+    }
+}

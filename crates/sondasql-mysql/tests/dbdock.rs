@@ -399,7 +399,9 @@ async fn executes_statements(engine: &str) {
             rows,
             truncated,
             total,
+            stopped,
         } => {
+            assert!(!stopped);
             assert_eq!(rows.columns[0].name, "b");
             assert_eq!(rows.rows, vec![vec![Value::Text("x".into())]]);
             assert!(*truncated);
@@ -2842,4 +2844,59 @@ fn mariadb_commits_by_hand() {
 #[ignore = "needs the DBDock MySQL database"]
 fn mysql_commits_by_hand() {
     commits_by_hand("mysql");
+}
+
+async fn stops_long_results(engine: &str) {
+    use sondasql_core::QueryOutcome;
+    let target = target(engine);
+    let mut c = MySqlDriver
+        .connect(&params(&target, TlsMode::Disabled))
+        .await
+        .unwrap_or_else(|e| panic!("{engine}: {e}"));
+    // Ten million rows. (More tables, and MySQL first joins most of them in
+    // memory for seconds.)
+    let ten = "(SELECT 1 AS n UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4 UNION ALL \
+               SELECT 5 UNION ALL SELECT 6 UNION ALL SELECT 7 UNION ALL SELECT 8 UNION ALL \
+               SELECT 9 UNION ALL SELECT 10)";
+    let from: Vec<String> = (0..7).map(|k| format!("{ten} t{k}")).collect();
+    let long = format!("SELECT t0.n, t6.n AS m FROM {}", from.join(", "));
+    c.execute("BEGIN", 0).await.unwrap();
+    for round in 0..5 {
+        let started = std::time::Instant::now();
+        match c.execute(&long, 5).await.expect(engine).remove(0) {
+            QueryOutcome::Rows {
+                rows,
+                truncated,
+                stopped,
+                ..
+            } => {
+                assert_eq!(rows.rows.len(), 5);
+                assert!(truncated && stopped, "{engine} {round}");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(started.elapsed().as_secs() < 10, "{engine} {round}");
+        // The cancel stops nothing after it, and the transaction stays.
+        for n in 0..3 {
+            assert_eq!(
+                count(c.as_mut(), &format!("SELECT {n} + SLEEP(0.02)")).await,
+                n
+            );
+        }
+        assert!(c.transaction().is_some());
+    }
+    c.execute("ROLLBACK", 0).await.unwrap();
+    c.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs the DBDock MariaDB database"]
+async fn mariadb_stops_long_results() {
+    stops_long_results("mariadb").await;
+}
+
+#[tokio::test]
+#[ignore = "needs the DBDock MySQL database"]
+async fn mysql_stops_long_results() {
+    stops_long_results("mysql").await;
 }

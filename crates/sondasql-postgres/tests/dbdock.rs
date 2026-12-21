@@ -1792,3 +1792,84 @@ async fn transactions_survive_errors_and_stay_in_their_database() {
     c.close().await.unwrap();
     other.close().await.unwrap();
 }
+
+#[tokio::test]
+#[ignore = "needs the DBDock PostgreSQL database"]
+async fn long_results_stop_after_the_limit() {
+    let (_, mut c) = connect().await;
+    // Four hundred million rows, made while they are read.
+    let long = "SELECT a, b FROM generate_series(1, 20000) a, generate_series(1, 20000) b";
+    run_script(
+        c.as_mut(),
+        "DROP TABLE IF EXISTS sondasql_long; CREATE TABLE sondasql_long (id int);",
+    )
+    .await;
+    for round in 0..6 {
+        // Half of them in a transaction, which has to survive.
+        let open = round % 2 == 1;
+        if open {
+            c.execute("BEGIN", 0).await.unwrap();
+            c.execute("INSERT INTO sondasql_long VALUES (1)", 0)
+                .await
+                .unwrap();
+        }
+        let started = std::time::Instant::now();
+        match c.execute(long, 5).await.expect("stopped").remove(0) {
+            QueryOutcome::Rows {
+                rows,
+                truncated,
+                stopped,
+                ..
+            } => {
+                assert_eq!((rows.rows.len(), rows.columns.len()), (5, 2));
+                assert!(truncated && stopped, "{round}");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(started.elapsed().as_secs() < 10, "{round}");
+        // The cancel stops nothing after it.
+        for _ in 0..3 {
+            c.execute("SELECT pg_sleep(0.02)", 1).await.unwrap();
+        }
+        if open {
+            c.execute("COMMIT", 0).await.unwrap();
+        }
+    }
+    assert_eq!(
+        int(&rows(c.as_mut(), "SELECT count(*) FROM sondasql_long").await[0][0]),
+        3
+    );
+    // A function that writes runs for every row: nothing is cut off.
+    run_script(
+        c.as_mut(),
+        "CREATE OR REPLACE FUNCTION sondasql_touch(n int) RETURNS int LANGUAGE sql AS \
+         'INSERT INTO sondasql_long VALUES (n) RETURNING id';",
+    )
+    .await;
+    let outcome = c
+        .execute(
+            "SELECT sondasql_touch(n) FROM generate_series(1, 12000) n",
+            5,
+        )
+        .await
+        .unwrap()
+        .remove(0);
+    assert!(matches!(
+        outcome,
+        QueryOutcome::Rows {
+            total: 12000,
+            stopped: false,
+            ..
+        }
+    ));
+    assert_eq!(
+        int(&rows(c.as_mut(), "SELECT count(*) FROM sondasql_long").await[0][0]),
+        12003
+    );
+    run_script(
+        c.as_mut(),
+        "DROP FUNCTION sondasql_touch(int); DROP TABLE sondasql_long;",
+    )
+    .await;
+    c.close().await.unwrap();
+}

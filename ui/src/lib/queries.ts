@@ -20,7 +20,7 @@ export interface RunPlan {
 }
 
 export type OutcomeInfo =
-  | { kind: "rows"; result: ResultInfo; truncated: boolean; total: number }
+  | { kind: "rows"; result: ResultInfo; truncated: boolean; total: number; /** There are more than `total`. */ stopped: boolean }
   | { kind: "affected"; rows: number; lastInsertId: number | null; warnings: number };
 
 export interface StatementInfo {
