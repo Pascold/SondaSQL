@@ -34,6 +34,7 @@ export function TransactionButtons({ conn }: { conn: ConnId }) {
           size="sm"
           variant="ghost"
           aria-pressed={state.manual}
+          aria-label={t("transaction.manual")}
           className={cn("h-7 gap-1.5 px-2", state.manual && "bg-warning/15 text-foreground hover:bg-warning/25")}
           onClick={() => transactions.setManual(conn, !state.manual)}
         >

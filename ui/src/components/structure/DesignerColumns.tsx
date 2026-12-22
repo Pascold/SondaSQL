@@ -158,7 +158,7 @@ export function ColumnsSection({ tab, draft, original, choices, readOnly }: Prop
           <tr>
             <th className="w-10 border-b px-2 py-1 font-medium">#</th>
             <th className="min-w-36 border-b px-1 py-1 font-medium">{t("design.col_name")}</th>
-            <th className="w-32 border-b px-1 py-1 font-medium">{t("design.col_type")}</th>
+            <th className="w-32 min-w-28 border-b px-1 py-1 font-medium">{t("design.col_type")}</th>
             <th className="w-28 border-b px-1 py-1 font-medium">{t("design.col_length")}</th>
             {choices.tableOptions && (
               <th className="w-16 border-b px-1 py-1 text-center font-medium" title={t("design.col_unsigned_hint")}>
