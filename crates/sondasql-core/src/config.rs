@@ -1014,7 +1014,7 @@ fn write(path: &Path, contents: &[u8], private: bool) -> Result<(), ConfigError>
             .create_new(true)
             .open(&tmp)
     } else {
-        std::fs::File::create(&tmp)
+        crate::private::create_like(&tmp, path)
     };
     let written = created.and_then(|mut file| {
         file.write_all(contents)?;

@@ -2356,7 +2356,7 @@ async fn export(
             .ok_or_else(|| {
                 ExportError::Failed(format!("unknown database type {}", running.driver))
             })?;
-        let file = std::fs::File::create(&part).map_err(failed)?;
+        let file = crate::private::create_like(&part, &path).map_err(failed)?;
         let mut out = std::io::BufWriter::new(file);
         let mut progress = |progress| emitter.emit(Event::ExportProgress { request, progress });
         let result = dump::run(
@@ -3851,6 +3851,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("backup.sql");
         std::fs::write(&path, "the last backup").unwrap();
+        #[cfg(unix)]
+        crate::private::restrict(&path).unwrap();
         let export = |request, job| {
             worker.send(Command::Export {
                 conn: 1,
@@ -3879,6 +3881,13 @@ mod tests {
         export(2, sql).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.starts_with("-- SondaSQL export"), "{text}");
+        // Closed to others as before.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
         // Nothing else is left behind.
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }

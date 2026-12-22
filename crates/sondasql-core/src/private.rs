@@ -40,6 +40,26 @@ pub fn restrict(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Creates the file `new`, which is to take the place of `old`: with the
+/// permissions of `old` if that exists, or a file its user closed to others
+/// would be open again once saved.
+pub fn create_like(new: &Path, old: &Path) -> io::Result<File> {
+    #[cfg(unix)]
+    if let Ok(old) = std::fs::metadata(old) {
+        let file = options()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(new)?;
+        // Some file systems, such as FAT, have no permissions to set.
+        let _ = file.set_permissions(old.permissions());
+        return Ok(file);
+    }
+    #[cfg(not(unix))]
+    let _ = old;
+    File::create(new)
+}
+
 /// Closes the files that earlier versions left open to other accounts and
 /// starts the program log anew.
 pub fn open_log(paths: &AppPaths) -> io::Result<File> {
@@ -142,6 +162,24 @@ mod tests {
         }
         assert_eq!(mode(&other), 0o644);
         assert_eq!(std::fs::read(paths.history_file()).unwrap(), b"x");
+    }
+
+    #[test]
+    fn a_saved_file_keeps_its_permissions() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("script.sql");
+        for wanted in [0o600, 0o640, 0o664, 0o755] {
+            open_to_all(&path);
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(wanted)).unwrap();
+            crate::config::write_atomic(&path, b"SELECT 2;").unwrap();
+            assert_eq!(mode(&path), wanted);
+            assert_eq!(std::fs::read(&path).unwrap(), b"SELECT 2;");
+        }
+        // A new one is like any other new file.
+        let (new, plain) = (dir.path().join("new.sql"), dir.path().join("plain"));
+        crate::config::write_atomic(&new, b"SELECT 1;").unwrap();
+        File::create(&plain).unwrap();
+        assert_eq!(mode(&new), mode(&plain));
     }
 
     #[test]

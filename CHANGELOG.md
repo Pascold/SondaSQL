@@ -83,6 +83,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of views and routines, triggers, counters, and the SQL mode and time
   zone of routines and events. Names with a line break are safe.
 - A failed or cancelled export keeps the file that was there before.
+- On Linux and macOS a file that is saved or exported again keeps its
+  permissions.
 - A CSV export comes back as it was: bytes, `BIT` columns and empty rows.
   A file with a quote that never closes is an error.
 - Formatting no longer breaks operators of PostgreSQL such as `::` and
