@@ -207,7 +207,8 @@ and run it.
   ISO-8859-1 and -2) and separator found in it, and a table column chosen
   for each column of the file. Rows go in as `INSERT` statements of many
   rows each, with progress and cancel; rows whose key is already in the
-  table can stop the import, be skipped or replace the old ones.
+  table can stop the import, be skipped or replace the old ones. Rows with
+  too few or too many fields are pointed out.
 - **Query history** (Ctrl+H): every statement run, with session, database
   and time, searchable; a click puts it back into the editor.
 - **Name completion** (Ctrl+Space, or a dot after a table name or alias):

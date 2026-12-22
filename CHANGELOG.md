@@ -15,6 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A question before `UPDATE` and `DELETE` without `WHERE`**: a statement
   that would change every row of a table runs only after a yes. The
   settings can switch it off.
+- **A warning about uneven rows of a CSV file**: the import window says how
+  many rows have too few or too many fields and on which lines they are,
+  before and after the import.
 
 ### Changed
 
@@ -88,6 +91,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - PostgreSQL: tables whose key needs quotes open, functions whose
   arguments have no name can be saved, and a column can become `serial` or
   stop being it.
+- PostgreSQL: triggers of the same name on several tables stand in the
+  tree one by one, with their table, so the right one is edited or
+  dropped.
 - Structure comparison makes foreign keys after all tables, so its script
   runs to the end.
 - `JSON` columns of MySQL show as text, and Explain draws the plans of

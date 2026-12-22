@@ -208,6 +208,7 @@ oglądasz jej dane albo piszesz SQL i go uruchamiasz.
   kolumny pliku. Wiersze wchodzą instrukcjami `INSERT` po wiele wierszy,
   z postępem i możliwością anulowania; wiersze z kluczem, który już jest
   w tabeli, mogą zatrzymać import, zostać pominięte albo zastąpić stare.
+  Wiersze ze zbyt małą lub zbyt dużą liczbą pól są wskazywane.
 - **Historia zapytań** (Ctrl+H): każde wykonane zapytanie, z sesją, bazą i
   czasem, z wyszukiwaniem; kliknięcie wstawia je z powrotem do edytora.
 - **Podpowiadanie nazw** (Ctrl+Spacja albo kropka po nazwie lub aliasie tabeli):
