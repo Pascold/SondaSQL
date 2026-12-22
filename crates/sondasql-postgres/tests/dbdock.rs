@@ -2020,3 +2020,65 @@ async fn checks_of_edits_read_what_the_page_showed() {
     c.execute("ROLLBACK", 0).await.unwrap();
     run_script(c.as_mut(), "DROP TABLE sondasql_care;").await;
 }
+
+/// One statement reads the same rows as pages do, and can stop.
+#[tokio::test]
+#[ignore = "needs the DBDock PostgreSQL database"]
+async fn a_table_is_read_at_once() {
+    let (target, mut c) = connect().await;
+    run_script(
+        c.as_mut(),
+        "DROP TABLE IF EXISTS sondasql_at_once;
+         CREATE TABLE sondasql_at_once (n int, f double precision, d numeric(6,2), s text, b bytea,
+           t timestamptz, j jsonb, o boolean, a int[]);
+         INSERT INTO sondasql_at_once SELECT g, g / 7.0, g % 100, 'Żółć ' || g, '\\x00ff', now(), '[1]',
+           g % 2 = 0, NULL FROM generate_series(1, 2500) g;",
+    )
+    .await;
+    let namespace = format!("{}.public", target.database);
+    let ns = namespace.as_str();
+    // Without a snapshot there is no cursor.
+    assert!(!c
+        .read_table(ns, "sondasql_at_once", 10, &mut |_| true)
+        .await
+        .unwrap());
+    c.begin_snapshot(ns).await.unwrap();
+    let page = c
+        .select_page(&PageQuery {
+            database: ns.into(),
+            table: "sondasql_at_once".into(),
+            filter: None,
+            order: None,
+            key: Vec::new(),
+            offset: 0,
+            limit: 10_000,
+        })
+        .await
+        .unwrap()
+        .rows;
+    let mut parts: Vec<sondasql_core::ResultSet> = Vec::new();
+    let mut take = |part| {
+        parts.push(part);
+        true
+    };
+    assert!(c
+        .read_table(ns, "sondasql_at_once", 1000, &mut take)
+        .await
+        .unwrap());
+    assert_eq!(parts[0].columns, page.columns);
+    let read: Vec<_> = parts.into_iter().flat_map(|p| p.rows).collect();
+    assert_eq!(read.len(), 2500);
+    assert_eq!(read, page.rows);
+    let mut left = 2;
+    let mut take = |_| {
+        left -= 1;
+        left > 0
+    };
+    assert!(c
+        .read_table(ns, "sondasql_at_once", 1000, &mut take)
+        .await
+        .unwrap());
+    assert_eq!(left, 0);
+    c.end_snapshot(ns).await.unwrap();
+    run_script(c.as_mut(), "DROP TABLE sondasql_at_once;").await;
+}

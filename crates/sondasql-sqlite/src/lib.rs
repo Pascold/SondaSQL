@@ -207,6 +207,62 @@ pub(crate) fn schema(database: &str) -> String {
     })
 }
 
+/// The columns of the result of `statement`.
+fn columns(statement: &rusqlite::Statement<'_>) -> Vec<Column> {
+    let sources = statement.columns_with_metadata().map(|c| {
+        Some(ColumnSource {
+            database: c.database_name()?.to_owned(),
+            table: c.table_name()?.to_owned(),
+            column: c.origin_name()?.to_owned(),
+        })
+    });
+    statement
+        .columns()
+        .zip(sources)
+        .map(|(c, source)| Column {
+            name: c.name().to_owned(),
+            type_name: c.decl_type().unwrap_or_default().to_ascii_uppercase(),
+            source,
+        })
+        .collect()
+}
+
+/// Reads every row of `table` and sends them, `chunk` at a time, until
+/// nobody takes them.
+fn read_table(
+    conn: &rusqlite::Connection,
+    sql: &str,
+    chunk: usize,
+    parts: &tokio::sync::mpsc::Sender<ResultSet>,
+) -> Result<(), rusqlite::Error> {
+    let mut statement = conn.prepare(sql)?;
+    let columns = columns(&statement);
+    let width = columns.len();
+    let part = |rows| ResultSet {
+        columns: columns.clone(),
+        rows,
+    };
+    let mut rows = Vec::with_capacity(chunk);
+    let mut cursor = statement.query([])?;
+    while let Some(row) = cursor.next()? {
+        let mut values = Vec::with_capacity(width);
+        for k in 0..width {
+            values.push(value(row.get_ref(k)?));
+        }
+        rows.push(values);
+        if rows.len() == chunk
+            && parts
+                .blocking_send(part(std::mem::take(&mut rows)))
+                .is_err()
+        {
+            return Ok(());
+        }
+    }
+    // Also without rows, for the names of the columns.
+    let _ = parts.blocking_send(part(rows));
+    Ok(())
+}
+
 /// Runs one statement on a locked connection.
 fn run(
     conn: &rusqlite::Connection,
@@ -220,25 +276,7 @@ fn run(
         return run_batch(conn, sql);
     }
     let mut statement = conn.prepare(sql)?;
-    let sources: Vec<Option<ColumnSource>> = statement
-        .columns_with_metadata()
-        .map(|c| {
-            Some(ColumnSource {
-                database: c.database_name()?.to_owned(),
-                table: c.table_name()?.to_owned(),
-                column: c.origin_name()?.to_owned(),
-            })
-        })
-        .collect();
-    let columns: Vec<Column> = statement
-        .columns()
-        .zip(sources)
-        .map(|(c, source)| Column {
-            name: c.name().to_owned(),
-            type_name: c.decl_type().unwrap_or_default().to_ascii_uppercase(),
-            source,
-        })
-        .collect();
+    let columns = columns(&statement);
     if columns.is_empty() {
         let before = conn.total_changes();
         statement.raw_execute()?;
@@ -553,6 +591,32 @@ impl Connection for SqliteConnection {
 
     fn begin_import(&mut self) -> BoxFuture<'_, Result<bool, Error>> {
         Box::pin(async { Ok(true) })
+    }
+
+    fn read_table<'a>(
+        &'a mut self,
+        database: &'a str,
+        table: &'a str,
+        chunk: usize,
+        take: &'a mut (dyn FnMut(ResultSet) -> bool + Send),
+    ) -> BoxFuture<'a, Result<bool, Error>> {
+        Box::pin(async move {
+            use sondasql_core::edit::Dialect;
+            let sql = format!(
+                "SELECT * FROM {}",
+                sql::SqliteDialect.qualify(database, table)
+            );
+            let (send, mut parts) = tokio::sync::mpsc::channel(2);
+            let reading = tokio::spawn(self.with(move |conn| read_table(conn, &sql, chunk, &send)));
+            while let Some(part) = parts.recv().await {
+                if !take(part) {
+                    break;
+                }
+            }
+            drop(parts);
+            reading.await.map_err(|e| Error::Other(e.to_string()))??;
+            Ok(true)
+        })
     }
 
     fn begin_snapshot<'a>(&'a mut self, _: &'a str) -> BoxFuture<'a, Result<(), Error>> {

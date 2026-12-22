@@ -996,3 +996,53 @@ async fn imports_in_groups_behave_like_single_statements() {
         2
     );
 }
+
+#[tokio::test]
+async fn a_table_is_read_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = open(&dir).await;
+    run_script(
+        c.as_mut(),
+        "CREATE TABLE sondasql_at_once (n INT, r REAL, s TEXT, b BLOB);
+         WITH RECURSIVE g (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM g WHERE i < 2500)
+         INSERT INTO sondasql_at_once SELECT i, i / 7.0, 'Żółć ' || i, x'00ff' FROM g;",
+    )
+    .await;
+    let page = c
+        .select_page(&PageQuery {
+            database: "main".into(),
+            table: "sondasql_at_once".into(),
+            filter: None,
+            order: None,
+            key: Vec::new(),
+            offset: 0,
+            limit: 10_000,
+        })
+        .await
+        .unwrap()
+        .rows;
+    let mut parts: Vec<sondasql_core::ResultSet> = Vec::new();
+    let mut take = |part| {
+        parts.push(part);
+        true
+    };
+    assert!(c
+        .read_table("main", "sondasql_at_once", 1000, &mut take)
+        .await
+        .unwrap());
+    assert_eq!(parts[0].columns, page.columns);
+    let read: Vec<_> = parts.into_iter().flat_map(|p| p.rows).collect();
+    assert_eq!(read.len(), 2500);
+    assert_eq!(read, page.rows);
+    let mut left = 2;
+    let mut take = |_| {
+        left -= 1;
+        left > 0
+    };
+    assert!(c
+        .read_table("main", "sondasql_at_once", 1000, &mut take)
+        .await
+        .unwrap());
+    assert_eq!(left, 0);
+    assert_eq!(int(&rows(c.as_mut(), "SELECT 5").await[0][0]), 5);
+}

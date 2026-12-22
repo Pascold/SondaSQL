@@ -703,6 +703,19 @@ pub trait Connection: Send {
         Box::pin(async { Ok(false) })
     }
 
+    /// Reads every row of `table` with one statement and hands them to
+    /// `take`, `chunk` at a time, until it returns false. False if this
+    /// connection cannot do it, and nothing was read.
+    fn read_table<'a>(
+        &'a mut self,
+        _database: &'a str,
+        _table: &'a str,
+        _chunk: usize,
+        _take: &'a mut (dyn FnMut(ResultSet) -> bool + Send),
+    ) -> BoxFuture<'a, Result<bool, Error>> {
+        Box::pin(async { Ok(false) })
+    }
+
     /// Starts a transaction that only reads and sees `database` as it is
     /// now, for an export: what others change meanwhile does not show.
     fn begin_snapshot<'a>(&'a mut self, _database: &'a str) -> BoxFuture<'a, Result<(), Error>> {

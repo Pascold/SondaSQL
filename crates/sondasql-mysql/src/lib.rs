@@ -583,6 +583,61 @@ impl Connection for MySqlConnection {
         Box::pin(async { Ok(true) })
     }
 
+    fn read_table<'a>(
+        &'a mut self,
+        database: &'a str,
+        table: &'a str,
+        chunk: usize,
+        take: &'a mut (dyn FnMut(ResultSet) -> bool + Send),
+    ) -> BoxFuture<'a, Result<bool, Error>> {
+        Box::pin(async move {
+            let address = &self.address;
+            // The query timeout of the session is for queries, not for a
+            // table that takes long to write to a file.
+            let no_limit = match self.info.product {
+                Product::MariaDb => "SET SESSION max_statement_time = 0",
+                _ => "SET SESSION max_execution_time = 0",
+            };
+            if let Err(error) = self.conn.query_drop(no_limit).await {
+                tracing::debug!("the query timeout stays for the export: {error}");
+            }
+            let id = u64::from(self.conn.id());
+            let sql = format!(
+                "SELECT * FROM {}.{}",
+                sql::quote_ident(database),
+                sql::quote_ident(table)
+            );
+            let mut result = self
+                .conn
+                .query_iter(sql)
+                .await
+                .map_err(|e| map_error(e, address))?;
+            let columns: Vec<mysql_async::Column> = result
+                .columns()
+                .map(|columns| columns.to_vec())
+                .unwrap_or_default();
+            let kinds: Vec<values::Kind> = columns.iter().map(values::Kind::of).collect();
+            let shown: Vec<sondasql_core::Column> = columns.iter().map(values::column).collect();
+            let part = |rows| ResultSet {
+                columns: shown.clone(),
+                rows,
+            };
+            let mut rows = Vec::with_capacity(chunk);
+            while let Some(row) = result.next().await.map_err(|e| map_error(e, address))? {
+                rows.push(convert_row(row, &kinds));
+                if rows.len() == chunk && !take(part(std::mem::take(&mut rows))) {
+                    // The rest would still have to be read.
+                    MySqlDriver.cancel(&self.params, id).await?;
+                    while let Ok(Some(_)) = result.next().await {}
+                    return Ok(true);
+                }
+            }
+            // Also without rows, for the names of the columns.
+            take(part(rows));
+            Ok(true)
+        })
+    }
+
     fn begin_snapshot<'a>(&'a mut self, _: &'a str) -> BoxFuture<'a, Result<(), Error>> {
         Box::pin(async move {
             for sql in [

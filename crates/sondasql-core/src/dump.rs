@@ -343,15 +343,10 @@ impl Export<'_> {
                 }
             }
             if options.content.data() {
-                self.rows_of(database, &table.name, |export, rows| {
-                    let text = export::inserts(
-                        export.dialect,
-                        None,
-                        &table.name,
-                        rows,
-                        options.rows_per_insert,
-                    );
-                    export.out.write_all(text.as_bytes())
+                self.rows_of(database, &table.name, |out, dialect, rows| {
+                    let text =
+                        export::inserts(dialect, None, &table.name, rows, options.rows_per_insert);
+                    out.write_all(text.as_bytes())
                 })
                 .await?;
             }
@@ -416,7 +411,7 @@ impl Export<'_> {
         self.total = 1;
         self.report(table)?;
         let mut first = true;
-        self.rows_of(database, table, |export, rows| {
+        self.rows_of(database, table, |out, _, rows| {
             // The header and the byte order mark come once, at the start.
             let chunk = CsvOptions {
                 header: options.header && first,
@@ -424,7 +419,7 @@ impl Export<'_> {
                 ..options.clone()
             };
             first = false;
-            export.out.write_all(export::csv(rows, &chunk).as_bytes())
+            out.write_all(export::csv(rows, &chunk).as_bytes())
         })
         .await?;
         self.done = 1;
@@ -434,13 +429,15 @@ impl Export<'_> {
     /// Reads every row of `table` a chunk at a time, in the order of its
     /// primary key when it has one, and hands each chunk to `write`. A
     /// chunk starts after the last key of the one before, so the last is
-    /// as quick as the first; without a usable key the server has to count
-    /// the rows before it.
+    /// as quick as the first. Without a usable key one statement reads the
+    /// table; where that is not possible, the server has to count the rows
+    /// before each chunk.
     async fn rows_of(
         &mut self,
         database: &str,
         table: &str,
-        mut write: impl FnMut(&mut Self, &crate::ResultSet) -> std::io::Result<()>,
+        mut write: impl FnMut(&mut (dyn Write + Send), &dyn Dialect, &crate::ResultSet) -> std::io::Result<()>
+            + Send,
     ) -> Result<(), ExportError> {
         let indexes = self
             .connection
@@ -452,6 +449,9 @@ impl Export<'_> {
             ..TableStructure::default()
         };
         let key = primary_key(&structure).unwrap_or_default();
+        if key.is_empty() && self.read_at_once(database, table, &mut write).await? {
+            return Ok(());
+        }
         let mut read = 0;
         let mut after = None;
         loop {
@@ -472,14 +472,76 @@ impl Export<'_> {
                 }
                 Err(error) => return Err(error.into()),
             };
-            write(self, &page.rows)?;
+            let next = after_last(self.dialect, &page.rows, &key);
+            // Nothing is written yet.
+            if read == 0
+                && page.has_more
+                && next.is_none()
+                && self.read_at_once(database, table, &mut write).await?
+            {
+                return Ok(());
+            }
+            write(&mut *self.out, self.dialect, &page.rows)?;
             self.rows += page.rows.rows.len() as u64;
             self.report(table)?;
             if !page.has_more {
                 return Ok(());
             }
             read += page.rows.rows.len() as u64;
-            after = after_last(self.dialect, &page.rows, &key);
+            after = next;
+        }
+    }
+
+    /// Reads `table` with one statement; false if the connection cannot.
+    async fn read_at_once(
+        &mut self,
+        database: &str,
+        table: &str,
+        write: &mut (impl FnMut(
+            &mut (dyn Write + Send),
+            &dyn Dialect,
+            &crate::ResultSet,
+        ) -> std::io::Result<()>
+                  + Send),
+    ) -> Result<bool, ExportError> {
+        let Self {
+            connection,
+            dialect,
+            out,
+            progress,
+            cancelled,
+            done,
+            total,
+            rows: count,
+        } = self;
+        let mut failure = None;
+        let mut take = |rows: crate::ResultSet| {
+            if cancelled.load(Ordering::SeqCst) {
+                failure = Some(ExportError::Cancelled);
+                return false;
+            }
+            if let Err(error) = write(&mut **out, *dialect, &rows) {
+                failure = Some(error.into());
+                return false;
+            }
+            *count += rows.rows.len() as u64;
+            progress(ExportProgress {
+                object: table.to_owned(),
+                done: *done,
+                total: *total,
+                rows: *count,
+            });
+            true
+        };
+        let read = connection
+            .read_table(database, table, CHUNK as usize, &mut take)
+            .await;
+        match (failure, read) {
+            (Some(failure), _) => Err(failure),
+            (None, Ok(read)) => Ok(read),
+            // A query stopped by a cancel fails; that is the cancel.
+            (None, Err(_)) if cancelled.load(Ordering::SeqCst) => Err(ExportError::Cancelled),
+            (None, Err(error)) => Err(error.into()),
         }
     }
 }

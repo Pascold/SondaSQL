@@ -281,6 +281,8 @@ impl Drop for Server {
 
 struct PgConnection {
     params: ConnectParams,
+    /// The database whose snapshot is open, see [`Connection::begin_snapshot`].
+    snapshot: Option<String>,
     /// The database of the open transaction, see [`Connection::transaction`].
     transaction: Option<(String, u64)>,
     /// Transactions started so far.
@@ -515,6 +517,7 @@ impl PgConnection {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let mut connection = PgConnection {
             params: params.clone(),
+            snapshot: None,
             transaction: None,
             transactions: 0,
             servers: HashMap::from([(database.clone(), server)]),
@@ -1027,6 +1030,53 @@ impl Connection for PgConnection {
         })
     }
 
+    /// Through a cursor, which needs the transaction of the snapshot.
+    fn read_table<'a>(
+        &'a mut self,
+        database: &'a str,
+        table: &'a str,
+        chunk: usize,
+        take: &'a mut (dyn FnMut(ResultSet) -> bool + Send),
+    ) -> BoxFuture<'a, Result<bool, Error>> {
+        Box::pin(async move {
+            use sondasql_core::edit::Dialect;
+            let (home, _) = namespace::split(database);
+            let home = if home.is_empty() {
+                self.current.clone()
+            } else {
+                home
+            };
+            if self.snapshot.as_ref() != Some(&home) {
+                return Ok(false);
+            }
+            let before = std::mem::replace(&mut self.current, home);
+            let result = async {
+                let from = sql::PostgresDialect.qualify(database, table);
+                self.run(
+                    &format!("DECLARE sondasql_rows NO SCROLL CURSOR FOR SELECT * FROM {from}"),
+                    0,
+                )
+                .await?;
+                let fetch = format!("FETCH {chunk} FROM sondasql_rows");
+                loop {
+                    let outcome = self.run(&fetch, chunk).await?.into_iter().next();
+                    let Some(QueryOutcome::Rows { rows, .. }) = outcome else {
+                        break;
+                    };
+                    let last = rows.rows.len() < chunk;
+                    if !take(rows) || last {
+                        break;
+                    }
+                }
+                self.run("CLOSE sondasql_rows", 0).await?;
+                Ok(true)
+            }
+            .await;
+            self.current = before;
+            result
+        })
+    }
+
     /// Not followed as a transaction of the user: an error ends the export
     /// anyway, so its statements need no savepoints.
     fn begin_snapshot<'a>(&'a mut self, database: &'a str) -> BoxFuture<'a, Result<(), Error>> {
@@ -1045,12 +1095,19 @@ impl Connection for PgConnection {
                     .await
                     .map_err(|e| map_error(e, sql, &address))?;
             }
+            let (home, _) = namespace::split(database);
+            self.snapshot = Some(if home.is_empty() {
+                self.current.clone()
+            } else {
+                home
+            });
             Ok(())
         })
     }
 
     fn end_snapshot<'a>(&'a mut self, database: &'a str) -> BoxFuture<'a, Result<(), Error>> {
         Box::pin(async move {
+            self.snapshot = None;
             let address = self.address.clone();
             let (server, _) = self.at(database).await?;
             server

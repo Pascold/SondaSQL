@@ -3384,3 +3384,93 @@ async fn mariadb_imports_in_groups() {
 async fn mysql_imports_in_groups() {
     imports_in_groups("mysql").await;
 }
+
+/// One statement reads the same rows as pages do, and can stop.
+async fn reads_a_table_at_once(engine: &str) {
+    use sondasql_core::{PageQuery, ResultSet};
+
+    let target = target(engine);
+    let db = target.database.clone();
+    let mut c = MySqlDriver
+        .connect(&params(&target, TlsMode::Disabled))
+        .await
+        .unwrap_or_else(|e| panic!("{engine}: {e}"));
+    let table = format!("{db}.sondasql_at_once");
+    for sql in [
+        format!("DROP TABLE IF EXISTS {table}"),
+        format!(
+            "CREATE TABLE {table} (n BIGINT UNSIGNED, f DOUBLE, d DECIMAL(6,2), s VARCHAR(20), b BLOB, \
+             t DATETIME(3), j JSON, e ENUM('x','y'), z BIT(9)) ENGINE = InnoDB"
+        ),
+        format!(
+            "INSERT INTO {table} VALUES (18446744073709551615, 0.1, 1.50, 'Żółć', X'00FF', \
+             '2026-01-02 03:04:05.678', '[1]', 'y', b'101'), (NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL)"
+        ),
+    ] {
+        c.execute(&sql, 0).await.unwrap_or_else(|e| panic!("{sql}: {e}"));
+    }
+    for _ in 0..12 {
+        c.execute(&format!("INSERT INTO {table} SELECT * FROM {table}"), 0)
+            .await
+            .unwrap();
+    }
+    let query = PageQuery {
+        database: db.clone(),
+        table: "sondasql_at_once".into(),
+        filter: None,
+        order: None,
+        key: Vec::new(),
+        offset: 0,
+        limit: 10_000,
+    };
+    let page = c.select_page(&query).await.unwrap().rows;
+    let mut parts: Vec<ResultSet> = Vec::new();
+    let mut take = |part| {
+        parts.push(part);
+        true
+    };
+    assert!(c
+        .read_table(&db, "sondasql_at_once", 1000, &mut take)
+        .await
+        .unwrap());
+    assert_eq!(parts.len(), 9, "{engine}");
+    assert_eq!(parts[0].columns, page.columns);
+    let rows: Vec<_> = parts.into_iter().flat_map(|p| p.rows).collect();
+    assert_eq!(rows, page.rows, "{engine}");
+    // It stops when asked, and the connection goes on.
+    let mut left = 2;
+    let mut take = |_| {
+        left -= 1;
+        left > 0
+    };
+    assert!(c
+        .read_table(&db, "sondasql_at_once", 1000, &mut take)
+        .await
+        .unwrap());
+    assert_eq!(count(c.as_mut(), "SELECT 5").await, 5);
+    // An empty table still has its columns.
+    c.execute(&format!("TRUNCATE {table}"), 0).await.unwrap();
+    let mut empty = Vec::new();
+    let mut take = |part: ResultSet| {
+        empty.push((part.columns.len(), part.rows.len()));
+        true
+    };
+    assert!(c
+        .read_table(&db, "sondasql_at_once", 1000, &mut take)
+        .await
+        .unwrap());
+    assert_eq!(empty, [(9, 0)]);
+    c.execute(&format!("DROP TABLE {table}"), 0).await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs the DBDock MariaDB database"]
+async fn mariadb_reads_a_table_at_once() {
+    reads_a_table_at_once("mariadb").await;
+}
+
+#[tokio::test]
+#[ignore = "needs the DBDock MySQL database"]
+async fn mysql_reads_a_table_at_once() {
+    reads_a_table_at_once("mysql").await;
+}
