@@ -1401,11 +1401,6 @@ impl Connection for PgConnection {
                 let (client, schema) = self.at(database).await?;
                 return sql::create_table(client, &schema, name, &address, true).await;
             }
-            if kind == ObjectKind::Trigger {
-                let (client, schema) = self.at(database).await?;
-                let all = texts(client, sql::TRIGGERS_SQL, &[&schema, name], &address).await?;
-                return Ok(several(all).join(";\n"));
-            }
             let create = self.create_statement(database, name, kind).await?;
             let (client, schema) = self.at(database).await?;
             let quoted =

@@ -60,9 +60,11 @@ export const isObjectDirty = (view: ObjectEditorState | undefined) =>
 /** The name a saved object has in the tree. Mostly the one in the
  *  editor; PostgreSQL names routines with the types of their arguments
  *  (`add(integer, integer)`), so the saved one is the routine of that name
- *  that was not there before, or else the one the tab showed. */
+ *  that was not there before, or else the one the tab showed. A trigger
+ *  whose name several tables use has its table after it. */
 export function savedName(
   typed: string,
+  table: string,
   kind: ObjectKind,
   shown: string | null,
   before: DbObject[] | null,
@@ -70,6 +72,8 @@ export function savedName(
 ): string {
   const named = (after ?? []).filter((o) => o.kind === kind);
   if (named.some((o) => o.name === typed)) return typed;
+  const onTable = `${typed} ON ${table}`;
+  if (kind === "trigger" && named.some((o) => o.name === onTable)) return onTable;
   const overloads = named.map((o) => o.name).filter((n) => n.startsWith(`${typed}(`) && n.endsWith(")"));
   const old = new Set((before ?? []).filter((o) => o.kind === kind).map((o) => o.name));
   const fresh = overloads.filter((n) => !old.has(n));
@@ -235,7 +239,7 @@ export const useObjectEditor = create<ObjectEditorStore>((set, get) => {
         }
         const listed = objectsOf(view.conn, view.database);
         const reloaded = await reloadObjects(view.conn, view.database);
-        const name = savedName(view.draft.name.trim(), view.kind, view.name, listed, reloaded);
+        const name = savedName(view.draft.name.trim(), view.draft.table.trim(), view.kind, view.name, listed, reloaded);
         patch(tab, { saving: false, confirming: null, name });
         await load(tab);
         return name;

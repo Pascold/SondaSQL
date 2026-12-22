@@ -250,12 +250,6 @@ pub(crate) const VIEW_EXTRAS_SQL: &str = "SELECT x.s FROM (\
      WHERE n.nspname = $1 AND c.relname = $2 AND c.relkind = 'm') x \
      WHERE x.s IS NOT NULL ORDER BY x.o, x.s";
 
-/// Every trigger of that name: each table may have one. Those of
-/// partitions come with the trigger of the partitioned table.
-pub(crate) const TRIGGERS_SQL: &str = "SELECT pg_get_triggerdef(t.oid, true) FROM pg_trigger t \
-     JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace \
-     WHERE n.nspname = $1 AND t.tgname = $2 AND NOT t.tgisinternal AND t.tgparentid = 0 ORDER BY t.oid";
-
 /// Tables and the partitions (or heirs) they have in the same schema, with
 /// the bounds of a partition.
 pub(crate) const PARTS_SQL: &str = "SELECT p.relname::text, c.relname::text, \
@@ -265,13 +259,18 @@ pub(crate) const PARTS_SQL: &str = "SELECT p.relname::text, c.relname::text, \
      WHERE n.nspname = $1 AND p.relnamespace = c.relnamespace AND c.relkind IN ('r', 'p', 'f') \
      ORDER BY p.relname, i.inhseqno, c.relname";
 
+/// A trigger by the name [`OBJECTS_SQL`] gives it. Those of partitions come
+/// with the trigger of the partitioned table.
 pub(crate) const TRIGGER_SQL: &str = "SELECT pg_get_triggerdef(t.oid, true) FROM pg_trigger t \
      JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace \
-     WHERE n.nspname = $1 AND t.tgname = $2 AND NOT t.tgisinternal ORDER BY t.oid LIMIT 1";
+     WHERE n.nspname = $1 AND (t.tgname::text || ' ON ' || c.relname::text = $2 OR t.tgname = $2::text) \
+       AND NOT t.tgisinternal AND t.tgparentid = 0 \
+     ORDER BY t.tgname = $2::text, t.oid LIMIT 1";
 
 /// The objects of a schema: name, kind and detail. Objects of extensions
 /// stay out, and so do sequences a column owns (serial and identity
-/// columns make them) and the functions a range type makes.
+/// columns make them) and the functions a range type makes. Triggers of the
+/// same name on several tables are named with their table, `name ON table`.
 pub(crate) const OBJECTS_SQL: &str = "SELECT c.relname::text, \
      CASE WHEN c.relkind IN ('v', 'm') THEN 'view' ELSE 'table' END, \
      CASE c.relkind WHEN 'm' THEN 'materialized' ELSE '' END \
@@ -284,9 +283,10 @@ pub(crate) const OBJECTS_SQL: &str = "SELECT c.relname::text, \
      LEFT JOIN pg_depend d ON d.classid = 'pg_proc'::regclass AND d.objid = p.oid AND d.deptype IN ('e', 'i') \
      WHERE n.nspname = $1 AND p.prokind IN ('f', 'p') AND d.objid IS NULL \
      UNION ALL \
-     SELECT DISTINCT t.tgname::text, 'trigger', '' FROM pg_trigger t \
+     SELECT t.tgname::text || CASE WHEN count(*) OVER (PARTITION BY t.tgname) > 1 \
+       THEN ' ON ' || c.relname::text ELSE '' END, 'trigger', '' FROM pg_trigger t \
      JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace \
-     WHERE n.nspname = $1 AND NOT t.tgisinternal \
+     WHERE n.nspname = $1 AND NOT t.tgisinternal AND t.tgparentid = 0 \
      UNION ALL \
      SELECT c.relname::text, 'sequence', '' FROM pg_class c \
      JOIN pg_namespace n ON n.oid = c.relnamespace \
@@ -436,6 +436,16 @@ fn drop_routines(schema_sql: &str, name: &str, procedure: bool) -> String {
          WHERE n.nspname = {schema_sql} AND (p.proname = {name} OR {SIGNATURE} = {name}) \
          AND p.prokind = '{kind}' LOOP \
          EXECUTE 'DROP {word} ' || r.f; END LOOP; END $sondasql$"
+    )
+}
+
+/// The condition that finds the trigger `g` of the table `c` by its name in
+/// the tree: `name`, or `name ON table` where several tables have one.
+fn trigger_named(name: &str) -> String {
+    let name = quote_text(name);
+    format!(
+        "(g.tgname = {name} OR g.tgname::text || ' ON ' || c.relname::text = {name}) \
+         AND NOT g.tgisinternal AND g.tgparentid = 0"
     )
 }
 
@@ -730,19 +740,19 @@ impl Dialect for PostgresDialect {
                 false,
             ),
             ObjectKind::Extension => format!("DROP EXTENSION {}", quote_ident(name)),
-            // A trigger is dropped on its table; a view may be a
-            // materialized one.
+            // A trigger is dropped on its table, never on one of several.
             ObjectKind::Trigger => format!(
-                "DO $sondasql$ DECLARE t text; BEGIN \
-                 SELECT quote_ident(n.nspname) || '.' || quote_ident(c.relname) INTO t \
+                "DO $sondasql$ DECLARE d text[]; BEGIN \
+                 SELECT array_agg(format('DROP TRIGGER %I ON %I.%I', g.tgname, n.nspname, c.relname)) INTO d \
                  FROM pg_trigger g JOIN pg_class c ON c.oid = g.tgrelid \
                  JOIN pg_namespace n ON n.oid = c.relnamespace \
-                 WHERE n.nspname = {} AND g.tgname = {} AND NOT g.tgisinternal LIMIT 1; \
-                 IF t IS NOT NULL THEN EXECUTE format('DROP TRIGGER %I ON %s', {}, t); END IF; END $sondasql$",
+                 WHERE n.nspname = {} AND {}; \
+                 IF cardinality(d) > 1 THEN RAISE EXCEPTION 'several tables have a trigger of this name'; END IF; \
+                 IF d IS NOT NULL THEN EXECUTE d[1]; END IF; END $sondasql$",
                 quote_text(&schema),
-                quote_text(name),
-                quote_text(name)
+                trigger_named(name)
             ),
+            // A view may be a materialized one.
             ObjectKind::View | ObjectKind::Event => format!(
                 "DO $sondasql$ BEGIN IF EXISTS (SELECT 1 FROM pg_matviews \
                  WHERE schemaname = {} AND matviewname = {}) \
@@ -772,14 +782,14 @@ impl Dialect for PostgresDialect {
                     quote_text(&format!("DROP VIEW IF EXISTS {target} CASCADE"))
                 )
             }
-            // One for each table that has it, as the dump makes them.
             ObjectKind::Trigger => format!(
                 "DO $sondasql$ DECLARE r record; BEGIN \
-                 FOR r IN SELECT c.oid::regclass AS t FROM pg_trigger g JOIN pg_class c ON c.oid = g.tgrelid \
+                 FOR r IN SELECT g.tgname AS g, c.oid::regclass AS t FROM pg_trigger g \
+                 JOIN pg_class c ON c.oid = g.tgrelid \
                  JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = current_schema() \
-                 AND g.tgname = {0} AND NOT g.tgisinternal AND g.tgparentid = 0 LOOP \
-                 EXECUTE format('DROP TRIGGER %I ON %s', {0}, r.t); END LOOP; END $sondasql$",
-                quote_text(name)
+                 AND {} LOOP \
+                 EXECUTE format('DROP TRIGGER %I ON %s', r.g, r.t); END LOOP; END $sondasql$",
+                trigger_named(name)
             ),
             ObjectKind::Procedure => drop_routines("current_schema()", name, true),
             ObjectKind::Function | ObjectKind::Event => {

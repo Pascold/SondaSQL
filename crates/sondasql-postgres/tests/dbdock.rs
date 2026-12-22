@@ -2614,3 +2614,90 @@ async fn functions_with_unnamed_arguments_are_saved() {
     assert_eq!(found[0], [Value::Int(2), Value::Int(1)]);
     run_script(c.as_mut(), &format!("DROP SCHEMA {name} CASCADE")).await;
 }
+
+/// Several tables may have a trigger of the same name: each is an object of
+/// its own, and dropping or saving one leaves the others alone.
+#[tokio::test]
+#[ignore = "needs the DBDock PostgreSQL database"]
+async fn triggers_of_the_same_name_are_told_apart() {
+    let (target, mut c) = connect().await;
+    let name = "sondasql_test_triggers";
+    schema(
+        c.as_mut(),
+        name,
+        r#"CREATE TABLE a (n int); CREATE TABLE b (n int); CREATE TABLE "C on 'd" (n int);
+           CREATE TABLE parted (n int) PARTITION BY LIST (n);
+           CREATE TABLE part PARTITION OF parted DEFAULT;
+           CREATE FUNCTION f() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$;
+           CREATE TRIGGER t BEFORE INSERT ON a FOR EACH ROW EXECUTE FUNCTION f();
+           CREATE TRIGGER t BEFORE INSERT ON b FOR EACH ROW EXECUTE FUNCTION f();
+           CREATE TRIGGER t BEFORE INSERT ON "C on 'd" FOR EACH ROW EXECUTE FUNCTION f();
+           CREATE TRIGGER single AFTER INSERT ON a FOR EACH ROW EXECUTE FUNCTION f();
+           CREATE TRIGGER on_parts AFTER INSERT ON parted FOR EACH ROW EXECUTE FUNCTION f()"#,
+    )
+    .await;
+    let ns = namespace(&target.database, name);
+    let dialect = PostgresDriver.dialect();
+    async fn triggers(c: &mut dyn Connection, ns: &str) -> Vec<String> {
+        let objects = c.list_objects(ns).await.unwrap();
+        objects
+            .into_iter()
+            .filter(|o| o.kind == ObjectKind::Trigger)
+            .map(|o| o.name)
+            .collect()
+    }
+    // The trigger of a partition belongs to its table's.
+    assert_eq!(
+        triggers(c.as_mut(), &ns).await,
+        ["on_parts", "single", "t ON a", "t ON b", "t ON C on 'd"]
+    );
+    for (shown, table) in [
+        ("t ON a", "a"),
+        ("t ON b", "b"),
+        ("t ON C on 'd", "C on 'd"),
+    ] {
+        let create = c
+            .create_statement(&ns, shown, ObjectKind::Trigger)
+            .await
+            .unwrap();
+        let design = dialect.parse_object(ObjectKind::Trigger, &create).unwrap();
+        assert_eq!((design.name.as_str(), design.table.as_str()), ("t", table));
+    }
+
+    // One saved in the editor.
+    let create = c
+        .create_statement(&ns, "t ON b", ObjectKind::Trigger)
+        .await
+        .unwrap();
+    let original = dialect.parse_object(ObjectKind::Trigger, &create).unwrap();
+    let mut design = original.clone();
+    design.timing = "AFTER".into();
+    for s in dialect
+        .object_statements(&ns, Some(&original), &design)
+        .statements
+    {
+        c.execute(&s, 1)
+            .await
+            .unwrap_or_else(|e| panic!("{e}\n{s}"));
+    }
+    for (shown, timing) in [("t ON a", "BEFORE"), ("t ON b", "AFTER")] {
+        let create = c
+            .create_statement(&ns, shown, ObjectKind::Trigger)
+            .await
+            .unwrap();
+        assert!(create.contains(timing), "{create}");
+    }
+
+    // The name alone does not say which one to drop.
+    let drop = |name: &str| dialect.drop_object(ObjectKind::Trigger, &ns, name);
+    let error = c.execute(&drop("t"), 1).await.unwrap_err().to_string();
+    assert!(error.contains("several tables"), "{error}");
+    c.execute(&drop("t ON C on 'd"), 1).await.unwrap();
+    c.execute(&drop("t ON a"), 1).await.unwrap();
+    // The last one has its name for itself; the longer one still finds it.
+    assert_eq!(triggers(c.as_mut(), &ns).await, ["on_parts", "single", "t"]);
+    c.execute(&drop("t ON b"), 1).await.unwrap();
+    c.execute(&drop("on_parts"), 1).await.unwrap();
+    assert_eq!(triggers(c.as_mut(), &ns).await, ["single"]);
+    run_script(c.as_mut(), &format!("DROP SCHEMA {name} CASCADE")).await;
+}
