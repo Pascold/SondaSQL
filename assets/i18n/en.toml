@@ -1185,6 +1185,7 @@ preview_text = "Manual commit: the statements join the open transaction and wait
 cancelled = "cancelled"
 not_connected = "the connection is closed"
 read_only = "the session is read-only: only statements that read can run"
+one_statement = "only one statement can run here"
 timed_out = "the server did not answer in time; the connection was opened again"
 given_up = "cancelled; the connection was opened again"
 transaction_lost = "the connection broke and the server rolled back the open transaction; nothing ran"

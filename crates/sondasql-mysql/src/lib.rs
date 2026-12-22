@@ -128,7 +128,7 @@ async fn connect(params: &ConnectParams) -> Result<MySqlConnection, Error> {
     if params.read_only {
         // The server refuses what slips past the check of each statement,
         // such as a WITH that deletes.
-        conn.query_drop("SET SESSION TRANSACTION READ ONLY")
+        conn.query_drop(READ_ONLY_SQL)
             .await
             .map_err(|e| map_error(e, &address))?;
     }
@@ -280,6 +280,9 @@ fn convert_row(row: mysql_async::Row, kinds: &[values::Kind]) -> Vec<sondasql_co
         .collect()
 }
 
+/// Makes the server refuse writes.
+const READ_ONLY_SQL: &str = "SET SESSION TRANSACTION READ ONLY";
+
 struct MySqlConnection {
     conn: mysql_async::Conn,
     /// The open transaction, see [`Connection::transaction`].
@@ -341,6 +344,23 @@ fn sort_objects(objects: &mut [DbObject]) {
 }
 
 impl MySqlConnection {
+    /// Before a statement of a read-only session: it must be a single one,
+    /// and the server refuses writes again, whatever a variable or a
+    /// statement before switched on.
+    async fn guard_read_only(&mut self, sql: &[u8]) -> Result<(), Error> {
+        use sondasql_core::sql::{run, SqlSyntax};
+        if !self.params.read_only {
+            return Ok(());
+        }
+        if !run::one_statement(&String::from_utf8_lossy(sql), SqlSyntax::MySql) {
+            return Err(Error::Other(run::ONE_STATEMENT.into()));
+        }
+        self.conn
+            .query_drop(READ_ONLY_SQL)
+            .await
+            .map_err(|e| map_error(e, &self.address))
+    }
+
     /// Runs `sql` and reads all its results.
     async fn run_bytes(&mut self, sql: &[u8], max_rows: usize) -> Result<Vec<QueryOutcome>, Error> {
         let address = &self.address;
@@ -535,6 +555,12 @@ impl Connection for MySqlConnection {
     fn select_page<'a>(&'a mut self, query: &'a PageQuery) -> BoxFuture<'a, Result<Page, Error>> {
         Box::pin(async move {
             let sql = sql::page_sql(query);
+            // The filter is typed text: a condition and nothing more.
+            let syntax = sondasql_core::sql::SqlSyntax::MySql;
+            if sondasql_core::sql::split::split_with(&sql, syntax).len() > 1 {
+                return Err(Error::Other(sondasql_core::sql::run::ONE_STATEMENT.into()));
+            }
+            self.guard_read_only(sql.as_bytes()).await?;
             let address = &self.address;
             let result = self
                 .conn
@@ -685,6 +711,7 @@ impl Connection for MySqlConnection {
         max_rows: usize,
     ) -> BoxFuture<'a, Result<Vec<QueryOutcome>, Error>> {
         Box::pin(async move {
+            self.guard_read_only(sql).await?;
             let result = self.run_bytes(sql, max_rows).await;
             self.follow_transaction(&String::from_utf8_lossy(sql), &result);
             result

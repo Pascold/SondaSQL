@@ -1185,6 +1185,7 @@ preview_text = "Ręczne zatwierdzanie: polecenia dołączą do otwartej transakc
 cancelled = "anulowano"
 not_connected = "połączenie jest zamknięte"
 read_only = "sesja jest tylko do odczytu: działają tylko polecenia, które czytają"
+one_statement = "tu może działać tylko jedno polecenie"
 timed_out = "serwer nie odpowiedział na czas; połączenie otwarto ponownie"
 given_up = "anulowano; połączenie otwarto ponownie"
 transaction_lost = "połączenie zostało przerwane, a serwer wycofał otwartą transakcję; nic nie zostało wykonane"

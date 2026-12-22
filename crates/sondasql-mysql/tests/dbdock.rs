@@ -11,7 +11,7 @@
 
 use std::path::PathBuf;
 
-use sondasql_core::{ConnectParams, Driver, Error, ObjectKind, Product, TlsMode};
+use sondasql_core::{ConnectParams, Driver, Error, ObjectKind, PageQuery, Product, TlsMode};
 use sondasql_mysql::MySqlDriver;
 
 /// Connection data of one DBDock database.
@@ -1331,6 +1331,57 @@ async fn read_only_sessions_cannot_write(engine: &str) {
         .await
         .expect_err("the insert is refused");
     assert!(matches!(error, Error::Server { code: 1792, .. }), "{error}");
+    // Nor does it get writable by a variable or a second statement.
+    reader
+        .execute("SET SESSION transaction_read_only = 0", 1)
+        .await
+        .ok();
+    let error = reader
+        .execute("INSERT INTO sondasql_read_only_test VALUES (2)", 1)
+        .await
+        .expect_err("the insert is still refused");
+    assert!(matches!(error, Error::Server { code: 1792, .. }), "{error}");
+    reader
+        .execute("SET SESSION sql_mode = 'NO_BACKSLASH_ESCAPES'", 1)
+        .await
+        .expect("sql mode");
+    reader
+        .execute(
+            r"SELECT '\'; SET SESSION TRANSACTION READ WRITE; INSERT INTO sondasql_read_only_test VALUES (3); -- '",
+            1,
+        )
+        .await
+        .expect_err("two statements in one are refused");
+    assert_eq!(
+        count(
+            writer.as_mut(),
+            "SELECT COUNT(*) FROM sondasql_read_only_test"
+        )
+        .await,
+        0
+    );
+    // A filter is a condition and nothing more, in any session.
+    let page = PageQuery {
+        database: target.database.clone(),
+        table: "sondasql_read_only_test".into(),
+        filter: Some("1 = 1); INSERT INTO sondasql_read_only_test VALUES (4); -- ".into()),
+        key: Vec::new(),
+        order: None,
+        offset: 0,
+        limit: 10,
+    };
+    writer
+        .select_page(&page)
+        .await
+        .expect_err("a second statement in the filter");
+    assert_eq!(
+        count(
+            writer.as_mut(),
+            "SELECT COUNT(*) FROM sondasql_read_only_test"
+        )
+        .await,
+        0
+    );
     reader.close().await.expect("close reader");
     writer
         .execute("DROP TABLE sondasql_read_only_test", 1)

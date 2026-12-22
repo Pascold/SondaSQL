@@ -279,6 +279,9 @@ impl Drop for Server {
     }
 }
 
+/// Makes the server refuse writes.
+const READ_ONLY_SQL: &str = "SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY";
+
 struct PgConnection {
     params: ConnectParams,
     /// The database whose snapshot is open, see [`Connection::begin_snapshot`].
@@ -370,7 +373,7 @@ async fn open_server(params: &ConnectParams, database: &str) -> Result<Server, E
     };
     if params.read_only {
         client
-            .batch_execute("SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY")
+            .batch_execute(READ_ONLY_SQL)
             .await
             .map_err(|e| map_error(e, "", &address))?;
     }
@@ -728,8 +731,17 @@ impl PgConnection {
             self.params.tls_host.clone(),
             self.params.tls_files.clone(),
         );
+        let read_only = self.params.read_only;
         let server = self.server(&current).await?;
         let client = &server.client;
+        // Whatever a statement before switched on, the server refuses
+        // writes again.
+        if read_only {
+            client
+                .batch_execute(READ_ONLY_SQL)
+                .await
+                .map_err(|e| map_error(e, sql, &address))?;
+        }
         // Statements with parameters or several commands cannot be prepared;
         // their columns are text then. In a transaction a failed prepare
         // must not cost it.
@@ -998,6 +1010,12 @@ impl Connection for PgConnection {
                 self.current = database;
             }
             let sql = sql::page_sql(query);
+            // The filter is typed text: a condition and nothing more.
+            let syntax = sondasql_core::sql::SqlSyntax::Postgres;
+            if sondasql_core::sql::split::split_with(&sql, syntax).len() > 1 {
+                self.current = before;
+                return Err(Error::Other(sondasql_core::sql::run::ONE_STATEMENT.into()));
+            }
             let limit = usize::try_from(query.limit).unwrap_or(usize::MAX);
             let result = self.run(&sql, limit.saturating_add(1)).await;
             self.current = before;

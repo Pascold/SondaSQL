@@ -99,14 +99,10 @@ pub fn error_line(statement_line: usize, message: &str) -> usize {
 /// `SELECT`, `SHOW`, `EXPLAIN`, `DESCRIBE`, `USE`, `HELP`, a `WITH` query,
 /// `TABLE`, `VALUES` and `SET` of the session's own variables. `SELECT … INTO
 /// OUTFILE` writes a file and is refused; a `WITH` that writes is refused by
-/// the server, which runs the session read-only.
+/// the server, which runs the session read-only; what would switch that off
+/// is refused here. `/*! … */` is code for MariaDB and MySQL.
 pub fn reads_only(sql: &str) -> bool {
-    use super::tokens::{tokenize, TokenKind};
-    let words: Vec<String> = tokenize(sql)
-        .into_iter()
-        .filter(|t| !matches!(t.kind, TokenKind::Whitespace | TokenKind::Comment))
-        .map(|t| sql[t.start..t.end].to_ascii_uppercase())
-        .collect();
+    let words = code_words(sql, SqlSyntax::MySql);
     let first = words.iter().find(|w| w.as_str() != "(").map(String::as_str);
     let writes_file = words
         .windows(2)
@@ -115,18 +111,59 @@ pub fn reads_only(sql: &str) -> bool {
         Some(
             "SELECT" | "SHOW" | "EXPLAIN" | "DESCRIBE" | "DESC" | "USE" | "HELP" | "WITH" | "TABLE"
             | "VALUES",
-        ) => !writes_file,
+        ) => !writes_file && !words.iter().any(|w| w == "SET_CONFIG"),
         Some("SET") => {
             !words.iter().any(|w| {
                 matches!(
                     w.as_str(),
                     "GLOBAL" | "PERSIST" | "PERSIST_ONLY" | "PASSWORD" | "ROLE" | "TRANSACTION"
-                )
+                ) || w.contains("READ_ONLY")
             }) && !words.iter().any(|w| w.starts_with("@"))
+                && words.get(1).is_none_or(|w| w != "STATEMENT")
         }
         _ => false,
     }
 }
+
+/// The words, strings and signs of `sql` in upper case, with those of
+/// `/*! … */` comments, which MariaDB and MySQL run.
+fn code_words(sql: &str, syntax: SqlSyntax) -> Vec<String> {
+    use super::tokens::{is_executable_comment, tokenize_with, TokenKind};
+    let mut words = Vec::new();
+    for token in tokenize_with(sql, syntax) {
+        let text = &sql[token.start..token.end];
+        match token.kind {
+            TokenKind::Whitespace => {}
+            TokenKind::Comment => {
+                if syntax == SqlSyntax::MySql && is_executable_comment(text) {
+                    let code = text.trim_start_matches("/*").trim_start_matches(['M', 'm']);
+                    let code = code
+                        .trim_start_matches('!')
+                        .trim_start_matches(|c: char| c.is_ascii_digit());
+                    words.extend(code_words(code.trim_end_matches("*/"), syntax));
+                }
+            }
+            _ => words.push(text.to_ascii_uppercase()),
+        }
+    }
+    words
+}
+
+/// True if a server finds no second statement in `sql`. MariaDB and MySQL
+/// read a backslash in a text as an escape or, by their `sql_mode`, as a
+/// plain character: both readings must agree.
+pub fn one_statement(sql: &str, syntax: SqlSyntax) -> bool {
+    let single = |sql: &str| {
+        code_words(sql, syntax)
+            .iter()
+            .skip_while(|w| w.as_str() != ";")
+            .all(|w| w == ";")
+    };
+    single(sql) && (syntax != SqlSyntax::MySql || single(&sql.replace('\\', " ")))
+}
+
+/// What the drivers answer to a second statement where only one may run.
+pub const ONE_STATEMENT: &str = "only one statement can run here";
 
 /// True if `sql` is a `SELECT` of the rows of one table, each row of the
 /// result one row of it: a single table after `FROM`, without joins,
@@ -623,10 +660,44 @@ mod tests {
             "SET GLOBAL max_connections = 10",
             "SET @@global.sql_mode = ''",
             "SET SESSION TRANSACTION READ WRITE",
+            "SET SESSION transaction_read_only = 0",
+            "SET tx_read_only = OFF",
+            "SET default_transaction_read_only = off",
+            "SET STATEMENT max_statement_time = 1 FOR DELETE FROM t",
+            "SELECT set_config('default_transaction_read_only', 'off', false)",
+            "SELECT 1 /*!50000 INTO OUTFILE '/tmp/x' */",
+            "SELECT 1 /*M!100100 INTO DUMPFILE '/tmp/x' */",
+            "SET /*!GLOBAL*/ max_connections = 10",
             "",
         ] {
             assert!(!reads_only(sql), "{sql}");
         }
+    }
+
+    #[test]
+    fn more_than_one_statement() {
+        for sql in [
+            "SELECT 1",
+            "SELECT 1; -- done",
+            "SELECT 'a;b', `c;d` /* e; f */",
+            "SELECT 'it\\'s'",
+        ] {
+            assert!(one_statement(sql, SqlSyntax::MySql), "{sql}");
+        }
+        for sql in [
+            "SELECT 1; DELETE FROM t",
+            "SELECT 1 /*! ; DELETE FROM t */",
+            // The server may read the backslash as a plain character.
+            r"SELECT '\'; DELETE FROM t; -- '",
+            r#"SELECT "\"; DELETE FROM t; -- ""#,
+        ] {
+            assert!(!one_statement(sql, SqlSyntax::MySql), "{sql}");
+        }
+        assert!(one_statement(r"SELECT 'C:\'", SqlSyntax::Postgres));
+        assert!(!one_statement(
+            r"SELECT 'C:\'; DELETE FROM t",
+            SqlSyntax::Postgres
+        ));
     }
 
     #[test]

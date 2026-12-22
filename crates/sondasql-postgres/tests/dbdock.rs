@@ -766,6 +766,32 @@ async fn statements_can_be_cancelled_and_sessions_read_only() {
         .await
         .unwrap_err();
     assert!(error.to_string().contains("read-only"), "{error}");
+    // Nor does it get writable by a variable.
+    reader
+        .execute(
+            "SELECT set_config('default_transaction_read_only', 'off', false)",
+            1,
+        )
+        .await
+        .unwrap();
+    let error = reader
+        .execute("CREATE TABLE sondasql_nope (x int)", 1)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("read-only"), "{error}");
+
+    // A filter is a condition and nothing more.
+    let page = PageQuery {
+        database: target.database.clone(),
+        table: "customers".into(),
+        filter: Some("true); CREATE TABLE sondasql_nope (x int); -- ".into()),
+        key: Vec::new(),
+        order: None,
+        offset: 0,
+        limit: 10,
+    };
+    let error = c.select_page(&page).await.unwrap_err();
+    assert!(error.to_string().contains("one statement"), "{error}");
 
     let mut wrong = params(&target);
     wrong.password.push_str("-wrong");
