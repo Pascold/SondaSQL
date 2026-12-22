@@ -58,6 +58,12 @@ pub fn plan_of(result: &ResultSet) -> Option<PlanNode> {
         Json::Object(object) if object.contains_key("query_block") => {
             Some(mysql_node("query_block", object.get("query_block")?))
         }
+        // Version 2 of the format, the default since MySQL 9.
+        Json::Object(object) => {
+            let plan = object.get("query_plan").unwrap_or(&json);
+            plan.get("operation")?;
+            Some(mysql_operation(plan))
+        }
         _ => None,
     }
 }
@@ -252,6 +258,27 @@ fn mysql_steps(item: &Json) -> Vec<PlanNode> {
     vec![mysql_node("step", item)]
 }
 
+/// A step of version 2 of MySQL's JSON format: `operation` says what it
+/// does, `inputs` are the steps it reads from.
+fn mysql_operation(plan: &Json) -> PlanNode {
+    let get = |key: &str| plan.get(key).and_then(text_of);
+    let mut node = PlanNode::new(get("operation").unwrap_or_default());
+    // A scan of a temporary table is a part of sorting or grouping.
+    node.full_scan =
+        get("access_type").as_deref() == Some("table") && plan.get("schema_name").is_some();
+    if let Some(index) = get("index_name") {
+        node.details.push(format!("key: {index}"));
+    }
+    node.rows = get("actual_rows").or_else(|| get("estimated_rows"));
+    node.cost = get("estimated_total_cost");
+    for key in ["inputs", "inputs_from_select_list", "inputs_from_condition"] {
+        if let Some(Json::Array(inputs)) = plan.get(key) {
+            node.children.extend(inputs.iter().map(mysql_operation));
+        }
+    }
+    node
+}
+
 // ---- SQLite ----
 
 fn sqlite_plan(result: &ResultSet, names: &[String]) -> Option<PlanNode> {
@@ -333,6 +360,29 @@ mod tests {
         assert!(lookup
             .details
             .contains(&"ref: testdb.c.parent_id".to_string()));
+    }
+
+    #[test]
+    fn plans_of_mysql_9() {
+        let json = r#"{"query": "/* select#1 */ select 1", "query_plan": {
+            "operation": "Nested loop inner join", "access_type": "join",
+            "estimated_rows": 4.5, "estimated_total_cost": 2.25, "inputs": [
+              {"operation": "Table scan on p", "access_type": "table", "table_name": "people",
+               "schema_name": "db", "estimated_rows": 3.0},
+              {"operation": "Sort: n", "access_type": "sort", "inputs": [
+                {"operation": "Table scan on <temporary>", "access_type": "table",
+                 "table_name": "<temporary>"}]},
+              {"operation": "Single-row index lookup on q using PRIMARY (id = p.boss)",
+               "access_type": "index", "index_name": "PRIMARY"}
+            ]}, "query_type": "select", "json_schema_version": "2.0"}"#;
+        let plan = plan_of(&one_cell(json)).unwrap();
+        assert_eq!(plan.label, "Nested loop inner join");
+        assert_eq!(plan.cost.as_deref(), Some("2.25"));
+        assert_eq!(plan.rows.as_deref(), Some("4.5"));
+        assert!(plan.children[0].full_scan);
+        assert!(!plan.children[1].children[0].full_scan);
+        assert_eq!(plan.children[2].details, ["key: PRIMARY"]);
+        assert!(!plan.children[2].full_scan);
     }
 
     #[test]
