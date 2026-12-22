@@ -66,6 +66,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   column filters no longer lie over the page buttons.
 - Words follow their number: "1 row" instead of "1 rows", and the right
   forms in Polish.
+- An import of an SQL file no longer runs statements that stand in a
+  comment of several lines.
+- Saving a routine, trigger or event of MariaDB and MySQL that the server
+  refuses never loses the old one, and it keeps its SQL mode.
+- Read-only sessions refuse more statements that would write.
+- Passwords typed in a query tab, such as in `ALTER USER`, stay out of
+  the history and the query log.
+- Exports import whole into another database: names of the old one, order
+  of views and routines, triggers, counters, and the SQL mode and time
+  zone of routines and events. Names with a line break are safe.
+- A failed or cancelled export keeps the file that was there before.
+- A CSV export comes back as it was: bytes, `BIT` columns and empty rows.
+  A file with a quote that never closes is an error.
+- Formatting no longer breaks operators of PostgreSQL such as `::` and
+  `@>`, parameters such as `:limit` and tables named like a keyword. The
+  view editor could not save such views.
+- PostgreSQL: scripts with nested comments, `BEGIN ATOMIC` functions, rows
+  of `COPY` and files of `pg_dump` run as they should, and strings with
+  backslashes are read as the server reads them.
+- PostgreSQL: tables whose key needs quotes open, functions whose
+  arguments have no name can be saved, and a column can become `serial` or
+  stop being it.
+- Structure comparison makes foreign keys after all tables, so its script
+  runs to the end.
+- `JSON` columns of MySQL show as text, and Explain draws the plans of
+  MySQL 9.
+- A new row with nothing but default values can be saved.
+- Dropping, emptying and renaming run only for the name that is in the
+  field.
+- The close button of dialogs is translated.
 
 ## [0.4.1] - 2026-12-21
 
