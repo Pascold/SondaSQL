@@ -2172,6 +2172,12 @@ async fn hard_databases_round_trip() {
         INSERT INTO keyed (y) VALUES (1), (2), (3);
         CREATE TABLE to_keyed (id int, y int, FOREIGN KEY (id, y) REFERENCES keyed (id, y));
         INSERT INTO to_keyed VALUES (1, 1);
+        CREATE TABLE "x
+DROP TABLE base;
+-- " (a int);
+        CREATE FUNCTION "y
+DROP TABLE base;
+-- "() RETURNS int LANGUAGE sql AS 'SELECT 1';
         CREATE TABLE base (a int, b text);
         CREATE TABLE a_heir (c int) INHERITS (base);
         INSERT INTO base VALUES (1, 'base');

@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::edit::{primary_key, Dialect};
 use crate::export::{self, CsvOptions};
-use crate::sql::SqlSyntax;
+use crate::sql::{in_comment, SqlSyntax};
 use crate::{Connection, DbObject, ObjectKind, PageQuery, TableStructure, Value};
 
 /// Rows read from the server at once.
@@ -413,8 +413,8 @@ impl Export<'_> {
         };
         let header = format!(
             "-- SondaSQL export of the database {}\n-- Server: {}\n-- Content: {content}\n\n{}",
-            q(database),
-            self.connection.server_info(),
+            in_comment(&q(database)),
+            in_comment(&self.connection.server_info().to_string()),
             self.dialect.dump_prologue()
         );
         self.out.write_all(header.as_bytes())?;
@@ -463,7 +463,7 @@ impl Export<'_> {
             } else {
                 "Sequence"
             };
-            write!(self.out, "\n-- {word} {}\n", q(&object.name))?;
+            write!(self.out, "\n-- {word} {}\n", in_comment(&q(&object.name)))?;
             writeln!(self.out, "{create};")?;
             self.done += 1;
         }
@@ -492,7 +492,7 @@ impl Export<'_> {
                     self.write_code(&code.objects[at], options.drop_objects, &extras.settings)?;
                 }
             }
-            write!(self.out, "\n-- Table {}\n", q(&table.name))?;
+            write!(self.out, "\n-- Table {}\n", in_comment(&q(&table.name)))?;
             if options.content.structure() {
                 if options.drop_objects {
                     let drop = self.dialect.drop_if_exists(ObjectKind::Table, &table.name);
@@ -594,7 +594,7 @@ impl Export<'_> {
         } else {
             self.dialect.routine_label(&object.name)
         };
-        write!(self.out, "\n-- {word} {label}\n")?;
+        write!(self.out, "\n-- {word} {}\n", in_comment(&label))?;
         if drop_objects {
             let drop = self.dialect.drop_if_exists(object.kind, &object.name);
             writeln!(self.out, "{drop};")?;
@@ -1069,6 +1069,21 @@ mod tests {
         assert_eq!(queries[0].key, ["id"]);
         assert!(queries.iter().any(|q| q.table == "b" && q.key.is_empty()));
         assert_eq!(progress.last().unwrap().rows, 2500);
+    }
+
+    #[test]
+    fn a_name_never_ends_a_comment() {
+        let job = ExportJob::Sql {
+            database: "db\nDROP TABLE a;\r\n-- ".into(),
+            options: DumpOptions::default(),
+        };
+        let (result, text, _, _) = export(job, None);
+        result.unwrap();
+        let header = &text[..text.find("PROLOGUE").unwrap()];
+        assert!(
+            header.lines().all(|l| l.is_empty() || l.starts_with("--")),
+            "{header}"
+        );
     }
 
     #[test]

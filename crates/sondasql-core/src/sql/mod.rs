@@ -12,6 +12,12 @@ pub mod tokens;
 
 use serde::{Deserialize, Serialize};
 
+/// `text` for a `-- comment`: a name can hold a line break, and what
+/// follows it would run as a statement.
+pub fn in_comment(text: &str) -> String {
+    text.replace(char::is_control, " ")
+}
+
 /// The SQL a database reads, where it matters for splitting a script and
 /// for tokens: quotes, comments and blocks with semicolons inside.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

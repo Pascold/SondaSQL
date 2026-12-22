@@ -42,7 +42,7 @@ fn note(column: &ColumnInfo) -> String {
         note.push(' ');
         note.push_str(&column.extra);
     }
-    note
+    super::in_comment(&note)
 }
 
 /// A value for `INSERT`: `DEFAULT` where the server fills one in.
@@ -321,6 +321,12 @@ mod tests {
         fn literal(&self, _value: &Value) -> String {
             String::new()
         }
+    }
+
+    #[test]
+    fn a_column_name_never_ends_its_note() {
+        let odd = column("a\nDROP TABLE t;", "int", true, None, "");
+        assert!(!note(&odd).contains('\n'));
     }
 
     fn column(
