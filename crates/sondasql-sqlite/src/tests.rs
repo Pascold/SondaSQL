@@ -588,7 +588,7 @@ async fn dumps_come_back_and_csv_files_go_in() {
     }
 
     use sondasql_core::csv_import::{self, CsvFormat, CsvImport, Encoding, InsertMode};
-    let csv = b"name;born\r\n\"Kowalski; Jan\";1970-01-01\r\nAla;\r\n".to_vec();
+    let csv = b"name;born\r\n\"Kowalski; Jan\";1970-01-01\r\nAla;\r\nEwa\r\n".to_vec();
     let total = csv.len() as u64;
     let plan = CsvImport {
         format: CsvFormat {
@@ -615,11 +615,14 @@ async fn dumps_come_back_and_csv_files_go_in() {
     )
     .await
     .unwrap();
-    assert_eq!(summary.rows, 2);
+    assert_eq!(summary.rows, 3);
+    // The row of `Ewa` has one field.
+    assert_eq!((summary.uneven.expected, summary.uneven.rows), (2, 1));
+    assert_eq!(summary.uneven.lines, [4]);
     // `Ala` was there: skipped.
     assert_eq!(
         rows(c.as_mut(), "SELECT count(*) FROM customers").await[0][0],
-        Value::Int(4)
+        Value::Int(5)
     );
 }
 

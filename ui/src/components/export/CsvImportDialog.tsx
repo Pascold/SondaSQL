@@ -1,4 +1,4 @@
-import { FileUp, FolderOpen, Loader2, Square } from "lucide-react";
+import { FileUp, FolderOpen, Loader2, Square, TriangleAlert } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
 import { Message, Statement, size } from "@/components/export/ImportDialog";
@@ -19,7 +19,7 @@ import {
   type ImportFile,
   type InsertMode,
 } from "@/lib/imports";
-import { onWorkerEvent, requestId, type ImportIssue, type ImportProgress, type ImportSummary } from "@/lib/worker";
+import { onWorkerEvent, requestId, type ImportIssue, type ImportProgress, type ImportSummary, type UnevenRows } from "@/lib/worker";
 import { useApp } from "@/stores/app";
 import { connectionOf, useConnections } from "@/stores/connections";
 import { loadStructure } from "@/stores/tools";
@@ -329,6 +329,10 @@ export function CsvImportDialog() {
             </div>
           )}
 
+          {preview && !preview.decodeError && !outcome && (
+            <UnevenNote uneven={preview.uneven} text="csv.uneven_preview" i18n={i18n} />
+          )}
+
           {preview && !preview.decodeError && (
             <div className="grid grid-cols-[auto_1fr] items-center gap-x-4 gap-y-2">
               <span />
@@ -425,6 +429,19 @@ function Choice({ label, children }: { label: string; children: React.ReactNode 
   );
 }
 
+/** Says which rows of the file have too few or too many fields; `text` is
+ *  a text key. */
+function UnevenNote({ uneven, text, i18n }: { uneven: UnevenRows; text: string; i18n: I18n }) {
+  if (uneven.rows === 0) return null;
+  const lines = uneven.lines.join(", ") + (uneven.rows > uneven.lines.length ? ", …" : "");
+  return (
+    <p className="selectable flex items-start gap-1.5 rounded-md bg-warning/10 px-3 py-2 text-xs">
+      <TriangleAlert className="mt-px size-3.5 shrink-0 text-warning" />
+      {i18n.tf(text, { rows: uneven.rows, expected: uneven.expected, lines })}
+    </p>
+  );
+}
+
 function OutcomeView({ outcome, i18n }: { outcome: Outcome; i18n: I18n }) {
   const { t, tf } = i18n;
   switch (outcome.kind) {
@@ -446,10 +463,11 @@ function OutcomeView({ outcome, i18n }: { outcome: Outcome; i18n: I18n }) {
         </div>
       );
     case "done": {
-      const { rows, errors, issues } = outcome.summary;
+      const { rows, errors, issues, uneven } = outcome.summary;
       return (
         <div className="flex min-h-0 flex-col gap-1.5">
           <Message ok={errors === 0} text={errors === 0 ? tf("csv.done", { rows }) : tf("csv.done_errors", { rows, errors })} />
+          <UnevenNote uneven={uneven} text="csv.uneven_done" i18n={i18n} />
           {issues.length > 0 && (
             <div className="selectable max-h-32 overflow-y-auto rounded-md border text-xs">
               {issues.map((issue, k) => (

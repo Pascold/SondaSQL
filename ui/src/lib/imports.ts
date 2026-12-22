@@ -2,7 +2,7 @@
 // worker runs them in the background.
 import { invoke } from "@tauri-apps/api/core";
 
-import type { ConnId, RequestId } from "./worker";
+import type { ConnId, RequestId, UnevenRows } from "./worker";
 
 export interface ImportFile {
   path: string;
@@ -45,6 +45,8 @@ export interface CsvPreview {
   size: number;
   /** The text is not in the encoding chosen. */
   decodeError: string | null;
+  /** In the part of the file that was read. */
+  uneven: UnevenRows;
 }
 
 export interface CsvOptions {

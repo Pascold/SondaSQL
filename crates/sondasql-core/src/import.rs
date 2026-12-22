@@ -90,6 +90,9 @@ pub struct ImportSummary {
     /// Rows a CSV import added; 0 for SQL scripts.
     #[serde(default)]
     pub rows: u64,
+    /// Rows of a CSV file with too few or too many fields.
+    #[serde(default)]
+    pub uneven: crate::csv_import::UnevenRows,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -614,6 +614,8 @@ from_line = "Wiersze od linii {line}"
 failed_at = "Import zatrzymał się na wierszach od linii {line}: {error}"
 failed_hint = "Wiersze przed nimi zostają zaimportowane."
 cancelled = "Import anulowano po {rows} {rows:wierszu|wierszach|wierszach}; to, co weszło, zostaje."
+uneven_preview = "Wiersze z początku pliku z inną liczbą pól niż pierwsza linia ({expected}): {rows}. Linie: {lines}. Brakujące pola są importowane jako puste, a wartości mogą trafić do złych kolumn."
+uneven_done = "Wiersze pliku z inną liczbą pól niż pierwsza linia ({expected}): {rows}. Linie: {lines}. Sprawdź je w tabeli: brakujące pola przyjęto za puste, a wartości mogły trafić do złych kolumn."
 
 [template]
 menu = "Nowe zapytanie"

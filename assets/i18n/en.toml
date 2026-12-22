@@ -614,6 +614,8 @@ from_line = "Rows from line {line}"
 failed_at = "The import stopped at the rows from line {line}: {error}"
 failed_hint = "The rows before them stay imported."
 cancelled = "The import was cancelled after {rows} {rows:row|rows}; they stay imported."
+uneven_preview = "Rows in the start of the file with another number of fields than its first line ({expected}): {rows}. Lines: {lines}. Missing fields are imported as empty ones, and values may be in the wrong columns."
+uneven_done = "Rows of the file with another number of fields than its first line ({expected}): {rows}. Lines: {lines}. Check them in the table: missing fields were taken as empty ones, and values may be in the wrong columns."
 
 [template]
 menu = "New query"

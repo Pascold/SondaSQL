@@ -94,6 +94,37 @@ impl Default for CsvFormat {
     }
 }
 
+/// Lines of uneven rows that are listed.
+const UNEVEN_LINES: usize = 10;
+
+/// Rows with another number of fields than the first record of the file.
+/// They are imported, but a missing or stray separator may have moved
+/// their values to other columns.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnevenRows {
+    /// Fields of the first record; 0 before it is read.
+    pub expected: usize,
+    pub rows: u64,
+    /// Lines the first of these rows start on.
+    pub lines: Vec<usize>,
+}
+
+impl UnevenRows {
+    /// Looks at the next record of the file, the header included.
+    fn check(&mut self, record: &Record) {
+        let fields = record.fields.len();
+        if self.expected == 0 {
+            self.expected = fields;
+        } else if fields != self.expected {
+            self.rows += 1;
+            if self.lines.len() < UNEVEN_LINES {
+                self.lines.push(record.line);
+            }
+        }
+    }
+}
+
 /// The start of a file, for choosing the format and the columns.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -110,6 +141,8 @@ pub struct CsvPreview {
     pub size: u64,
     /// The text could not be read as the encoding: another one is needed.
     pub decode_error: Option<String>,
+    /// Uneven rows in the part of the file that was read.
+    pub uneven: UnevenRows,
 }
 
 /// What `INSERT` does with a row whose key is already in the table.
@@ -531,6 +564,8 @@ pub fn preview(
     if whole {
         records.extend(parser.finish());
     }
+    let mut uneven = UnevenRows::default();
+    records.iter().for_each(|r| uneven.check(r));
     let mut records = records.into_iter().map(|r| r.fields);
     let header = if format.header { records.next() } else { None };
     let rows: Vec<Vec<String>> = records.take(PREVIEW_ROWS).collect();
@@ -547,6 +582,7 @@ pub fn preview(
         columns,
         size,
         decode_error,
+        uneven,
     })
 }
 
@@ -705,6 +741,7 @@ pub async fn run(
         }
         state.bytes = source.read.load(Ordering::Relaxed).min(state.total);
         for record in records {
+            summary.uneven.check(&record);
             if std::mem::take(&mut header) {
                 continue;
             }
@@ -932,6 +969,32 @@ mod tests {
         let shown = preview(&path, Some(as_utf8), Encoding::Utf8).unwrap();
         assert!(shown.decode_error.is_some());
         assert!(shown.rows.is_empty());
+    }
+
+    #[test]
+    fn uneven_rows_are_counted() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("uneven.csv");
+        let shown = |text: &str, header| {
+            std::fs::write(&path, text).unwrap();
+            let format = CsvFormat {
+                header,
+                ..CsvFormat::default()
+            };
+            preview(&path, Some(format), Encoding::Utf8).unwrap().uneven
+        };
+        // Blank lines and line breaks in quotes are fine.
+        let uneven = shown("a,b\n1,2\n\n3\n\"x\ny\",\n4,5,6\n7,8", true);
+        assert_eq!((uneven.expected, uneven.rows), (2, 2));
+        assert_eq!(uneven.lines, [4, 7]);
+        // Without a header the first row counts.
+        let uneven = shown("1,2,3\n4,5\n", false);
+        assert_eq!((uneven.expected, uneven.rows), (3, 1));
+        assert_eq!(uneven.lines, [2]);
+        // All are counted, the first are listed.
+        let uneven = shown(&format!("a,b\n{}", "1\n".repeat(50)), true);
+        assert_eq!((uneven.rows, uneven.lines.len()), (50, UNEVEN_LINES));
+        assert_eq!(shown("a,b\n1,2\n", true).rows, 0);
     }
 
     struct TestDialect;

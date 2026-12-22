@@ -111,6 +111,14 @@ export interface ImportIssue {
   message: string;
 }
 
+/** Rows of a CSV file with another number of fields than its first one. */
+export interface UnevenRows {
+  expected: number;
+  rows: number;
+  /** Lines the first of them start on. */
+  lines: number[];
+}
+
 export interface ImportSummary {
   statements: number;
   errors: number;
@@ -118,6 +126,8 @@ export interface ImportSummary {
   rows: number;
   /** The first failed statements. */
   issues: ImportIssue[];
+  /** Rows of a CSV file with too few or too many fields. */
+  uneven: UnevenRows;
 }
 
 
