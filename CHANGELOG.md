@@ -18,6 +18,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Imports of SQL files with many single `INSERT` statements are several
+  times faster, in SQLite far more: they no longer wait for the disk after
+  each one. A failed statement still costs only itself.
+- The tree draws only the rows in sight, so a database with thousands of
+  tables opens at once.
 - Saving in a grid checks that nobody else changed the cells since they
   were loaded. If someone did, nothing is saved and the message shows what
   the cell holds now.
@@ -33,7 +38,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The import windows say when an open transaction can get in the way.
 - A narrow query tab shows the name of the database instead of the start
   of "Database:".
-
 - **Long results stop early**: a query tab keeps 100000 rows of a result
   and no longer reads millions more for nothing. Queries that lock rows or
   call functions of your own are still read to their end, as stopping them
@@ -45,8 +49,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - After `SET autocommit = 0`, rows saved in the Data tab wait for a commit
   like everything else.
-- Cancelling a query that still waits for its turn no longer stops the
-  query of another tab.
+- Cancelling a query or a search that still waits for its turn no longer
+  stops the query of another tab, and answers at once.
 - The export of a table with a primary key of several columns reads it in
   the order of the key, so no row is left out or written twice.
 - Messages of SondaSQL about the connection, such as a broken or read-only
