@@ -105,7 +105,7 @@ impl<'a> Tokens<'a> {
             match self.text(i) {
                 "(" => depth += 1,
                 ")" => {
-                    depth -= 1;
+                    depth = depth.saturating_sub(1);
                     if depth == 0 {
                         return i + 1;
                     }
@@ -935,6 +935,12 @@ mod tests {
 
     const MARIADB_CREATED: &str =
         "  `created` timestamp NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp(),";
+
+    #[test]
+    fn a_broken_statement_is_no_panic() {
+        parse("CREATE TABLE t(a INT, UNIQUE))x");
+        parse("CREATE TABLE t(a INT) RE ON FERENCES p(q), UNIQUE))");
+    }
 
     #[test]
     fn a_table_is_read() {

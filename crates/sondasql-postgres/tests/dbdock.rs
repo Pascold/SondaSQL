@@ -2566,3 +2566,45 @@ async fn columns_become_serial() {
     assert_eq!(rows(c.as_mut(), insert).await[0][0].to_text(), "45");
     run_script(c.as_mut(), &format!("DROP SCHEMA {name} CASCADE")).await;
 }
+
+/// The server lists the arguments of `f(integer, varchar)` as types only;
+/// the editor saves the function without making names of them.
+#[tokio::test]
+#[ignore = "needs the DBDock PostgreSQL database"]
+async fn functions_with_unnamed_arguments_are_saved() {
+    let (target, mut c) = connect().await;
+    let name = "sondasql_test_unnamed";
+    schema(
+        c.as_mut(),
+        name,
+        "CREATE FUNCTION f(integer, character varying, b double precision DEFAULT 1) RETURNS integer \
+         LANGUAGE sql AS 'SELECT $1'",
+    )
+    .await;
+    let ns = namespace(&target.database, name);
+    let dialect = PostgresDriver.dialect();
+    let object = c.list_objects(&ns).await.unwrap().remove(0);
+    let create = c
+        .create_statement(&ns, &object.name, ObjectKind::Function)
+        .await
+        .unwrap();
+    let original = dialect.parse_object(ObjectKind::Function, &create).unwrap();
+    let mut design = original.clone();
+    design.body = "SELECT $1 + 1".into();
+    assert_eq!(sondasql_core::objects::problems(&design), []);
+    for s in dialect
+        .object_statements(&ns, Some(&original), &design)
+        .statements
+    {
+        c.execute(&s, 1)
+            .await
+            .unwrap_or_else(|e| panic!("{e}\n{s}"));
+    }
+    let found = rows(
+        c.as_mut(),
+        &format!("SELECT {name}.f(1, 'x'), count(*) FROM pg_proc WHERE pronamespace = '{name}'::regnamespace"),
+    )
+    .await;
+    assert_eq!(found[0], [Value::Int(2), Value::Int(1)]);
+    run_script(c.as_mut(), &format!("DROP SCHEMA {name} CASCADE")).await;
+}

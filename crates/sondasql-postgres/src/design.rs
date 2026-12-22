@@ -54,7 +54,7 @@ impl<'a> Tokens<'a> {
             return "";
         }
         let end = self.list[(to - 1).min(self.len() - 1)].1;
-        &self.text[self.list[from].0..end]
+        self.text.get(self.list[from].0..end).unwrap_or_default()
     }
 
     fn close(&self, open: usize) -> usize {
@@ -150,7 +150,9 @@ fn string_value(text: &str) -> Option<String> {
         });
     cast.then(|| {
         let quoted = tokens.text(0);
-        quoted[1..quoted.len() - 1].replace("''", "'")
+        // Without its last quote it is an unfinished text.
+        let inner = quoted.get(1..quoted.len() - 1).unwrap_or_default();
+        inner.replace("''", "'")
     })
 }
 
@@ -1085,6 +1087,13 @@ mod tests {
         CREATE INDEX orders_tags ON sales.orders USING gin (tags);\n\
         COMMENT ON TABLE \"sales\".\"orders\" IS 'All orders';\n\
         COMMENT ON COLUMN \"sales\".\"orders\".\"code\" IS 'Order''s code'";
+
+    #[test]
+    fn a_cut_statement_is_no_panic() {
+        for end in 0..=CREATE.len() {
+            parse(&CREATE[..end]);
+        }
+    }
 
     #[test]
     fn tables_are_read() {

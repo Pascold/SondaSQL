@@ -82,6 +82,22 @@ fn after_create(tokens: &Tokens<'_>, word: &str) -> Option<(usize, bool)> {
     (tokens.is(0, "CREATE") && tokens.is(k, word)).then_some((k + 1, materialized))
 }
 
+/// Whether the parameter at `k` is only a type, as in `f(integer)`. The
+/// server quotes a name that is also a word of a type.
+fn unnamed(tokens: &Tokens<'_>, k: usize, to: usize) -> bool {
+    let next = tokens.text(k + 1).to_ascii_lowercase();
+    if k + 1 >= to || [".", "[", "(", "=", "default"].contains(&next.as_str()) {
+        return true;
+    }
+    match tokens.text(k).to_ascii_lowercase().as_str() {
+        "character" | "bit" => next == "varying",
+        "double" => next == "precision",
+        "time" | "timestamp" => next == "with" || next == "without",
+        "interval" => true,
+        _ => false,
+    }
+}
+
 fn parameters(text: &str) -> Vec<Parameter> {
     let tokens = Tokens::new(text);
     let mut out = Vec::new();
@@ -102,7 +118,7 @@ fn parameters(text: &str) -> Vec<Parameter> {
     if start < tokens.list.len() {
         pieces.push((start, tokens.list.len()));
     }
-    for (from, to) in pieces {
+    for (from, to) in pieces.into_iter().filter(|(from, to)| from < to) {
         let mut k = from;
         let mut mode = String::new();
         if ["IN", "OUT", "INOUT", "VARIADIC"]
@@ -112,8 +128,15 @@ fn parameters(text: &str) -> Vec<Parameter> {
             mode = tokens.text(k).to_ascii_uppercase();
             k += 1;
         }
-        let name = unquote(tokens.text(k));
-        let data_type = text[tokens.start(k + 1)..tokens.start(to - 1) + tokens.text(to - 1).len()]
+        let mut name = String::new();
+        if !unnamed(&tokens, k, to) {
+            name = unquote(tokens.text(k));
+            k += 1;
+        }
+        let end = tokens.start(to - 1) + tokens.text(to - 1).len();
+        let data_type = text
+            .get(tokens.start(k)..end)
+            .unwrap_or_default()
             .trim()
             .to_owned();
         out.push(Parameter {
@@ -153,7 +176,8 @@ fn parse_routine(kind: ObjectKind, create: &str) -> Option<ObjectDesign> {
         return None;
     }
     let end = tokens.close(k);
-    let parameters = parameters(&create[tokens.start(k + 1)..tokens.start(end - 1)]);
+    let list = create.get(tokens.start(k + 1)..tokens.start(end - 1));
+    let parameters = parameters(list.unwrap_or_default());
     let mut design = ObjectDesign {
         kind,
         name,
@@ -521,6 +545,34 @@ mod tests {
     const FUNCTION: &str = "CREATE OR REPLACE FUNCTION public.add(a integer, IN b integer DEFAULT 1)\n \
         RETURNS integer\n LANGUAGE plpgsql\n IMMUTABLE STRICT SECURITY DEFINER\n \
         SET search_path TO 'public'\nAS $function$\nBEGIN\n  RETURN a + b; -- $x$\nEND;\n$function$\n";
+
+    #[test]
+    fn parameters_without_a_name_stay_so() {
+        for list in [
+            "integer",
+            "character varying, double precision, VARIADIC integer[]",
+            "timestamp without time zone, a integer, OUT numeric(10,2)",
+            "\"a b\" integer DEFAULT 1, text DEFAULT 'x, y'::text",
+            "sales.kind, public.\"T x\"[], \"double\" text",
+        ] {
+            let create = format!(
+                "CREATE OR REPLACE FUNCTION s.f({list})\n RETURNS integer\n LANGUAGE sql\n\
+                 AS $function$SELECT 1$function$\n"
+            );
+            let design = parse(ObjectKind::Function, &create).unwrap();
+            let written = parameter_list(&design.parameters, false);
+            let plain = |text: &str| text.replace('"', "");
+            assert_eq!(plain(&written), plain(list));
+            assert!(!written.contains("\"integer\"") && !written.contains("\"character\""));
+        }
+    }
+
+    #[test]
+    fn a_cut_statement_is_no_panic() {
+        for end in 0..=FUNCTION.len() {
+            parse(ObjectKind::Function, &FUNCTION[..end]);
+        }
+    }
 
     #[test]
     fn functions_round_trip() {

@@ -154,10 +154,13 @@ pub fn problems(design: &ObjectDesign) -> Vec<DesignProblem> {
         let number = (k + 1).to_string();
         let name = parameter.name.trim();
         if name.is_empty() {
-            out.push(DesignProblem::new(
-                "objects.problem_parameter_name",
-                &[("number", &number)],
-            ));
+            // PostgreSQL, whose routines have a language, does without.
+            if design.language.trim().is_empty() {
+                out.push(DesignProblem::new(
+                    "objects.problem_parameter_name",
+                    &[("number", &number)],
+                ));
+            }
         } else if !names.insert(name.to_lowercase()) {
             out.push(DesignProblem::new(
                 "objects.problem_parameter_twice",
