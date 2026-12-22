@@ -116,11 +116,28 @@ impl Dialect for MySqlDialect {
     }
 
     fn dump_prologue(&self) -> String {
-        "SET NAMES utf8mb4;\nSET FOREIGN_KEY_CHECKS = 0;\n".into()
+        "SET NAMES utf8mb4;\nSET FOREIGN_KEY_CHECKS = 0;\n\
+         SET @OLD_TIME_ZONE = @@TIME_ZONE, TIME_ZONE = '+00:00';\n\
+         SET @OLD_SQL_MODE = @@SQL_MODE, SQL_MODE = 'NO_AUTO_VALUE_ON_ZERO,NO_ENGINE_SUBSTITUTION';\n"
+            .into()
+    }
+
+    /// `TIMESTAMP` values in the zone the script sets, and names in
+    /// backticks.
+    fn dump_session(&self) -> &'static [&'static str] {
+        &[
+            "SET SESSION time_zone = '+00:00'",
+            "SET SESSION sql_mode = ''",
+        ]
+    }
+
+    /// Routines keep the mode they are made in.
+    fn dump_code_prologue(&self) -> String {
+        "SET SQL_MODE = @OLD_SQL_MODE;\n".into()
     }
 
     fn dump_epilogue(&self) -> String {
-        "SET FOREIGN_KEY_CHECKS = 1;\n".into()
+        "SET TIME_ZONE = @OLD_TIME_ZONE;\nSET FOREIGN_KEY_CHECKS = 1;\n".into()
     }
 
     /// Routine bodies contain `;`, so the script switches the delimiter,
@@ -299,7 +316,7 @@ pub(crate) fn literal(value: &Value) -> String {
         Value::Null => "NULL".into(),
         Value::Int(v) => v.to_string(),
         Value::UInt(v) => v.to_string(),
-        Value::Float(v) if v.is_finite() => v.to_string(),
+        Value::Float(v) if v.is_finite() => format!("{v:?}"),
         Value::Float(_) => "NULL".into(),
         Value::Decimal(s) if is_decimal(s) => s.clone(),
         Value::Bytes(bytes) => hex(bytes),
@@ -309,7 +326,9 @@ pub(crate) fn literal(value: &Value) -> String {
         | Value::Time(s)
         | Value::DateTime(s) => {
             if s.chars().any(|c| c == '\\' || c.is_control()) {
-                hex(s.as_bytes())
+                // As text: without the character set it is a binary string,
+                // which JSON columns refuse and others store byte by byte.
+                format!("_utf8mb4 {}", hex(s.as_bytes()))
             } else {
                 format!("'{}'", s.replace('\'', "''"))
             }
@@ -338,7 +357,8 @@ fn hex(bytes: &[u8]) -> String {
 /// the caller knows whether more rows follow.
 pub(crate) fn page_sql(query: &PageQuery) -> String {
     let mut sql = format!(
-        "SELECT * FROM {}.{}",
+        "SELECT {} FROM {}.{}",
+        sondasql_core::column_list(query.dump.as_deref(), quote_ident),
         quote_ident(&query.database),
         quote_ident(&query.table)
     );
@@ -421,6 +441,7 @@ mod tests {
             filter: None,
             order: None,
             key: Vec::new(),
+            dump: None,
             offset: 0,
             limit: 1000,
         }
@@ -435,10 +456,10 @@ mod tests {
         assert_eq!(literal(&Value::Float(f64::NAN)), "NULL");
         assert_eq!(literal(&Value::Decimal("-12.50".into())), "-12.50");
         assert_eq!(literal(&Value::Text("it's Zoë".into())), "'it''s Zoë'");
-        assert_eq!(literal(&Value::Text("a\\b".into())), "X'615C62'");
+        assert_eq!(literal(&Value::Text("a\\b".into())), "_utf8mb4 X'615C62'");
         assert_eq!(
             literal(&Value::Text("line\nnext".into())),
-            "X'6C696E650A6E657874'"
+            "_utf8mb4 X'6C696E650A6E657874'"
         );
         assert_eq!(literal(&Value::Bytes(vec![0, 255])), "X'00FF'");
         assert_eq!(literal(&Value::Bytes(vec![])), "X''");
@@ -481,6 +502,7 @@ mod tests {
                 column: "created at".into(),
                 descending: true,
             }),
+            dump: None,
             offset: 2000,
             ..query()
         });

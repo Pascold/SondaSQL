@@ -248,6 +248,7 @@ async fn browsing_and_running() {
                 descending: true,
             }),
             key: Vec::new(),
+            dump: None,
             offset: 0,
             limit: 2,
         })
@@ -787,6 +788,7 @@ async fn statements_can_be_cancelled_and_sessions_read_only() {
         filter: Some("true); CREATE TABLE sondasql_nope (x int); -- ".into()),
         key: Vec::new(),
         order: None,
+        dump: None,
         offset: 0,
         limit: 10,
     };
@@ -1005,6 +1007,7 @@ async fn extensions() {
             filter: None,
             order: None,
             key: Vec::new(),
+            dump: None,
             offset: 0,
             limit: 10,
         })
@@ -1920,6 +1923,7 @@ async fn an_edited_row_keeps_its_place() {
         filter: None,
         order: None,
         key: vec!["a".into(), "b".into()],
+        dump: None,
         offset: 0,
         limit: 10,
     };
@@ -2014,6 +2018,7 @@ async fn checks_of_edits_read_what_the_page_showed() {
             filter: None,
             order: None,
             key: vec!["id".into()],
+            dump: None,
             offset: 0,
             limit: 10,
         })
@@ -2065,7 +2070,7 @@ async fn a_table_is_read_at_once() {
     let ns = namespace.as_str();
     // Without a snapshot there is no cursor.
     assert!(!c
-        .read_table(ns, "sondasql_at_once", 10, &mut |_| true)
+        .read_table(ns, "sondasql_at_once", None, 10, &mut |_| true)
         .await
         .unwrap());
     c.begin_snapshot(ns).await.unwrap();
@@ -2076,6 +2081,7 @@ async fn a_table_is_read_at_once() {
             filter: None,
             order: None,
             key: Vec::new(),
+            dump: None,
             offset: 0,
             limit: 10_000,
         })
@@ -2088,7 +2094,7 @@ async fn a_table_is_read_at_once() {
         true
     };
     assert!(c
-        .read_table(ns, "sondasql_at_once", 1000, &mut take)
+        .read_table(ns, "sondasql_at_once", None, 1000, &mut take)
         .await
         .unwrap());
     assert_eq!(parts[0].columns, page.columns);
@@ -2101,10 +2107,216 @@ async fn a_table_is_read_at_once() {
         left > 0
     };
     assert!(c
-        .read_table(ns, "sondasql_at_once", 1000, &mut take)
+        .read_table(ns, "sondasql_at_once", None, 1000, &mut take)
         .await
         .unwrap());
     assert_eq!(left, 0);
     c.end_snapshot(ns).await.unwrap();
     run_script(c.as_mut(), "DROP TABLE sondasql_at_once;").await;
+}
+
+/// A dump of a database with everything that is easy to lose comes back
+/// whole, in another schema too.
+#[tokio::test]
+#[ignore = "needs the DBDock PostgreSQL database"]
+async fn hard_databases_round_trip() {
+    use sondasql_core::dump::{self, DumpOptions, ExportJob};
+    use sondasql_core::import::{self, ImportOptions};
+
+    let (target, mut c) = connect().await;
+    let dialect = PostgresDriver.dialect();
+    let modern = rows(c.as_mut(), "SHOW server_version_num").await[0][0]
+        .to_text()
+        .parse::<i64>()
+        .unwrap()
+        >= 180_000;
+    schema(c.as_mut(), "sondasql_hard_b", "").await;
+    schema(
+        c.as_mut(),
+        "sondasql_hard_a",
+        r#"
+        SET search_path TO sondasql_hard_a;
+        CREATE FUNCTION next_code(a int) RETURNS text LANGUAGE sql IMMUTABLE AS $$ SELECT 'c' || a::text $$;
+        CREATE TABLE types (id int PRIMARY KEY, si smallint, bi bigint, n numeric, n2 numeric(40,20), r real, d double precision,
+            m money, t text, vc varchar(20), ch char(5), b bytea, ts timestamp, tz timestamptz, da date, ti time, tt timetz,
+            iv interval, bo boolean, u uuid, i inet, ci cidr, ma macaddr, bt bit(3), vb varbit, j json, jb jsonb, ia int[], ta text[],
+            p point, r4 int4range, x xml, tv tsvector, o oid, "select" int, "Up ""q" text);
+        INSERT INTO types VALUES
+            (1, -32768, -9223372036854775808, 'NaN', 12345678901234567890.12345678901234567890, 'Infinity', '-Infinity', 12.34,
+             E'Zażółć 😀 ''"\\ \t\r\n;', 'x\y', 'ab', '\x00ff5c27', 'infinity', '-infinity', 'infinity', '24:00:00', '12:00:00+02',
+             '1 year -2 months 3 days 04:05:06.789', true, '00000000-0000-0000-0000-000000000001', '::1/64', '10.0.0.0/8', '08:00:2b:01:02:03',
+             B'101', B'', '{"a":  "\\\"ż"}', '{"b": [1, null]}', '{1,NULL,3}', '{"a,b","c\"d",NULL,"NULL",""}', '(1,2)', '[1,5)', '<a>ż</a>', 'a b', 42, 1, 'up'),
+            (2, 32767, 9223372036854775807, 1e-100, NULL, 3.4028235e38, 1.7976931348623157e308, -1, '', '', '', '', '0044-03-15 12:00:00 BC',
+             '2024-10-27 02:30:00+01', '4713-01-01 BC', '00:00:00', NULL, '-1 days', false, NULL, NULL, NULL, NULL, NULL, B'1', 'null', 'null', '{}', '{}',
+             NULL, 'empty', NULL, '', NULL, NULL, NULL),
+            (3, NULL, NULL, 0, NULL, 0.1, 5e-324, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+             NULL, NULL, NULL, NULL, NULL, NULL, NULL, '{{1,2},{3,4}}', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+        CREATE TABLE gen (a int, twice int GENERATED ALWAYS AS (a * 2) STORED, id int GENERATED ALWAYS AS IDENTITY PRIMARY KEY, code text DEFAULT next_code(5));
+        INSERT INTO gen (a) VALUES (1), (2);
+        CREATE TABLE "We""ird 'n" ("a b" int, "x""y" text DEFAULT 'it''s', CHECK ("a b" > 0));
+        INSERT INTO "We""ird 'n" VALUES (1, 'x'), (NULL, NULL);
+        CREATE INDEX "i ""1" ON "We""ird 'n" (("a b" + 1)) WHERE "a b" > 5;
+        COMMENT ON TABLE "We""ird 'n" IS 'co''mment \ ;';
+        COMMENT ON COLUMN gen.a IS 'col''umn';
+        CREATE TABLE child (id int, pid int CONSTRAINT "fk 1" REFERENCES gen (id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED);
+        INSERT INTO child VALUES (1, 1), (2, NULL);
+        CREATE TABLE parted (id int, y int) PARTITION BY RANGE (y);
+        CREATE TABLE parted_low PARTITION OF parted FOR VALUES FROM (0) TO (10);
+        CREATE TABLE parted_high PARTITION OF parted FOR VALUES FROM (10) TO (100);
+        INSERT INTO parted VALUES (1, 5), (2, 50);
+        CREATE TABLE keyed (id int GENERATED BY DEFAULT AS IDENTITY, y int, note text DEFAULT 'n', PRIMARY KEY (id, y)) PARTITION BY LIST (y);
+        CREATE INDEX keyed_note ON keyed (note);
+        CREATE TABLE a_keyed_one PARTITION OF keyed FOR VALUES IN (1);
+        CREATE TABLE keyed_rest PARTITION OF keyed DEFAULT PARTITION BY HASH (id);
+        CREATE TABLE keyed_rest_0 PARTITION OF keyed_rest FOR VALUES WITH (MODULUS 1, REMAINDER 0);
+        INSERT INTO keyed (y) VALUES (1), (2), (3);
+        CREATE TABLE to_keyed (id int, y int, FOREIGN KEY (id, y) REFERENCES keyed (id, y));
+        INSERT INTO to_keyed VALUES (1, 1);
+        CREATE TABLE base (a int, b text);
+        CREATE TABLE a_heir (c int) INHERITS (base);
+        INSERT INTO base VALUES (1, 'base');
+        INSERT INTO a_heir VALUES (2, 'heir', 3);
+        CREATE UNLOGGED TABLE quick (a int) WITH (fillfactor = 70);
+        CREATE VIEW b_base AS SELECT id, a FROM gen;
+        CREATE VIEW a_view WITH (security_barrier=true) AS SELECT id, next_code(a) AS code FROM b_base;
+        COMMENT ON VIEW a_view IS 'a view';
+        CREATE MATERIALIZED VIEW mat AS SELECT id FROM a_view;
+        CREATE UNIQUE INDEX mat_id ON mat (id);
+        CREATE FUNCTION rows_of() RETURNS SETOF b_base LANGUAGE sql AS $$ SELECT * FROM b_base; $$;
+        CREATE FUNCTION trg() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN NEW.a := NEW.a + 1; RETURN NEW; END $$;
+        CREATE TRIGGER t1 BEFORE INSERT ON gen FOR EACH ROW EXECUTE FUNCTION trg();
+        CREATE TRIGGER t1 BEFORE INSERT ON quick FOR EACH ROW EXECUTE FUNCTION trg();
+        CREATE FUNCTION keep() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$;
+        CREATE TRIGGER t2 AFTER INSERT ON keyed FOR EACH ROW EXECUTE FUNCTION keep();
+        CREATE PROCEDURE p(INOUT a int) LANGUAGE plpgsql AS $$ BEGIN a := a + 1; END $$;
+        RESET search_path
+        "#,
+    )
+    .await;
+    c.execute("RESET search_path", 1).await.unwrap();
+    if modern {
+        run_script(
+            c.as_mut(),
+            "CREATE TABLE sondasql_hard_a.virt (a int, v int GENERATED ALWAYS AS (a + 1) VIRTUAL);
+             INSERT INTO sondasql_hard_a.virt (a) VALUES (1)",
+        )
+        .await;
+    }
+
+    let mut wrong = Vec::new();
+    for to in ["sondasql_hard_b", "sondasql_hard_a"] {
+        let ns = namespace(&target.database, "sondasql_hard_a");
+        let there = namespace(&target.database, to);
+        let mut exporter = PostgresDriver.connect(&params(&target)).await.unwrap();
+        let mut out = Vec::new();
+        dump::run(
+            exporter.as_mut(),
+            dialect,
+            &ExportJob::Sql {
+                database: ns.clone(),
+                options: DumpOptions::default(),
+            },
+            &mut out,
+            &mut |_| {},
+            &AtomicBool::new(false),
+        )
+        .await
+        .expect("export");
+        exporter.close().await.unwrap();
+        let script = String::from_utf8(out).unwrap();
+        if let Ok(path) = std::env::var("SONDASQL_TEST_DUMP") {
+            std::fs::write(format!("{path}-postgres.sql"), &script).unwrap();
+        }
+        let objects = c.list_objects(&ns).await.unwrap();
+        let mut before = Vec::new();
+        for object in &objects {
+            let create = c
+                .create_statement(&ns, &object.name, object.kind)
+                .await
+                .unwrap();
+            let data = if matches!(object.kind, ObjectKind::Table | ObjectKind::View) {
+                let name = format!("sondasql_hard_a.\"{}\"", object.name.replace('"', "\"\""));
+                format!(
+                    "{:?}",
+                    rows(
+                        c.as_mut(),
+                        &format!("SELECT x::text FROM {name} x ORDER BY 1")
+                    )
+                    .await
+                )
+            } else {
+                String::new()
+            };
+            before.push((create, data));
+        }
+        let mut importer = PostgresDriver.connect(&params(&target)).await.unwrap();
+        let result = import::run(
+            importer.as_mut(),
+            import::Source::new(
+                std::io::Cursor::new(script.clone().into_bytes()),
+                script.len() as u64,
+            ),
+            &ImportOptions {
+                database: Some(there.clone()),
+                stop_on_error: false,
+                syntax: SqlSyntax::Postgres,
+            },
+            &mut |_| {},
+            &AtomicBool::new(false),
+        )
+        .await
+        .expect("import");
+        importer.close().await.unwrap();
+        wrong.extend(
+            result
+                .issues
+                .iter()
+                .map(|i| format!("{to}: {} in {:?}", i.message, i.statement)),
+        );
+        let copied = c.list_objects(&there).await.unwrap();
+        if copied != objects {
+            wrong.push(format!("{to}: {objects:?}\n  became {copied:?}"));
+        }
+        // Not among the objects: every trigger, with its table.
+        let mut triggers = Vec::new();
+        for schema in ["sondasql_hard_a", to] {
+            let sql = format!(
+                "SELECT c.relname::text, t.tgname::text FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid \
+                 WHERE NOT t.tgisinternal AND c.relnamespace = '{schema}'::regnamespace ORDER BY 1, 2"
+            );
+            triggers.push(rows(c.as_mut(), &sql).await);
+        }
+        if triggers[0] != triggers[1] || triggers[0].len() < 3 {
+            wrong.push(format!("{to}: triggers {triggers:?}"));
+        }
+        for (object, (create, data)) in objects.iter().zip(before) {
+            let now = c
+                .create_statement(&there, &object.name, object.kind)
+                .await
+                .unwrap_or_else(|e| e.to_string());
+            if now.replace(to, "sondasql_hard_a") != create {
+                wrong.push(format!("{to}: {create}\n  became {now}"));
+            }
+            if !data.is_empty() {
+                let name = format!("{to}.\"{}\"", object.name.replace('"', "\"\""));
+                let sql = format!("SELECT x::text FROM {name} x ORDER BY 1");
+                let now = match c.execute(&sql, 1000).await {
+                    Ok(outcomes) => match outcomes.into_iter().next() {
+                        Some(QueryOutcome::Rows { rows, .. }) => format!("{:?}", rows.rows),
+                        other => format!("{other:?}"),
+                    },
+                    Err(e) => e.to_string(),
+                };
+                if now != data {
+                    wrong.push(format!("{to}.{}: {data}\n  became {now}", object.name));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    run_script(
+        c.as_mut(),
+        "DROP SCHEMA sondasql_hard_a CASCADE; DROP SCHEMA sondasql_hard_b CASCADE",
+    )
+    .await;
 }

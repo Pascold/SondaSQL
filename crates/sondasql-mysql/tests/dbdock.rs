@@ -297,6 +297,7 @@ async fn reads_pages_with_typed_values(engine: &str) {
             descending: false,
         }),
         key: Vec::new(),
+        dump: None,
         offset: 0,
         limit: 2,
     };
@@ -324,6 +325,7 @@ async fn reads_pages_with_typed_values(engine: &str) {
 
     let last = connection
         .select_page(&PageQuery {
+            dump: None,
             offset: 2,
             ..query.clone()
         })
@@ -1367,6 +1369,7 @@ async fn read_only_sessions_cannot_write(engine: &str) {
         filter: Some("1 = 1); INSERT INTO sondasql_read_only_test VALUES (4); -- ".into()),
         key: Vec::new(),
         order: None,
+        dump: None,
         offset: 0,
         limit: 10,
     };
@@ -1735,6 +1738,7 @@ async fn table_tools_run(engine: &str) {
                     filter: Some(search.condition.clone()),
                     order: None,
                     key: Vec::new(),
+                    dump: None,
                     offset: 0,
                     limit: 100,
                 })
@@ -3083,6 +3087,7 @@ fn saves_edits_with_care(engine: &str) {
                 filter: None,
                 order: None,
                 key: Vec::new(),
+                dump: None,
                 offset: 0,
                 limit: 10,
             },
@@ -3223,6 +3228,7 @@ fn saves_edits_with_care(engine: &str) {
             filter: Some("SLEEP(20) = 0".into()),
             order: None,
             key: Vec::new(),
+            dump: None,
             offset: 0,
             limit: 10,
         },
@@ -3471,6 +3477,7 @@ async fn reads_a_table_at_once(engine: &str) {
         filter: None,
         order: None,
         key: Vec::new(),
+        dump: None,
         offset: 0,
         limit: 10_000,
     };
@@ -3481,7 +3488,7 @@ async fn reads_a_table_at_once(engine: &str) {
         true
     };
     assert!(c
-        .read_table(&db, "sondasql_at_once", 1000, &mut take)
+        .read_table(&db, "sondasql_at_once", None, 1000, &mut take)
         .await
         .unwrap());
     assert_eq!(parts.len(), 9, "{engine}");
@@ -3495,7 +3502,7 @@ async fn reads_a_table_at_once(engine: &str) {
         left > 0
     };
     assert!(c
-        .read_table(&db, "sondasql_at_once", 1000, &mut take)
+        .read_table(&db, "sondasql_at_once", None, 1000, &mut take)
         .await
         .unwrap());
     assert_eq!(count(c.as_mut(), "SELECT 5").await, 5);
@@ -3507,7 +3514,7 @@ async fn reads_a_table_at_once(engine: &str) {
         true
     };
     assert!(c
-        .read_table(&db, "sondasql_at_once", 1000, &mut take)
+        .read_table(&db, "sondasql_at_once", None, 1000, &mut take)
         .await
         .unwrap());
     assert_eq!(empty, [(9, 0)]);
@@ -3524,4 +3531,217 @@ async fn mariadb_reads_a_table_at_once() {
 #[ignore = "needs the DBDock MySQL database"]
 async fn mysql_reads_a_table_at_once() {
     reads_a_table_at_once("mysql").await;
+}
+
+/// Statements of a database with everything that is easy to lose on the
+/// way through a dump.
+const HARD_DATABASE: &[&str] = &[
+    "SET SESSION sql_mode = 'NO_AUTO_VALUE_ON_ZERO'",
+    "CREATE TABLE types (id INT NOT NULL PRIMARY KEY, ti TINYINT, tu TINYINT UNSIGNED, b1 TINYINT(1), \
+     big BIGINT, bigu BIGINT UNSIGNED, d DECIMAL(65,30), f FLOAT, db DOUBLE, bi BIT(1), bits BIT(64), dt DATE, \
+     t TIME(6), dtm DATETIME(6), ts TIMESTAMP(6) NULL, y YEAR, c CHAR(5), vc VARCHAR(200), bn BINARY(4), \
+     vb VARBINARY(20), bl BLOB, lt LONGTEXT, e ENUM('a','ż''ó','\\\\') , s SET('x','y','z'), j JSON, g GEOMETRY) CHARSET utf8mb4",
+    "INSERT INTO types VALUES (1, -128, 255, 1, -9223372036854775808, 18446744073709551615, \
+     -99999999999999999999999999999999999.999999999999999999999999999999, 3.4e38, 1.7976931348623157e308, 1, \
+     18446744073709551615, '9999-12-31', '-838:59:59', '9999-12-31 23:59:59.999999', '2038-01-19 03:14:07.123456', \
+     2155, 'ab', 'Zażółć 😀 ''\"`', X'00FF', X'275C00', X'DEADBEEF00', REPEAT('długi\\\\\\n', 5000), 'ż''ó', 'x,z', \
+     '{\"a\": \"q\\\\\"\\\\\\\\ż\", \"n\": 1.5}', ST_GeomFromText('POINT(1 2)', 4326)), \
+     (2, 127, 0, 0, 9223372036854775807, 0, 0.000000000000000000000000000001, 1.17549e-38, 2.2250738585072014e-308, \
+     0, 0, '0000-00-00', '00:00:00', '0000-00-00 00:00:00', '1970-01-01 00:00:01', 0000, '', '', '', '', '', '', \
+     '\\\\', '', '[]', NULL), \
+     (3, NULL, NULL, NULL, NULL, NULL, NULL, 0.1, 0.1, NULL, 5, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, \
+     NULL, NULL, NULL, NULL, NULL, NULL), \
+     (4, 0, 0, 0, 0, 0, 0, 0, -1e-300, NULL, NULL, '2024-02-29', '838:59:59', '2024-03-31 02:30:00', NULL, 1901, \
+     ' a', ' \t\r\n\\\\'' ', NULL, NULL, NULL, '\\0\\Z', NULL, NULL, 'null', NULL)",
+    "CREATE TABLE latin (a VARCHAR(50) CHARACTER SET latin1, b VARCHAR(50) CHARACTER SET latin2, \
+     c VARCHAR(20) CHARACTER SET utf16, d VARCHAR(20) CHARACTER SET cp1250, id INT PRIMARY KEY)",
+    "INSERT INTO latin VALUES ('Zoë\\\\ü', 'ż\\\\ó', 'x\\ny😀', 'ąć\\tę', 1), ('é', 'ł', 'z', 'ś', 2)",
+    "CREATE TABLE zero (id INT AUTO_INCREMENT PRIMARY KEY, v VARCHAR(10))",
+    "INSERT INTO zero VALUES (0, 'zero'), (1, 'one'), (7, 'seven')",
+    "CREATE TABLE `gen` (a INT, `sum``of` INT AS (a + 1) STORED, v INT AS (a * 2) VIRTUAL, id INT PRIMARY KEY)",
+    "INSERT INTO gen (a, id) VALUES (1, 1), (2, 2)",
+    "CREATE TABLE `we``ird \"n'ame` (`select` INT, `a b` INT, `x``y` VARCHAR(20) DEFAULT 'it''s', `żó` INT, \
+     UNIQUE KEY `k ``1` (`a b`)) COMMENT 'co''mment \\\\ ; x'",
+    "INSERT INTO `we``ird \"n'ame` VALUES (1, 2, 'x', 3), (NULL, NULL, NULL, NULL)",
+    "CREATE TABLE child (id INT, pid INT, CONSTRAINT `fk 1` FOREIGN KEY (pid) REFERENCES zero (id) ON DELETE CASCADE)",
+    "INSERT INTO child VALUES (1, 0), (2, 7), (3, NULL)",
+    "CREATE TABLE empty_one (a INT)",
+    "CREATE TABLE `part` (id INT, y INT) PARTITION BY RANGE (y) (PARTITION p0 VALUES LESS THAN (10), PARTITION p1 VALUES LESS THAN MAXVALUE)",
+    "INSERT INTO `part` VALUES (1, 5), (2, 50)",
+    "CREATE FUNCTION zf(a INT) RETURNS INT DETERMINISTIC RETURN a * 2",
+    "CREATE VIEW a_view AS SELECT v.a FROM (SELECT 1 AS a) v",
+    "CREATE VIEW b_base AS SELECT id, v FROM zero",
+    "CREATE OR REPLACE VIEW a_view AS SELECT id, zf(id) AS twice FROM b_base",
+    "CREATE PROCEDURE `p ``1`(IN a INT, OUT b VARCHAR(10)) COMMENT 'x;y' BEGIN DECLARE c INT DEFAULT 1; IF a > 1 THEN SET b = ';;'; END IF; END",
+    "CREATE TRIGGER trg BEFORE INSERT ON zero FOR EACH ROW BEGIN SET NEW.v = CONCAT(NEW.v, '!'); END",
+    "CREATE TRIGGER trg2 BEFORE INSERT ON zero FOR EACH ROW FOLLOWS trg SET NEW.v = CONCAT(NEW.v, '?')",
+    "CREATE EVENT ev ON SCHEDULE EVERY 1 DAY STARTS '2030-01-01 00:00:00' DISABLE DO DELETE FROM empty_one",
+];
+
+/// A dump of a hard database comes back whole in an empty one.
+async fn hard_databases_round_trip(engine: &str) {
+    use std::sync::atomic::AtomicBool;
+
+    use sondasql_core::dump::{self, DumpOptions, ExportJob};
+    use sondasql_core::import::{self, ImportOptions};
+
+    let target = target(engine);
+    let Some(password) = target.admin_password.clone() else {
+        eprintln!("no admin password in DBDock, skipped");
+        return;
+    };
+    let admin = ConnectParams {
+        user: "root".into(),
+        password,
+        database: None,
+        ..params(&target, TlsMode::Disabled)
+    };
+    let (from, to) = ("sondasql_hard_a", "sondasql_hard_b");
+    let mut c = MySqlDriver.connect(&admin).await.expect("connect as root");
+    for db in [from, to] {
+        c.execute(&format!("DROP DATABASE IF EXISTS {db}"), 1)
+            .await
+            .unwrap();
+        c.execute(&format!("CREATE DATABASE {db} CHARACTER SET utf8mb4"), 1)
+            .await
+            .unwrap();
+    }
+    c.use_database(from).await.unwrap();
+    let mut invisible = vec![
+        "CREATE TABLE hidden (id INT PRIMARY KEY, a INT INVISIBLE DEFAULT 7, b INT)",
+        "INSERT INTO hidden (id, a, b) VALUES (1, 2, 3)",
+    ];
+    if engine == "mariadb" {
+        invisible.extend([
+            "CREATE SEQUENCE seq START WITH 5 INCREMENT BY 3",
+            "SELECT NEXTVAL(seq)",
+            "CREATE TABLE uu (id INT PRIMARY KEY, u UUID, i6 INET6)",
+            "INSERT INTO uu VALUES (1, UUID(), '::1')",
+        ]);
+    }
+    if c.execute("SELECT CAST(UUID() AS UUID)", 1).await.is_err() {
+        // MariaDB has the type since 10.7.
+        invisible.retain(|sql| !sql.contains(" uu "));
+    }
+    for sql in HARD_DATABASE.iter().chain(&invisible) {
+        c.execute(sql, 1)
+            .await
+            .unwrap_or_else(|e| panic!("{e}: {sql}"));
+    }
+
+    // Another connection, as the export makes one.
+    let mut out = Vec::new();
+    let mut exporter = MySqlDriver.connect(&admin).await.unwrap();
+    dump::run(
+        exporter.as_mut(),
+        MySqlDriver.dialect(),
+        &ExportJob::Sql {
+            database: from.into(),
+            options: DumpOptions::default(),
+        },
+        &mut out,
+        &mut |_| {},
+        &AtomicBool::new(false),
+    )
+    .await
+    .expect("export");
+    exporter.close().await.unwrap();
+    let script = String::from_utf8(out).unwrap();
+    if let Ok(path) = std::env::var("SONDASQL_TEST_DUMP") {
+        std::fs::write(format!("{path}-{engine}.sql"), &script).unwrap();
+    }
+    let mut importer = MySqlDriver.connect(&admin).await.unwrap();
+    let result = import::run(
+        importer.as_mut(),
+        import::Source::new(
+            std::io::Cursor::new(script.clone().into_bytes()),
+            script.len() as u64,
+        ),
+        &ImportOptions {
+            database: Some(to.into()),
+            stop_on_error: false,
+            ..ImportOptions::default()
+        },
+        &mut |_| {},
+        &AtomicBool::new(false),
+    )
+    .await
+    .expect("import");
+    importer.close().await.unwrap();
+    let mut wrong: Vec<String> = result
+        .issues
+        .iter()
+        .map(|i| format!("import: {} in {:?}", i.message, i.statement))
+        .collect();
+
+    // The new database is the same, object by object and row by row.
+    let objects = c.list_objects(from).await.unwrap();
+    let copied = c.list_objects(to).await.unwrap();
+    if objects != copied {
+        wrong.push(format!("objects {objects:?}\n  became {copied:?}"));
+    }
+    for object in &objects {
+        // In its own database, a view shows names without the database.
+        c.use_database(from).await.unwrap();
+        let there = c
+            .create_statement(from, &object.name, object.kind)
+            .await
+            .unwrap();
+        c.use_database(to).await.unwrap();
+        match c.create_statement(to, &object.name, object.kind).await {
+            Ok(here) if here.replace(to, from) == there => {}
+            other => wrong.push(format!("{}: {there}\n  became {other:?}", object.name)),
+        }
+        if object.kind != ObjectKind::Table {
+            continue;
+        }
+        let columns = c.table_columns(from, &object.name).await.unwrap();
+        for column in columns {
+            let name = format!("`{}`", column.name.replace('`', "``"));
+            let table = format!("`{}`", object.name.replace('`', "``"));
+            let mut both = Vec::new();
+            for db in [from, to] {
+                // HEX shows the stored bytes whatever the character set.
+                let sql =
+                    format!("SELECT HEX(CAST({name} AS CHAR)), HEX({name}) FROM {db}.{table}");
+                both.push(match c.execute(&sql, 1000).await {
+                    Ok(mut outcomes) => format!("{:?}", outcomes.pop()),
+                    Err(e) => e.to_string(),
+                });
+            }
+            let cut = |s: &String| {
+                s.split("rows:")
+                    .nth(1)
+                    .unwrap_or(s)
+                    .chars()
+                    .take(600)
+                    .collect::<String>()
+            };
+            if cut(&both[0]) != cut(&both[1]) || both[0].len() != both[1].len() {
+                wrong.push(format!(
+                    "{}.{name}: {}\n  became {}",
+                    object.name,
+                    cut(&both[0]),
+                    cut(&both[1])
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    for db in [from, to] {
+        c.execute(&format!("DROP DATABASE {db}"), 1).await.unwrap();
+    }
+    c.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs the DBDock MariaDB database"]
+async fn mariadb_hard_databases_round_trip() {
+    hard_databases_round_trip("mariadb").await;
+}
+
+#[tokio::test]
+#[ignore = "needs the DBDock MySQL database"]
+async fn mysql_hard_databases_round_trip() {
+    hard_databases_round_trip("mysql").await;
 }

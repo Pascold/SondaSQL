@@ -2,6 +2,7 @@
 //! and written at once, so a large database never sits in memory; the
 //! export reports its progress and stops when it is cancelled.
 
+use std::collections::BTreeSet;
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -9,7 +10,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::edit::{primary_key, Dialect};
 use crate::export::{self, CsvOptions};
-use crate::{Connection, DbObject, DumpExtras, ObjectKind, PageQuery, TableStructure, Value};
+use crate::sql::SqlSyntax;
+use crate::{Connection, DbObject, ObjectKind, PageQuery, TableStructure, Value};
 
 /// Rows read from the server at once.
 const CHUNK: u64 = 1000;
@@ -170,6 +172,129 @@ pub async fn run(
     result
 }
 
+/// A view, routine, trigger or event and its `CREATE` statement.
+struct CodeObject {
+    object: DbObject,
+    create: String,
+    /// The names the server looks up when it runs `create`.
+    uses: BTreeSet<String>,
+}
+
+/// The views and routines of a dump. Each is written after the ones it
+/// uses.
+#[derive(Default)]
+struct Code {
+    objects: Vec<CodeObject>,
+    written: Vec<bool>,
+}
+
+impl Code {
+    fn add(&mut self, object: &DbObject, create: String, syntax: SqlSyntax) {
+        // The body of a routine is only looked at when it runs.
+        let checked = match object.kind {
+            ObjectKind::View => create.as_str(),
+            _ => create.split("\nAS ").next().unwrap_or_default(),
+        };
+        self.objects.push(CodeObject {
+            object: object.clone(),
+            uses: names_in(checked, syntax),
+            create,
+        });
+        self.written.push(false);
+    }
+
+    /// What `create` needs first and is not written yet, in order.
+    fn needed(&mut self, create: &str, syntax: SqlSyntax) -> Vec<usize> {
+        if self.objects.is_empty() {
+            return Vec::new();
+        }
+        let mut order = Vec::new();
+        self.collect(&names_in(create, syntax), &mut order);
+        order
+    }
+
+    /// Everything not written yet, in order.
+    fn rest(&mut self) -> Vec<usize> {
+        let mut order = Vec::new();
+        for at in 0..self.objects.len() {
+            self.visit(at, &mut order);
+        }
+        order
+    }
+
+    fn collect(&mut self, uses: &BTreeSet<String>, order: &mut Vec<usize>) {
+        for at in 0..self.objects.len() {
+            // Routines of PostgreSQL are named with their arguments.
+            let object = &self.objects[at].object;
+            let name = match object.kind {
+                ObjectKind::View => object.name.as_str(),
+                _ => object.name.split('(').next().unwrap_or_default(),
+            };
+            if uses.contains(name) {
+                self.visit(at, order);
+            }
+        }
+    }
+
+    fn visit(&mut self, at: usize, order: &mut Vec<usize>) {
+        // Marked before what it uses, so a circle ends.
+        if std::mem::replace(&mut self.written[at], true) {
+            return;
+        }
+        let uses = std::mem::take(&mut self.objects[at].uses);
+        self.collect(&uses, order);
+        order.push(at);
+    }
+}
+
+/// Adds the partitions of the chosen `tables`, which hold their rows, and
+/// puts every partitioned table before its partitions.
+fn with_parts(tables: &mut Vec<DbObject>, all: &[DbObject], parts: &[(String, String)]) {
+    if parts.is_empty() {
+        return;
+    }
+    fn depth(name: &str, parts: &[(String, String)], left: usize) -> usize {
+        parts
+            .iter()
+            .filter(|(_, part)| part == name && left > 0)
+            .map(|(whole, _)| 1 + depth(whole, parts, left - 1))
+            .max()
+            .unwrap_or(0)
+    }
+    let mut at = 0;
+    while at < tables.len() {
+        let name = tables[at].name.clone();
+        for (_, part) in parts.iter().filter(|(whole, _)| *whole == name) {
+            let known = tables.iter().any(|t| t.name == *part);
+            if let Some(object) = all.iter().find(|o| !known && o.name == *part) {
+                tables.push(object.clone());
+            }
+        }
+        at += 1;
+    }
+    tables.sort_by_cached_key(|t| depth(&t.name, parts, parts.len()));
+}
+
+/// The names in `sql`, without their quotes.
+fn names_in(sql: &str, syntax: SqlSyntax) -> BTreeSet<String> {
+    use crate::sql::tokens::{tokenize_with, TokenKind};
+    tokenize_with(sql, syntax)
+        .into_iter()
+        .filter_map(|t| {
+            let text = &sql[t.start..t.end];
+            match t.kind {
+                TokenKind::Identifier | TokenKind::Keyword => Some(text.to_owned()),
+                TokenKind::QuotedIdentifier => {
+                    let quote = &text[..1];
+                    let inner = text.get(1..text.len().saturating_sub(1))?;
+                    Some(inner.replace(&quote.repeat(2), quote))
+                }
+                _ => None,
+            }
+        })
+        .collect()
+}
+
 struct Export<'a> {
     connection: &'a mut dyn Connection,
     dialect: &'a dyn Dialect,
@@ -219,7 +344,10 @@ impl Export<'_> {
                 .cloned()
                 .collect()
         };
-        let tables = of_kind(ObjectKind::Table);
+        let extras = self.connection.dump_extras(database).await?;
+        let mut tables = of_kind(ObjectKind::Table);
+        tables.retain(|t| !extras.skip.contains(&t.name));
+        with_parts(&mut tables, &objects, &extras.parts);
         let views = if options.content.structure() {
             of_kind(ObjectKind::View)
         } else {
@@ -243,13 +371,7 @@ impl Export<'_> {
         } else {
             Vec::new()
         };
-        let table_names: Vec<String> = tables.iter().map(|t| t.name.clone()).collect();
-        let extras = if options.content.structure() {
-            self.connection.dump_extras(database, &table_names).await?
-        } else {
-            DumpExtras::default()
-        };
-        let routines: Vec<DbObject> = if options.routines && options.content.structure() {
+        let mut routines: Vec<DbObject> = if options.routines && options.content.structure() {
             objects
                 .iter()
                 .filter(|o| {
@@ -266,7 +388,22 @@ impl Export<'_> {
         } else {
             Vec::new()
         };
+        routines.sort_by_key(|r| match r.kind {
+            ObjectKind::Trigger => {
+                let place = extras.triggers.iter().position(|t| *t == r.name);
+                (1, place.unwrap_or(usize::MAX))
+            }
+            ObjectKind::Event => (2, 0),
+            _ => (0, 0),
+        });
         self.total = types.len() + sequences.len() + tables.len() + views.len() + routines.len();
+
+        // Names of this database stand alone, so that the dump loads into
+        // another one.
+        self.connection.use_database(database).await?;
+        for sql in self.dialect.dump_session() {
+            self.connection.execute(sql, 0).await?;
+        }
 
         let q = |name: &str| self.dialect.quote_identifier(name);
         let content = match options.content {
@@ -287,21 +424,30 @@ impl Export<'_> {
             }
         }
 
-        if !extras.before.is_empty() {
+        if options.content.structure() && !extras.before.is_empty() {
             writeln!(self.out, "\n-- Requirements")?;
             for statement in &extras.before {
                 writeln!(self.out, "{statement};")?;
             }
         }
-        if options.drop_objects && (!types.is_empty() || !sequences.is_empty()) {
-            // Tables go first, as they may use the types and sequences, and
-            // types in the reverse order, as later ones may use earlier ones.
+        let functions = || {
+            routines
+                .iter()
+                .filter(|r| matches!(r.kind, ObjectKind::Function | ObjectKind::Procedure))
+        };
+        let early = self.dialect.tables_use_functions() && functions().next().is_some();
+        if options.drop_objects && (!types.is_empty() || !sequences.is_empty() || early) {
+            // Tables go first, as they may use the functions, types and
+            // sequences, and types in the reverse order, as later ones may
+            // use earlier ones.
             writeln!(self.out)?;
-            for table in &tables {
-                let drop = self.dialect.drop_if_exists(ObjectKind::Table, &table.name);
-                writeln!(self.out, "{drop};")?;
-            }
-            for object in sequences.iter().chain(types.iter().rev()) {
+            let first = tables.iter().chain(views.iter().filter(|_| early));
+            let then = functions().filter(|_| early);
+            for object in first
+                .chain(then)
+                .chain(&sequences)
+                .chain(types.iter().rev())
+            {
                 let drop = self.dialect.drop_if_exists(object.kind, &object.name);
                 writeln!(self.out, "{drop};")?;
             }
@@ -310,7 +456,7 @@ impl Export<'_> {
             self.report(&object.name)?;
             let create = self
                 .connection
-                .create_statement(database, &object.name, object.kind)
+                .dump_statement(database, &object.name, object.kind)
                 .await?;
             let word = if object.kind == ObjectKind::Type {
                 "Type"
@@ -322,15 +468,32 @@ impl Export<'_> {
             self.done += 1;
         }
 
+        let mut code = Code::default();
+        for object in functions().chain(&views) {
+            let create = self
+                .connection
+                .dump_statement(database, &object.name, object.kind)
+                .await?;
+            code.add(object, create, self.dialect.syntax());
+        }
+
         let mut deferred: Vec<String> = Vec::new();
         for table in &tables {
             self.report(&table.name)?;
+            let create = if options.content.structure() {
+                self.connection
+                    .dump_statement(database, &table.name, ObjectKind::Table)
+                    .await?
+            } else {
+                String::new()
+            };
+            if self.dialect.tables_use_functions() {
+                for at in code.needed(&create, self.dialect.syntax()) {
+                    self.write_code(&code.objects[at], options.drop_objects)?;
+                }
+            }
             write!(self.out, "\n-- Table {}\n", q(&table.name))?;
             if options.content.structure() {
-                let create = self
-                    .connection
-                    .create_statement(database, &table.name, ObjectKind::Table)
-                    .await?;
                 if options.drop_objects {
                     let drop = self.dialect.drop_if_exists(ObjectKind::Table, &table.name);
                     writeln!(self.out, "{drop};")?;
@@ -343,54 +506,62 @@ impl Export<'_> {
                 }
             }
             if options.content.data() {
-                self.rows_of(database, &table.name, |out, dialect, rows| {
-                    let text =
-                        export::inserts(dialect, None, &table.name, rows, options.rows_per_insert);
-                    out.write_all(text.as_bytes())
-                })
+                let columns: Vec<String> = self
+                    .connection
+                    .table_columns(database, &table.name)
+                    .await?
+                    .into_iter()
+                    .filter(|c| !c.is_generated())
+                    .map(|c| c.name)
+                    .collect();
+                self.rows_of(
+                    database,
+                    &table.name,
+                    Some(columns),
+                    |out, dialect, rows| {
+                        let text = export::inserts(
+                            dialect,
+                            None,
+                            &table.name,
+                            rows,
+                            options.rows_per_insert,
+                        );
+                        out.write_all(text.as_bytes())
+                    },
+                )
                 .await?;
             }
             self.done += 1;
         }
-        for view in &views {
-            self.report(&view.name)?;
-            let create = self
-                .connection
-                .create_statement(database, &view.name, ObjectKind::View)
-                .await?;
-            write!(self.out, "\n-- View {}\n", q(&view.name))?;
-            if options.drop_objects {
-                let drop = self.dialect.drop_if_exists(ObjectKind::View, &view.name);
-                writeln!(self.out, "{drop};")?;
-            }
-            writeln!(self.out, "{create};")?;
-            self.done += 1;
+        write!(self.out, "\n{}", self.dialect.dump_code_prologue())?;
+        for at in code.rest() {
+            self.report(&code.objects[at].object.name)?;
+            self.write_code(&code.objects[at], options.drop_objects)?;
         }
-        for routine in &routines {
+        for routine in routines
+            .iter()
+            .filter(|r| matches!(r.kind, ObjectKind::Trigger | ObjectKind::Event))
+        {
             self.report(&routine.name)?;
             let create = self
                 .connection
-                .create_statement(database, &routine.name, routine.kind)
+                .dump_statement(database, &routine.name, routine.kind)
                 .await?;
-            let word = match routine.kind {
-                ObjectKind::Procedure => "PROCEDURE",
-                ObjectKind::Trigger => "TRIGGER",
-                ObjectKind::Event => "EVENT",
-                _ => "FUNCTION",
+            let object = CodeObject {
+                object: routine.clone(),
+                create,
+                uses: BTreeSet::new(),
             };
-            write!(
-                self.out,
-                "\n-- {} {}\n",
-                word.to_lowercase(),
-                self.dialect.routine_label(&routine.name)
-            )?;
-            if options.drop_objects {
-                let drop = self.dialect.drop_if_exists(routine.kind, &routine.name);
-                writeln!(self.out, "{drop};")?;
-            }
-            self.out
-                .write_all(self.dialect.routine_in_script(&create).as_bytes())?;
-            self.done += 1;
+            self.write_code(&object, options.drop_objects)?;
+        }
+        if options.content.structure() {
+            let written = |name: &String| tables.iter().any(|t| t.name == *name);
+            let at_end = extras
+                .at_end
+                .into_iter()
+                .filter(|(needs, _)| needs.iter().all(written))
+                .map(|(_, statement)| statement);
+            deferred.splice(0..0, at_end);
         }
         if !deferred.is_empty() {
             writeln!(self.out, "\n-- Keys and counters")?;
@@ -402,6 +573,37 @@ impl Export<'_> {
         self.summary()
     }
 
+    /// Writes a view, routine, trigger or event.
+    fn write_code(&mut self, code: &CodeObject, drop_objects: bool) -> Result<(), ExportError> {
+        let CodeObject { object, create, .. } = code;
+        let view = object.kind == ObjectKind::View;
+        let word = match object.kind {
+            ObjectKind::View => "View",
+            ObjectKind::Procedure => "procedure",
+            ObjectKind::Trigger => "trigger",
+            ObjectKind::Event => "event",
+            _ => "function",
+        };
+        let label = if view {
+            self.dialect.quote_identifier(&object.name)
+        } else {
+            self.dialect.routine_label(&object.name)
+        };
+        write!(self.out, "\n-- {word} {label}\n")?;
+        if drop_objects {
+            let drop = self.dialect.drop_if_exists(object.kind, &object.name);
+            writeln!(self.out, "{drop};")?;
+        }
+        if view {
+            writeln!(self.out, "{create};")?;
+        } else {
+            let text = self.dialect.routine_in_script(create);
+            self.out.write_all(text.as_bytes())?;
+        }
+        self.done += 1;
+        Ok(())
+    }
+
     async fn csv(
         &mut self,
         database: &str,
@@ -411,7 +613,7 @@ impl Export<'_> {
         self.total = 1;
         self.report(table)?;
         let mut first = true;
-        self.rows_of(database, table, |out, _, rows| {
+        self.rows_of(database, table, None, |out, _, rows| {
             // The header and the byte order mark come once, at the start.
             let chunk = CsvOptions {
                 header: options.header && first,
@@ -436,6 +638,7 @@ impl Export<'_> {
         &mut self,
         database: &str,
         table: &str,
+        columns: Option<Vec<String>>,
         mut write: impl FnMut(&mut (dyn Write + Send), &dyn Dialect, &crate::ResultSet) -> std::io::Result<()>
             + Send,
     ) -> Result<(), ExportError> {
@@ -449,7 +652,11 @@ impl Export<'_> {
             ..TableStructure::default()
         };
         let key = primary_key(&structure).unwrap_or_default();
-        if key.is_empty() && self.read_at_once(database, table, &mut write).await? {
+        if key.is_empty()
+            && self
+                .read_at_once(database, table, columns.as_deref(), &mut write)
+                .await?
+        {
             return Ok(());
         }
         let mut read = 0;
@@ -461,6 +668,7 @@ impl Export<'_> {
                 filter: after.clone(),
                 order: None,
                 key: key.clone(),
+                dump: columns.clone(),
                 offset: if after.is_some() { 0 } else { read },
                 limit: CHUNK,
             };
@@ -477,7 +685,9 @@ impl Export<'_> {
             if read == 0
                 && page.has_more
                 && next.is_none()
-                && self.read_at_once(database, table, &mut write).await?
+                && self
+                    .read_at_once(database, table, columns.as_deref(), &mut write)
+                    .await?
             {
                 return Ok(());
             }
@@ -497,6 +707,7 @@ impl Export<'_> {
         &mut self,
         database: &str,
         table: &str,
+        columns: Option<&[String]>,
         write: &mut (impl FnMut(
             &mut (dyn Write + Send),
             &dyn Dialect,
@@ -534,7 +745,7 @@ impl Export<'_> {
             true
         };
         let read = connection
-            .read_table(database, table, CHUNK as usize, &mut take)
+            .read_table(database, table, columns, CHUNK as usize, &mut take)
             .await;
         match (failure, read) {
             (Some(failure), _) => Err(failure),
@@ -844,6 +1055,62 @@ mod tests {
         assert_eq!(queries[0].key, ["id"]);
         assert!(queries.iter().any(|q| q.table == "b" && q.key.is_empty()));
         assert_eq!(progress.last().unwrap().rows, 2500);
+    }
+
+    #[test]
+    fn code_comes_after_what_it_uses() {
+        let mut code = Code::default();
+        let object = |name: &str, kind| DbObject {
+            name: name.into(),
+            kind,
+            ..DbObject::default()
+        };
+        for (name, kind, create) in [
+            (
+                "a",
+                ObjectKind::View,
+                "CREATE VIEW a AS SELECT * FROM \"B\"",
+            ),
+            (
+                "f(int)",
+                ObjectKind::Function,
+                "CREATE FUNCTION f(x int)\nAS 'SELECT a'",
+            ),
+            ("B", ObjectKind::View, "CREATE VIEW \"B\" AS SELECT g()"),
+            (
+                "g()",
+                ObjectKind::Function,
+                "CREATE FUNCTION g() RETURNS SETOF a\nAS ''",
+            ),
+        ] {
+            code.add(&object(name, kind), create.into(), SqlSyntax::Postgres);
+        }
+        let needed = code.needed("CREATE TABLE t (c int DEFAULT f(1))", SqlSyntax::Postgres);
+        assert_eq!(needed, [1]);
+        // `a`, `B` and `g` use each other in a circle; each comes once.
+        assert_eq!(code.rest(), [3, 2, 0]);
+        assert!(code.rest().is_empty());
+    }
+
+    #[test]
+    fn partitions_go_with_their_table() {
+        let table = |name: &str| DbObject {
+            name: name.into(),
+            kind: ObjectKind::Table,
+            ..DbObject::default()
+        };
+        let all = ["a_part", "deep", "other", "whole"].map(table);
+        let parts = [
+            ("whole".to_owned(), "a_part".to_owned()),
+            ("a_part".to_owned(), "deep".to_owned()),
+        ];
+        let names = |mut chosen: Vec<DbObject>| {
+            with_parts(&mut chosen, &all, &parts);
+            chosen.into_iter().map(|t| t.name).collect::<Vec<_>>()
+        };
+        assert_eq!(names(vec![table("whole")]), ["whole", "a_part", "deep"]);
+        assert_eq!(names(vec![table("deep")]), ["deep"]);
+        assert_eq!(names(all.to_vec()), ["other", "whole", "a_part", "deep"]);
     }
 
     #[test]

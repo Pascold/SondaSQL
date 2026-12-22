@@ -117,6 +117,21 @@ USE {name};
         String::new()
     }
 
+    /// What the connection of a dump runs before it reads.
+    fn dump_session(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// Written before the views and routines of a dump.
+    fn dump_code_prologue(&self) -> String {
+        String::new()
+    }
+
+    /// Defaults and checks of tables may call functions of the database.
+    fn tables_use_functions(&self) -> bool {
+        false
+    }
+
     /// Written at the end of a dump.
     fn dump_epilogue(&self) -> String {
         String::new()

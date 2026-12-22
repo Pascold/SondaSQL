@@ -19,7 +19,10 @@ pub(crate) fn literal(value: &Value) -> String {
         Value::Int(v) => v.to_string(),
         Value::UInt(v) => v.to_string(),
         Value::Float(v) if v.is_finite() => format!("{v:?}"),
-        Value::Float(_) => "NULL".into(),
+        // SQLite reads a number out of range as infinity; NaN is NULL to it.
+        Value::Float(v) if v.is_nan() => "NULL".into(),
+        Value::Float(v) if *v > 0.0 => "9e999".into(),
+        Value::Float(_) => "-9e999".into(),
         Value::Decimal(s) if is_number(s) => s.clone(),
         Value::Bytes(bytes) => {
             let mut text = String::with_capacity(3 + bytes.len() * 2);
@@ -34,7 +37,17 @@ pub(crate) fn literal(value: &Value) -> String {
         | Value::Text(s)
         | Value::Date(s)
         | Value::Time(s)
-        | Value::DateTime(s) => format!("'{}'", s.replace('\'', "''")),
+        | Value::DateTime(s) => text(s),
+    }
+}
+
+/// A statement ends at a NUL character, so those are made by `char()`.
+fn text(s: &str) -> String {
+    let quoted = format!("'{}'", s.replace('\'', "''"));
+    if s.contains('\0') {
+        format!("({})", quoted.replace('\0', "' || char(0) || '"))
+    } else {
+        quoted
     }
 }
 
@@ -48,7 +61,8 @@ fn is_number(s: &str) -> bool {
 /// `SELECT` of one page, with one row more than the page holds.
 pub(crate) fn page_sql(query: &PageQuery) -> String {
     let mut sql = format!(
-        "SELECT * FROM {}",
+        "SELECT {} FROM {}",
+        sondasql_core::column_list(query.dump.as_deref(), quote_ident),
         SqliteDialect.qualify(&query.database, &query.table)
     );
     if let Some(filter) = query.filter.as_deref().map(str::trim) {

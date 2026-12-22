@@ -294,6 +294,7 @@ mod tests {
                         descending,
                     }),
                     key: Vec::new(),
+                    dump: None,
                     offset: 0,
                     limit: 10,
                 },

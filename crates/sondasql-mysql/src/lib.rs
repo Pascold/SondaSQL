@@ -613,6 +613,7 @@ impl Connection for MySqlConnection {
         &'a mut self,
         database: &'a str,
         table: &'a str,
+        dump: Option<&'a [String]>,
         chunk: usize,
         take: &'a mut (dyn FnMut(ResultSet) -> bool + Send),
     ) -> BoxFuture<'a, Result<bool, Error>> {
@@ -629,7 +630,8 @@ impl Connection for MySqlConnection {
             }
             let id = u64::from(self.conn.id());
             let sql = format!(
-                "SELECT * FROM {}.{}",
+                "SELECT {} FROM {}.{}",
+                sondasql_core::column_list(dump, sql::quote_ident),
                 sql::quote_ident(database),
                 sql::quote_ident(table)
             );
@@ -809,6 +811,29 @@ impl Connection for MySqlConnection {
                 .ok_or_else(|| {
                     Error::Other(format!("the server did not show the {column} statement"))
                 })
+        })
+    }
+
+    fn dump_extras<'a>(
+        &'a mut self,
+        database: &'a str,
+    ) -> BoxFuture<'a, Result<sondasql_core::DumpExtras, Error>> {
+        Box::pin(async move {
+            // Several triggers of one event fire in the order they were
+            // made in, unless they say otherwise.
+            let triggers = self
+                .conn
+                .exec(
+                    "SELECT TRIGGER_NAME FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = ? \
+                     ORDER BY EVENT_OBJECT_TABLE, EVENT_MANIPULATION, ACTION_TIMING, ACTION_ORDER",
+                    (database,),
+                )
+                .await
+                .map_err(|e| map_error(e, &self.address))?;
+            Ok(sondasql_core::DumpExtras {
+                triggers,
+                ..Default::default()
+            })
         })
     }
 

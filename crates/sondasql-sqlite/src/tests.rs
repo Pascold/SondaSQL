@@ -137,6 +137,7 @@ async fn browsing_and_running() {
                 descending: true,
             }),
             key: Vec::new(),
+            dump: None,
             offset: 0,
             limit: 2,
         })
@@ -1015,6 +1016,7 @@ async fn a_table_is_read_at_once() {
             filter: None,
             order: None,
             key: Vec::new(),
+            dump: None,
             offset: 0,
             limit: 10_000,
         })
@@ -1027,7 +1029,7 @@ async fn a_table_is_read_at_once() {
         true
     };
     assert!(c
-        .read_table("main", "sondasql_at_once", 1000, &mut take)
+        .read_table("main", "sondasql_at_once", None, 1000, &mut take)
         .await
         .unwrap());
     assert_eq!(parts[0].columns, page.columns);
@@ -1040,9 +1042,107 @@ async fn a_table_is_read_at_once() {
         left > 0
     };
     assert!(c
-        .read_table("main", "sondasql_at_once", 1000, &mut take)
+        .read_table("main", "sondasql_at_once", None, 1000, &mut take)
         .await
         .unwrap());
     assert_eq!(left, 0);
     assert_eq!(int(&rows(c.as_mut(), "SELECT 5").await[0][0]), 5);
+}
+
+/// A dump of a database with everything that is easy to lose comes back
+/// whole.
+#[tokio::test(flavor = "current_thread")]
+async fn hard_databases_come_back() {
+    use sondasql_core::dump::{self, DumpOptions, ExportJob};
+    use sondasql_core::import::{self, ImportOptions};
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = open(&dir).await;
+    run_script(
+        c.as_mut(),
+        r#"
+        CREATE TABLE plain (a, b TEXT, c REAL, d BLOB, e INTEGER, n NUMERIC);
+        INSERT INTO plain VALUES (1, 'Zażółć 😀 ''"\ ;', 9e999, x'00ff', 9223372036854775807, 1.0),
+            (1.5, '', -9e999, x'', -9223372036854775808, '12.50'), ('text', NULL, 0.1, 'text in blob', 'not int', 1e300),
+            (x'01', 'nul' || char(0) || 'after', 5e-324, NULL, NULL, 12345678901234567890), (2.0, char(10,13,9), 1e15, 7, 0, NULL);
+        CREATE TABLE gen (id INTEGER PRIMARY KEY AUTOINCREMENT, a INT, s INT AS (a + 1) STORED, v INT GENERATED ALWAYS AS (a * 2) VIRTUAL);
+        INSERT INTO gen (id, a) VALUES (0, 1), (-5, 2), (100, 3);
+        DELETE FROM gen WHERE id = 100;
+        CREATE TABLE "we""ird 'n [x]" ("select" INT, "a b" TEXT DEFAULT 'it''s;', CHECK ("select" > 0)) STRICT;
+        INSERT INTO "we""ird 'n [x]" VALUES (1, 'x');
+        CREATE INDEX "i ""1" ON "we""ird 'n [x]" ("a b" DESC) WHERE "select" > 5;
+        CREATE TABLE norow (k TEXT PRIMARY KEY, v INT) WITHOUT ROWID;
+        INSERT INTO norow VALUES ('b', 1), ('a', 2);
+        CREATE TABLE child (id INT, pid INT REFERENCES gen (id));
+        INSERT INTO child VALUES (1, 0);
+        CREATE VIEW b_base AS SELECT id, a FROM gen;
+        CREATE VIEW a_view AS SELECT id FROM b_base;
+        CREATE TRIGGER trg AFTER INSERT ON gen BEGIN UPDATE gen SET a = a + 1 WHERE id = NEW.id; END;
+        CREATE VIRTUAL TABLE fts USING fts5(body);
+        INSERT INTO fts VALUES ('hello world');
+        "#,
+    )
+    .await;
+    let mut out = Vec::new();
+    dump::run(
+        c.as_mut(),
+        SqliteDriver.dialect(),
+        &ExportJob::Sql {
+            database: "main".into(),
+            options: DumpOptions::default(),
+        },
+        &mut out,
+        &mut |_| {},
+        &AtomicBool::new(false),
+    )
+    .await
+    .expect("export");
+    let script = String::from_utf8(out).unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let mut copy = open(&other).await;
+    let result = import::run(
+        copy.as_mut(),
+        import::Source::new(
+            std::io::Cursor::new(script.clone().into_bytes()),
+            script.len() as u64,
+        ),
+        &ImportOptions {
+            database: None,
+            stop_on_error: false,
+            syntax: SqlSyntax::Sqlite,
+        },
+        &mut |_| {},
+        &AtomicBool::new(false),
+    )
+    .await
+    .expect("import");
+    let mut wrong: Vec<String> = result
+        .issues
+        .iter()
+        .map(|i| format!("{} in {:?}", i.message, i.statement))
+        .collect();
+    for sql in [
+        "SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY type, name",
+        "SELECT typeof(a), quote(a), typeof(b), hex(b), typeof(c), quote(c), typeof(d), quote(d), typeof(e), quote(e), typeof(n), quote(n) FROM plain ORDER BY rowid",
+        "SELECT * FROM gen ORDER BY id",
+        "SELECT * FROM \"we\"\"ird 'n [x]\"",
+        "SELECT * FROM norow",
+        "SELECT * FROM child",
+        "SELECT * FROM a_view ORDER BY id",
+        "SELECT rowid, * FROM fts WHERE fts MATCH 'hello'",
+        "SELECT * FROM sqlite_sequence",
+    ] {
+        let there = rows(c.as_mut(), sql).await;
+        let here = match copy.execute(sql, 1000).await {
+            Ok(outcomes) => match outcomes.into_iter().next() {
+                Some(QueryOutcome::Rows { rows, .. }) => rows.rows,
+                _ => Vec::new(),
+            },
+            Err(e) => vec![vec![Value::Text(e.to_string())]],
+        };
+        if there != here {
+            wrong.push(format!("{sql}: {there:?}\n  became {here:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}\n{script}", wrong.join("\n"));
 }

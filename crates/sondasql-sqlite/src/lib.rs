@@ -597,13 +597,15 @@ impl Connection for SqliteConnection {
         &'a mut self,
         database: &'a str,
         table: &'a str,
+        dump: Option<&'a [String]>,
         chunk: usize,
         take: &'a mut (dyn FnMut(ResultSet) -> bool + Send),
     ) -> BoxFuture<'a, Result<bool, Error>> {
         Box::pin(async move {
             use sondasql_core::edit::Dialect;
             let sql = format!(
-                "SELECT * FROM {}",
+                "SELECT {} FROM {}",
+                sondasql_core::column_list(dump, sql::quote_ident),
                 sql::SqliteDialect.qualify(database, table)
             );
             let (send, mut parts) = tokio::sync::mpsc::channel(2);
@@ -707,6 +709,8 @@ impl Connection for SqliteConnection {
             let autoincrement = create.to_ascii_uppercase().contains("AUTOINCREMENT");
             Ok(rows
                 .into_iter()
+                // Those a virtual table hides, as `SELECT *` does too.
+                .filter(|r| r[5].as_deref() != Some("1"))
                 .map(|r| {
                     let primary = r[4].as_deref().is_some_and(|p| p != "0");
                     let hidden = r[5].as_deref().unwrap_or("0");
@@ -888,6 +892,43 @@ impl Connection for SqliteConnection {
                 out.push_str(&index);
             }
             Ok(out)
+        })
+    }
+
+    fn dump_extras<'a>(
+        &'a mut self,
+        database: &'a str,
+    ) -> BoxFuture<'a, Result<sondasql_core::DumpExtras, Error>> {
+        let database = database_or_main(database);
+        self.with(move |conn| {
+            // What a virtual table keeps its data in, it makes itself.
+            let skip = strings(
+                conn,
+                "SELECT name FROM pragma_table_list WHERE schema = ?1 AND type = 'shadow'",
+                &[&database],
+                1,
+            )?;
+            let counts = format!("{}.sqlite_sequence", schema(&database));
+            // The table is only there once a table counts its rows.
+            let at_end = strings(conn, &format!("SELECT name, seq FROM {counts}"), &[], 2)
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|mut r| Some((r.remove(0)?, r.remove(0)?)))
+                .flat_map(|(table, count)| {
+                    let name = sql::literal(&Value::Text(table.clone()));
+                    let count = sql::literal(&Value::Text(count));
+                    [
+                        format!("DELETE FROM sqlite_sequence WHERE name = {name}"),
+                        format!("INSERT INTO sqlite_sequence (name, seq) VALUES ({name}, CAST({count} AS INTEGER))"),
+                    ]
+                    .map(|sql| (vec![table.clone()], sql))
+                })
+                .collect();
+            Ok(sondasql_core::DumpExtras {
+                skip: skip.into_iter().filter_map(|mut r| r.remove(0)).collect(),
+                at_end,
+                ..Default::default()
+            })
         })
     }
 

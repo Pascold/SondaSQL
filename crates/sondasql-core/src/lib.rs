@@ -512,7 +512,7 @@ pub struct SortOrder {
 }
 
 /// One page of a table's rows.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PageQuery {
     pub database: String,
@@ -525,8 +525,23 @@ pub struct PageQuery {
     /// repeat or miss rows. Empty for the key the worker finds.
     #[serde(default)]
     pub key: Vec<String>,
+    /// For a dump: only these columns, and only the rows the table keeps
+    /// itself, without those of its partitions.
+    #[serde(skip)]
+    pub dump: Option<Vec<String>>,
     pub offset: u64,
     pub limit: u64,
+}
+
+/// The columns of a `SELECT`: `columns`, or all.
+pub fn column_list(columns: Option<&[String]>, quote: impl Fn(&str) -> String) -> String {
+    match columns {
+        Some(columns) if !columns.is_empty() => {
+            let quoted: Vec<String> = columns.iter().map(|c| quote(c)).collect();
+            quoted.join(", ")
+        }
+        _ => "*".into(),
+    }
 }
 
 impl PageQuery {
@@ -574,6 +589,24 @@ pub struct ColumnInfo {
     pub extra: String,
     pub collation: Option<String>,
     pub comment: String,
+}
+
+impl ColumnInfo {
+    /// The server computes the value, so none can be written. A default
+    /// (`DEFAULT_GENERATED` of MySQL) and an identity take values.
+    pub fn is_generated(&self) -> bool {
+        let extra = self.extra.to_ascii_uppercase();
+        [
+            "STORED GENERATED",
+            "VIRTUAL GENERATED",
+            "PERSISTENT GENERATED",
+            "GENERATED STORED",
+            "GENERATED VIRTUAL",
+            "GENERATED ALWAYS AS (",
+        ]
+        .iter()
+        .any(|words| extra.contains(words))
+    }
 }
 
 /// An index of a table.
@@ -630,6 +663,18 @@ pub struct DumpExtras {
     /// Statements right after the `CREATE` of a table, by table, such as
     /// making it a hypertable of TimescaleDB.
     pub after_table: std::collections::BTreeMap<String, Vec<String>>,
+    /// Statements after all rows, such as attaching partitions, with the
+    /// tables each one needs.
+    pub at_end: Vec<(Vec<String>, String)>,
+    /// Tables whose rows are in others, each with one of those: a
+    /// partitioned table and a partition of it. They are written together
+    /// and the partitioned table first.
+    pub parts: Vec<(String, String)>,
+    /// Tables that another one makes and fills, such as those behind a
+    /// full-text table of SQLite.
+    pub skip: Vec<String>,
+    /// Triggers in the order they fire in; empty when it does not matter.
+    pub triggers: Vec<String>,
 }
 
 /// What one result of a statement was.
@@ -705,11 +750,13 @@ pub trait Connection: Send {
 
     /// Reads every row of `table` with one statement and hands them to
     /// `take`, `chunk` at a time, until it returns false. False if this
-    /// connection cannot do it, and nothing was read.
+    /// connection cannot do it, and nothing was read. `dump` is as in
+    /// [`PageQuery::dump`].
     fn read_table<'a>(
         &'a mut self,
         _database: &'a str,
         _table: &'a str,
+        _dump: Option<&'a [String]>,
         _chunk: usize,
         _take: &'a mut (dyn FnMut(ResultSet) -> bool + Send),
     ) -> BoxFuture<'a, Result<bool, Error>> {
@@ -827,9 +874,19 @@ pub trait Connection: Send {
     fn dump_extras<'a>(
         &'a mut self,
         _database: &'a str,
-        _tables: &'a [String],
     ) -> BoxFuture<'a, Result<DumpExtras, Error>> {
         Box::pin(async { Ok(DumpExtras::default()) })
+    }
+
+    /// The `CREATE` statement of an object for a dump, which may be loaded
+    /// into another database: names of its own database stand alone.
+    fn dump_statement<'a>(
+        &'a mut self,
+        database: &'a str,
+        name: &'a str,
+        kind: ObjectKind,
+    ) -> BoxFuture<'a, Result<String, Error>> {
+        self.create_statement(database, name, kind)
     }
 
     /// Closes the connection politely.
@@ -1071,6 +1128,7 @@ mod tests {
                     descending,
                 }),
                 key: key.iter().map(|k| (*k).to_owned()).collect(),
+                dump: None,
                 offset: 0,
                 limit: 1,
             }
@@ -1164,6 +1222,7 @@ mod tests {
                 descending: true,
             }),
             key: Vec::new(),
+            dump: None,
             offset: 1000,
             limit: 1000,
         };

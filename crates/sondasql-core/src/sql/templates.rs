@@ -47,11 +47,8 @@ fn note(column: &ColumnInfo) -> String {
 
 /// A value for `INSERT`: `DEFAULT` where the server fills one in.
 fn insert_value(column: &ColumnInfo) -> &'static str {
-    let generated = column.extra.to_ascii_lowercase();
-    if generated.contains("auto_increment")
-        || generated.contains("generated")
-        || column.default.is_some()
-    {
+    let extra = column.extra.to_ascii_lowercase();
+    if extra.contains("auto_increment") || extra.contains("generated") || column.default.is_some() {
         "DEFAULT"
     } else if column.nullable {
         "NULL"

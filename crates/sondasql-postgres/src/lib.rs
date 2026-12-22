@@ -1053,6 +1053,7 @@ impl Connection for PgConnection {
         &'a mut self,
         database: &'a str,
         table: &'a str,
+        dump: Option<&'a [String]>,
         chunk: usize,
         take: &'a mut (dyn FnMut(ResultSet) -> bool + Send),
     ) -> BoxFuture<'a, Result<bool, Error>> {
@@ -1071,7 +1072,11 @@ impl Connection for PgConnection {
             let result = async {
                 let from = sql::PostgresDialect.qualify(database, table);
                 self.run(
-                    &format!("DECLARE sondasql_rows NO SCROLL CURSOR FOR SELECT * FROM {from}"),
+                    &format!(
+                        "DECLARE sondasql_rows NO SCROLL CURSOR FOR SELECT {} FROM {}{from}",
+                        sondasql_core::column_list(dump, sql::quote_ident),
+                        if dump.is_some() { "ONLY " } else { "" }
+                    ),
                     0,
                 )
                 .await?;
@@ -1281,7 +1286,9 @@ impl Connection for PgConnection {
                     .ok_or_else(|| Error::Other(format!("no object {name} in {database}")))
             };
             match kind {
-                ObjectKind::Table => sql::create_table(client, &schema, name, &address).await,
+                ObjectKind::Table => {
+                    sql::create_table(client, &schema, name, &address, false).await
+                }
                 ObjectKind::View => {
                     found(texts(client, sql::VIEW_SQL, &[&schema, name], &address).await?)
                 }
@@ -1308,7 +1315,6 @@ impl Connection for PgConnection {
     fn dump_extras<'a>(
         &'a mut self,
         database: &'a str,
-        tables: &'a [String],
     ) -> BoxFuture<'a, Result<DumpExtras, Error>> {
         Box::pin(async move {
             let address = self.address.clone();
@@ -1320,6 +1326,21 @@ impl Connection for PgConnection {
                     .filter_map(|mut r| r.remove(0))
                     .collect();
             let mut after_table = std::collections::BTreeMap::new();
+            let (mut parts, mut at_end) = (Vec::new(), Vec::new());
+            for r in texts(client, sql::PARTS_SQL, &[&schema], &address).await? {
+                let (Some(whole), Some(part)) = (r[0].clone(), r[1].clone()) else {
+                    continue;
+                };
+                let (from, to) = (sql::quote_ident(&whole), sql::quote_ident(&part));
+                let statement = match &r[2] {
+                    Some(bounds) => {
+                        format!("ALTER TABLE {from} ATTACH PARTITION {to} {bounds}")
+                    }
+                    None => format!("ALTER TABLE {to} INHERIT {from}"),
+                };
+                at_end.push((vec![whole.clone(), part.clone()], statement));
+                parts.push((whole, part));
+            }
             let timescale = !texts(
                 client,
                 "SELECT 1::text FROM pg_extension WHERE extname = 'timescaledb'",
@@ -1330,11 +1351,7 @@ impl Connection for PgConnection {
             .is_empty();
             if timescale {
                 let dimensions = texts(client, sql::HYPERTABLES_SQL, &[&schema], &address).await?;
-                for (table, statements) in sql::hypertables(&schema, &dimensions) {
-                    if tables.contains(&table) {
-                        after_table.insert(table, statements);
-                    }
-                }
+                after_table = sql::hypertables(&dimensions);
                 if !after_table.is_empty() && !extensions.iter().any(|e| e == "timescaledb") {
                     extensions.push("timescaledb".into());
                 }
@@ -1345,6 +1362,54 @@ impl Connection for PgConnection {
                     .map(|e| format!("CREATE EXTENSION IF NOT EXISTS {}", sql::quote_ident(e)))
                     .collect(),
                 after_table,
+                parts,
+                at_end,
+                ..DumpExtras::default()
+            })
+        })
+    }
+
+    fn dump_statement<'a>(
+        &'a mut self,
+        database: &'a str,
+        name: &'a str,
+        kind: ObjectKind,
+    ) -> BoxFuture<'a, Result<String, Error>> {
+        Box::pin(async move {
+            let address = self.address.clone();
+            let several = |rows: Vec<Vec<Option<String>>>| -> Vec<String> {
+                rows.into_iter().filter_map(|mut r| r.remove(0)).collect()
+            };
+            if kind == ObjectKind::Table {
+                let (client, schema) = self.at(database).await?;
+                return sql::create_table(client, &schema, name, &address, true).await;
+            }
+            if kind == ObjectKind::Trigger {
+                let (client, schema) = self.at(database).await?;
+                let all = texts(client, sql::TRIGGERS_SQL, &[&schema, name], &address).await?;
+                return Ok(several(all).join(";\n"));
+            }
+            let create = self.create_statement(database, name, kind).await?;
+            let (client, schema) = self.at(database).await?;
+            let quoted =
+                several(texts(client, "SELECT quote_ident($1)", &[&schema], &address).await?)
+                    .remove(0);
+            let own = format!("{quoted}.");
+            Ok(match kind {
+                // The name of the object is the first one in its statement.
+                ObjectKind::View => {
+                    let mut all = vec![create.replacen(&own, "", 1)];
+                    all.extend(several(
+                        texts(client, sql::VIEW_EXTRAS_SQL, &[&schema, name], &address).await?,
+                    ));
+                    all.join(";\n")
+                }
+                ObjectKind::Procedure | ObjectKind::Function | ObjectKind::Type => {
+                    create.replacen(&own, "", 1)
+                }
+                // Once more in the call that sets its value.
+                ObjectKind::Sequence => create.replacen(&own, "", 2),
+                _ => create,
             })
         })
     }
