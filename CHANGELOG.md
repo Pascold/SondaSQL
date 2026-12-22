@@ -24,12 +24,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The tree draws only the rows in sight, so a database with thousands of
   tables opens at once.
 - Saving in a grid checks that nobody else changed the cells since they
-  were loaded. If someone did, nothing is saved and the message shows what
-  the cell holds now.
+  were loaded, and for a deleted row the whole row. If someone did,
+  nothing is saved and the message shows what the cell holds now.
 - Exports see the database as it was when they began, so the rows of its
   tables fit each other while others work in it (not for MyISAM tables).
-- Exports of large tables with a primary key no longer get slower with
-  every chunk.
+- Exports of large tables and views no longer get slower with every chunk.
+- Completion knows many more functions of each database, and long results
+  of queries that use them stop early too.
 - The Data tab sorts by the primary key unless another column is chosen,
   and uses the key after that column. An edited row stays in its place in
   PostgreSQL, and pages no longer repeat or miss rows.
@@ -47,6 +48,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A stopped search in the database says how many tables it searched,
+  instead of that no table has a matching row.
 - After `SET autocommit = 0`, rows saved in the Data tab wait for a commit
   like everything else.
 - Cancelling a query or a search that still waits for its turn no longer

@@ -103,7 +103,7 @@ oglądasz jej dane albo piszesz SQL i go uruchamiasz.
   dodawaj i usuwaj wiersze. SondaSQL generuje polecenia `UPDATE`, `INSERT`
   i `DELETE` po kluczu głównym, pokazuje je przed zapisem i wykonuje w
   jednej transakcji. Komórki, którą ktoś inny zmienił po wczytaniu, zapis
-  nie nadpisze: nic się nie zapisuje, a komunikat pokazuje jej obecną
+  nie nadpisze, a takiego wiersza nie usunie: nic się nie zapisuje, a komunikat pokazuje jej obecną
   wartość. Wartości binarne wpisuje się szesnastkowo (`0x0AFF`).
   Tabele bez klucza głównego i widoki są tylko do odczytu.
   Zamknięcie karty albo SondaSQL z niezapisanymi zmianami najpierw pyta.

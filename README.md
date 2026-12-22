@@ -106,7 +106,8 @@ and run it.
   delete rows. SondaSQL generates the `UPDATE`, `INSERT` and `DELETE`
   statements by primary key, shows them before saving and runs them in one
   transaction. A cell that someone else changed since it was loaded is not
-  overwritten: nothing is saved, and the message shows its value now.
+  overwritten, and a row not deleted: nothing is saved, and the message
+  shows the value now.
   Binary values are typed as hex (`0x0AFF`). Tables without a
   primary key and views are read-only.
   Closing a tab or SondaSQL with unsaved changes asks first.
