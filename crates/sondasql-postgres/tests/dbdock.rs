@@ -2506,3 +2506,63 @@ async fn csv_goes_out_and_in() {
     assert_eq!(back, all.rows);
     run_script(c.as_mut(), &format!("DROP SCHEMA {name} CASCADE")).await;
 }
+
+/// `serial` is no type of a column that exists: the designer and the
+/// comparison make its sequence and go on counting after the last row.
+#[tokio::test]
+#[ignore = "needs the DBDock PostgreSQL database"]
+async fn columns_become_serial() {
+    let (target, mut c) = connect().await;
+    let name = "sondasql_test_serial";
+    schema(
+        c.as_mut(),
+        name,
+        r#"CREATE TABLE "My t" ("Id" int PRIMARY KEY, v text); INSERT INTO "My t" VALUES (41, 'a')"#,
+    )
+    .await;
+    let ns = namespace(&target.database, name);
+    let dialect = PostgresDriver.dialect();
+    // Each step starts from what the server shows of the one before.
+    for (to, next) in [
+        ("serial", "42"),
+        ("bigserial", "43"),
+        ("integer", ""),
+        ("serial", "44"),
+    ] {
+        let create = c
+            .create_statement(&ns, "My t", ObjectKind::Table)
+            .await
+            .unwrap();
+        let original = dialect.parse_table(&create).unwrap();
+        let mut design = original.clone();
+        design.columns[0].data_type = to.into();
+        for statement in dialect.table_statements(&ns, Some(&original), &design) {
+            c.execute(&statement, 1)
+                .await
+                .unwrap_or_else(|e| panic!("{to}: {e}\n{statement}"));
+        }
+        let insert = r#"INSERT INTO "My t" (v) VALUES ('b') RETURNING "Id""#;
+        if next.is_empty() {
+            assert!(c.execute(insert, 1).await.is_err(), "no counter is left");
+        } else {
+            assert_eq!(rows(c.as_mut(), insert).await[0][0].to_text(), next, "{to}");
+        }
+    }
+    // An identity goes on after the last row too.
+    let create = c
+        .create_statement(&ns, "My t", ObjectKind::Table)
+        .await
+        .unwrap();
+    let original = dialect.parse_table(&create).unwrap();
+    let mut design = original.clone();
+    design.columns[0].data_type = "integer".into();
+    design.columns[0].auto_increment = true;
+    for statement in dialect.table_statements(&ns, Some(&original), &design) {
+        c.execute(&statement, 1)
+            .await
+            .unwrap_or_else(|e| panic!("identity: {e}\n{statement}"));
+    }
+    let insert = r#"INSERT INTO "My t" (v) VALUES ('b') RETURNING "Id""#;
+    assert_eq!(rows(c.as_mut(), insert).await[0][0].to_text(), "45");
+    run_script(c.as_mut(), &format!("DROP SCHEMA {name} CASCADE")).await;
+}

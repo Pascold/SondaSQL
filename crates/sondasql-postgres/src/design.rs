@@ -192,6 +192,8 @@ fn column(tokens: &Tokens<'_>, from: usize, to: usize) -> ColumnDesign {
         k += 1;
     }
     column.data_type = words.join(" ").replace(" [ ]", "[]").replace(" []", "[]");
+    // Serial is NOT NULL without saying so.
+    column.nullable = serial_base(&column).is_none();
     let mut extra = Vec::new();
     while k < to {
         match tokens.text(k).to_ascii_uppercase().as_str() {
@@ -544,6 +546,28 @@ fn type_sql(column: &ColumnDesign) -> String {
     }
 }
 
+/// The integer type a serial type stands for: only a new column can be
+/// `serial`, which makes its sequence, its default and NOT NULL.
+fn serial_base(column: &ColumnDesign) -> Option<&'static str> {
+    match column.data_type.trim().to_ascii_lowercase().as_str() {
+        "serial" | "serial4" => Some("integer"),
+        "bigserial" | "serial8" => Some("bigint"),
+        "smallserial" | "serial2" => Some("smallint"),
+        _ => None,
+    }
+}
+
+/// The statement that sets the counter of a serial or identity column past
+/// its highest value.
+fn count_on(table: &str, column: &str) -> String {
+    format!(
+        "SELECT setval(pg_get_serial_sequence({}, {}), coalesce(max({}), 0) + 1, false) FROM {table}",
+        quote_text(table),
+        quote_text(column),
+        quote_ident(column)
+    )
+}
+
 fn default_sql(default: &DefaultValue) -> Option<String> {
     match default {
         DefaultValue::None => None,
@@ -885,8 +909,20 @@ pub(crate) fn statements(
             continue;
         };
         let c = quote_ident(column.name.trim());
-        let new_type = type_sql(column);
-        if new_type != type_sql(old) || column.collation != old.collation {
+        let (serial, was_serial) = (serial_base(column), serial_base(old));
+        let new_type = serial.map_or_else(|| type_sql(column), str::to_owned);
+        let old_type = was_serial.map_or_else(|| type_sql(old), str::to_owned);
+        if was_serial.is_some() && serial.is_none() {
+            // Its sequence goes with it.
+            let change = format!(
+                "DECLARE s text := pg_get_serial_sequence({}, {}); BEGIN \
+                 ALTER TABLE {table} ALTER COLUMN {c} DROP DEFAULT; EXECUTE 'DROP SEQUENCE ' || s; END",
+                quote_text(&table),
+                quote_text(column.name.trim())
+            );
+            out.push(format!("DO {}", quote_text(&change)));
+        }
+        if new_type != old_type || column.collation != old.collation {
             let collation = if column.collation.trim().is_empty() {
                 String::new()
             } else {
@@ -895,18 +931,47 @@ pub(crate) fn statements(
             out.push(format!(
                 "ALTER TABLE {table} ALTER COLUMN {c} TYPE {new_type}{collation} USING {c}::{new_type}"
             ));
+            if serial.is_some() && was_serial.is_some() {
+                // The counter would still end at the limit of the old type.
+                let change = format!(
+                    "BEGIN EXECUTE 'ALTER SEQUENCE ' || pg_get_serial_sequence({}, {}) || ' AS {new_type}'; END",
+                    quote_text(&table),
+                    quote_text(column.name.trim())
+                );
+                out.push(format!("DO {}", quote_text(&change)));
+            }
         }
-        if column.auto_increment != old.auto_increment {
+        if serial.is_some() && was_serial.is_none() {
+            if old.auto_increment {
+                out.push(format!(
+                    "ALTER TABLE {table} ALTER COLUMN {c} DROP IDENTITY IF EXISTS"
+                ));
+            }
+            let sequence = format!(
+                "{}.{}",
+                quote_ident(schema),
+                quote_ident(&format!("{}_{}_seq", name, column.name.trim()))
+            );
+            out.push(format!(
+                "CREATE SEQUENCE {sequence} AS {new_type} OWNED BY {table}.{c}"
+            ));
+            out.push(count_on(&table, column.name.trim()));
+            out.push(format!(
+                "ALTER TABLE {table} ALTER COLUMN {c} SET DEFAULT nextval({}::regclass)",
+                quote_text(&sequence)
+            ));
+        }
+        if serial.is_none() && column.auto_increment != old.auto_increment {
             out.push(if column.auto_increment {
                 format!(
                     "ALTER TABLE {table} ALTER COLUMN {c} ADD {}",
                     identity(column).unwrap_or_default()
-                )
+                ) + &format!(";\n{}", count_on(&table, column.name.trim()))
             } else {
                 format!("ALTER TABLE {table} ALTER COLUMN {c} DROP IDENTITY IF EXISTS")
             });
         }
-        if column.default != old.default && !column.auto_increment {
+        if column.default != old.default && !column.auto_increment && serial.is_none() {
             out.push(match default_sql(&column.default) {
                 Some(default) => {
                     format!("ALTER TABLE {table} ALTER COLUMN {c} SET DEFAULT {default}")
@@ -914,10 +979,11 @@ pub(crate) fn statements(
                 None => format!("ALTER TABLE {table} ALTER COLUMN {c} DROP DEFAULT"),
             });
         }
-        if column.nullable != old.nullable {
+        let nullable = column.nullable && serial.is_none();
+        if nullable != old.nullable {
             out.push(format!(
                 "ALTER TABLE {table} ALTER COLUMN {c} {} NOT NULL",
-                if column.nullable { "DROP" } else { "SET" }
+                if nullable { "DROP" } else { "SET" }
             ));
         }
         if column.comment.trim() != old.comment.trim() {
@@ -994,14 +1060,8 @@ pub(crate) fn defer_in_dump(create: &str) -> (String, Vec<String>) {
             None => quote_ident(&design.name),
         };
         for column in &design.columns {
-            let serial = column.data_type.ends_with("serial");
-            if column.auto_increment || serial {
-                later.push(format!(
-                    "SELECT setval(pg_get_serial_sequence({}, {}), coalesce(max({}), 0) + 1, false) FROM {table}",
-                    quote_text(&table),
-                    quote_text(&column.name),
-                    quote_ident(&column.name)
-                ));
+            if column.auto_increment || serial_base(column).is_some() {
+                later.push(count_on(&table, &column.name));
             }
         }
     }
