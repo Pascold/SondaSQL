@@ -549,7 +549,7 @@ pub async fn cell_save_file(
         return Ok(None);
     };
     let path = path.into_path().map_err(|e| e.to_string())?;
-    std::fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+    export::write_file(&path, &bytes).map_err(|e| e.to_string())?;
     Ok(Some(path.display().to_string()))
 }
 
@@ -1320,7 +1320,7 @@ pub async fn export_file(app: AppHandle, request: ExportRequest) -> Result<Optio
         return Ok(None);
     };
     let path = path.into_path().map_err(|e| e.to_string())?;
-    export::write_file(&path, &text).map_err(|e| format!("{}: {e}", path.display()))?;
+    export::write_file(&path, text.as_bytes()).map_err(|e| e.to_string())?;
     Ok(Some(path.display().to_string()))
 }
 

@@ -286,7 +286,7 @@ pub async fn export_settings(app: tauri::AppHandle) -> Result<Option<String>, St
         return Ok(None);
     };
     let path = path.into_path().map_err(|e| e.to_string())?;
-    std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+    sondasql_core::config::write_atomic(&path, text.as_bytes()).map_err(|e| e.to_string())?;
     Ok(Some(path.display().to_string()))
 }
 

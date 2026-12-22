@@ -300,9 +300,9 @@ pub fn safe_file_name(name: &str, extension: &str) -> String {
     format!("{base}.{extension}")
 }
 
-/// Writes an export to `path`.
-pub fn write_file(path: &std::path::Path, text: &str) -> std::io::Result<()> {
-    std::fs::write(path, text.as_bytes())
+/// Writes an export to `path`; a file there stays if that fails.
+pub fn write_file(path: &std::path::Path, bytes: &[u8]) -> Result<(), crate::config::ConfigError> {
+    crate::config::write_atomic(path, bytes)
 }
 
 #[cfg(test)]
@@ -348,7 +348,7 @@ mod tests {
     fn files_are_written() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("out.csv");
-        write_file(&path, "a,b\r\n").unwrap();
+        write_file(&path, b"a,b\r\n").unwrap();
         assert_eq!(std::fs::read_to_string(path).unwrap(), "a,b\r\n");
     }
 

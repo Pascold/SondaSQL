@@ -991,12 +991,27 @@ pub fn write_atomic(path: &Path, contents: &[u8]) -> Result<(), ConfigError> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(io_err)?;
     }
-    let tmp = path.with_extension("tmp");
-    let mut file = std::fs::File::create(&tmp).map_err(io_err)?;
-    file.write_all(contents).map_err(io_err)?;
-    file.sync_all().map_err(io_err)?;
-    drop(file);
-    std::fs::rename(&tmp, path).map_err(io_err)
+    let tmp = temporary_beside(path);
+    let written = std::fs::File::create(&tmp).and_then(|mut file| {
+        file.write_all(contents)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&tmp, path)
+    });
+    written.map_err(|error| {
+        let _ = std::fs::remove_file(&tmp);
+        io_err(error)
+    })
+}
+
+/// A name for a file that becomes `path` once it is complete: in the same
+/// directory, and not taken.
+pub fn temporary_beside(path: &Path) -> PathBuf {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    (0..)
+        .map(|n| path.with_file_name(format!("{name}.{n}.part")))
+        .find(|p| !p.exists())
+        .expect("endless")
 }
 
 #[cfg(test)]
@@ -1234,7 +1249,8 @@ theme = \"light\"
         };
         config.save(&path).unwrap();
         assert_eq!(AppConfig::load(&path).unwrap(), config);
-        assert!(!path.with_extension("tmp").exists());
+        let files = std::fs::read_dir(path.parent().unwrap()).unwrap();
+        assert_eq!(files.count(), 1, "nothing but the settings");
 
         let backup = back_up(&path).unwrap();
         assert_eq!(backup, dir.path().join("nested").join("config.toml.bak"));

@@ -2340,6 +2340,9 @@ async fn export(
     exports: Jobs,
     emitter: Emitter,
 ) {
+    let failed = |e: std::io::Error| ExportError::Failed(format!("{}: {e}", path.display()));
+    // A file that is there already stays until the new one is complete.
+    let part = crate::config::temporary_beside(&path);
     let result = async {
         let mut connection = connect(&drivers, &running.driver, &running.route)
             .await
@@ -2353,8 +2356,7 @@ async fn export(
             .ok_or_else(|| {
                 ExportError::Failed(format!("unknown database type {}", running.driver))
             })?;
-        let file = std::fs::File::create(&path)
-            .map_err(|e| ExportError::Failed(format!("{}: {e}", path.display())))?;
+        let file = std::fs::File::create(&part).map_err(failed)?;
         let mut out = std::io::BufWriter::new(file);
         let mut progress = |progress| emitter.emit(Event::ExportProgress { request, progress });
         let result = dump::run(
@@ -2366,16 +2368,20 @@ async fn export(
             &running.cancelled,
         )
         .await;
-        drop(out);
         if let Err(error) = connection.close().await {
             tracing::debug!("closing the export connection failed: {error}");
         }
-        result
+        let summary = result?;
+        let file = out.into_inner().map_err(|e| failed(e.into_error()))?;
+        file.sync_all().map_err(failed)?;
+        drop(file);
+        std::fs::rename(&part, &path).map_err(failed)?;
+        Ok(summary)
     }
     .await;
     if result.is_err() {
         // Half a file would look like a whole one.
-        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&part);
     }
     lock(&exports).remove(&request);
     emitter.emit(Event::Exported {
@@ -3837,6 +3843,44 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn an_export_that_fails_keeps_the_file_that_was_there() {
+        let (worker, _) = stuck_worker();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("backup.sql");
+        std::fs::write(&path, "the last backup").unwrap();
+        let export = |request, job| {
+            worker.send(Command::Export {
+                conn: 1,
+                request,
+                job,
+                path: path.clone(),
+            });
+            loop {
+                if let Event::Exported { result, .. } = worker.wait() {
+                    return result;
+                }
+            }
+        };
+        // The connection of the test has no pages to read.
+        let csv = ExportJob::Csv {
+            database: "db".into(),
+            table: "t".into(),
+            options: Default::default(),
+        };
+        assert!(export(1, csv).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "the last backup");
+        let sql = ExportJob::Sql {
+            database: "db".into(),
+            options: Default::default(),
+        };
+        export(2, sql).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with("-- SondaSQL export"), "{text}");
+        // Nothing else is left behind.
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[test]
