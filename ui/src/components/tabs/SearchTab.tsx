@@ -39,6 +39,8 @@ export function SearchTab({ conn, database }: { conn: number; database: string }
   const [progress, setProgress] = useState<Progress | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [seconds, setSeconds] = useState<number | null>(null);
+  // How far a search got that was stopped.
+  const [stopped, setStopped] = useState<{ done: number; total: number } | null>(null);
   const stop = useRef(false);
   // The count that runs now or waits: cancelling stops only that.
   const request = useRef<RequestId | null>(null);
@@ -53,9 +55,11 @@ export function SearchTab({ conn, database }: { conn: number; database: string }
     stop.current = false;
     setError(null);
     setFound([]);
+    setStopped(null);
     setSeconds(null);
     const started = performance.now();
     setProgress({ done: 0, total: 0, table: "" });
+    const at = { done: 0, total: 0 };
     try {
       const listing = await adminApi.searchColumns(driver, database);
       if (!listing) {
@@ -66,21 +70,26 @@ export function SearchTab({ conn, database }: { conn: number; database: string }
       const list = read.rows.map((row) => ({ table: row[0] ?? "", column: row[1] ?? "", dataType: row[2] ?? "" }));
       const plan = await adminApi.searchPlan(driver, database, list, { text, matching, columns });
       const results: Found[] = [];
+      at.total = plan.length;
       for (const [k, search] of plan.entries()) {
         if (stop.current) break;
         setProgress({ done: k, total: plan.length, table: search.table });
         try {
           const counted = await readRows(conn, null, search.statement, onRequest);
+          // A stopped count has no rows: the table was not searched.
+          if (stop.current) break;
           results.push({ search, count: Number(counted.rows[0]?.[0] ?? 0), error: null });
         } catch (e) {
           if (stop.current) break;
           results.push({ search, count: null, error: String(e) });
         }
+        at.done = k + 1;
         setFound([...results]);
       }
     } catch (e) {
       setError(String(e));
     } finally {
+      if (stop.current) setStopped(at);
       setProgress(null);
       setSeconds((performance.now() - started) / 1000);
     }
@@ -146,6 +155,11 @@ export function SearchTab({ conn, database }: { conn: number; database: string }
               </div>
             )}
           </>
+        ) : stopped ? (
+          <>
+            {stopped.total > 0 ? tf("search.stopped", stopped) : t("search.stopped_early")}
+            {rows > 0 && ` · ${tf("search.found_so_far", { rows })}`}
+          </>
         ) : found ? (
           tf("search.summary", {
             rows,
@@ -167,7 +181,7 @@ export function SearchTab({ conn, database }: { conn: number; database: string }
 
       <div className="selectable min-h-0 flex-1 overflow-auto">
         {found && hits.length === 0 && !running ? (
-          <p className="p-4 text-xs text-muted-foreground">{t("search.nothing")}</p>
+          <p className="p-4 text-xs text-muted-foreground">{t(stopped ? "search.nothing_yet" : "search.nothing")}</p>
         ) : (
           <table className="w-full border-collapse text-xs">
             <thead className="sticky top-0 bg-background">

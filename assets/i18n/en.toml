@@ -816,6 +816,10 @@ pick = "Choose at least one table."
 answer_hint = "The server's answer for each table shows here."
 
 [search]
+stopped = "Stopped: {done} of {total} {total:table|tables} searched."
+stopped_early = "Stopped before the first table was searched."
+found_so_far = "matching rows so far: {rows}"
+nothing_yet = "No matching row in the part that was searched."
 menu = "Find text…"
 tab = "Find in {database}"
 placeholder = "Text to find in {database}"

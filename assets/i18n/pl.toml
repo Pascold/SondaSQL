@@ -816,6 +816,10 @@ pick = "Wybierz co najmniej jedną tabelę."
 answer_hint = "Tutaj pojawi się odpowiedź serwera dla każdej tabeli."
 
 [search]
+stopped = "Zatrzymano: przeszukano {done} z {total} {total:tabeli|tabel|tabel}."
+stopped_early = "Zatrzymano przed przeszukaniem pierwszej tabeli."
+found_so_far = "pasujące wiersze do tej pory: {rows}"
+nothing_yet = "Brak pasującego wiersza w przeszukanej części."
 menu = "Szukaj tekstu…"
 tab = "Szukaj w {database}"
 placeholder = "Tekst do znalezienia w {database}"
