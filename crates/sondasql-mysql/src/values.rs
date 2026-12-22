@@ -177,7 +177,8 @@ fn from_bytes(bytes: Vec<u8>, kind: Kind) -> Value {
         | MYSQL_TYPE_TIMESTAMP
         | MYSQL_TYPE_TIMESTAMP2 => Value::DateTime(text()),
         MYSQL_TYPE_GEOMETRY | MYSQL_TYPE_BIT => Value::Bytes(bytes),
-        _ if kind.binary => Value::Bytes(bytes),
+        // MySQL marks JSON as binary, though it is always text.
+        _ if kind.binary && kind.column_type != MYSQL_TYPE_JSON => Value::Bytes(bytes),
         _ => match String::from_utf8(bytes) {
             Ok(s) => Value::Text(s),
             Err(e) => Value::Bytes(e.into_bytes()),
@@ -257,6 +258,14 @@ mod tests {
         assert_eq!(
             value(mysql_async::Value::Bytes(vec![0xFF, 0]), binary),
             Value::Bytes(vec![0xFF, 0])
+        );
+        let json = Kind {
+            binary: true,
+            ..kind(MYSQL_TYPE_JSON)
+        };
+        assert_eq!(
+            value(bytes("{\"a\": \"ż\"}"), json),
+            Value::Text("{\"a\": \"ż\"}".into())
         );
         // Invalid UTF-8 in a text column is kept as bytes, not mangled.
         assert_eq!(
