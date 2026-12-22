@@ -68,11 +68,12 @@ impl History {
     }
 
     /// Adds statements run now. A statement equal to the newest entry of
-    /// the same session and database only moves that entry's time.
+    /// the same session and database only moves that entry's time. One that
+    /// sets a password is left out, as in the client of MySQL.
     pub fn add(&mut self, time: u64, session: &str, database: Option<&str>, statements: &[String]) {
         for sql in statements {
             let sql = sql.trim();
-            if sql.is_empty() {
+            if sql.is_empty() || crate::log::without_passwords(sql).is_some() {
                 continue;
             }
             let same = self.entries.last_mut().filter(|last| {
@@ -203,6 +204,18 @@ mod tests {
         );
         assert!(History::load(None).is_empty());
         History::default().save().unwrap();
+    }
+
+    #[test]
+    fn passwords_do_not_get_into_the_history() {
+        let mut history = History::default();
+        let run = [
+            "CREATE USER a IDENTIFIED BY 'geheim'".to_owned(),
+            "SELECT 1".to_owned(),
+        ];
+        history.add(1, "s", None, &run);
+        let all: Vec<&str> = history.search("").map(|e| e.sql.as_str()).collect();
+        assert_eq!(all, ["SELECT 1"]);
     }
 
     #[test]
