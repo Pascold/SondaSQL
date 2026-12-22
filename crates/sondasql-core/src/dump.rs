@@ -489,7 +489,7 @@ impl Export<'_> {
             };
             if self.dialect.tables_use_functions() {
                 for at in code.needed(&create, self.dialect.syntax()) {
-                    self.write_code(&code.objects[at], options.drop_objects)?;
+                    self.write_code(&code.objects[at], options.drop_objects, &extras.settings)?;
                 }
             }
             write!(self.out, "\n-- Table {}\n", q(&table.name))?;
@@ -536,7 +536,7 @@ impl Export<'_> {
         write!(self.out, "\n{}", self.dialect.dump_code_prologue())?;
         for at in code.rest() {
             self.report(&code.objects[at].object.name)?;
-            self.write_code(&code.objects[at], options.drop_objects)?;
+            self.write_code(&code.objects[at], options.drop_objects, &extras.settings)?;
         }
         for routine in routines
             .iter()
@@ -552,7 +552,7 @@ impl Export<'_> {
                 create,
                 uses: BTreeSet::new(),
             };
-            self.write_code(&object, options.drop_objects)?;
+            self.write_code(&object, options.drop_objects, &extras.settings)?;
         }
         if options.content.structure() {
             let written = |name: &String| tables.iter().any(|t| t.name == *name);
@@ -574,7 +574,12 @@ impl Export<'_> {
     }
 
     /// Writes a view, routine, trigger or event.
-    fn write_code(&mut self, code: &CodeObject, drop_objects: bool) -> Result<(), ExportError> {
+    fn write_code(
+        &mut self,
+        code: &CodeObject,
+        drop_objects: bool,
+        settings: &[crate::CodeSettings],
+    ) -> Result<(), ExportError> {
         let CodeObject { object, create, .. } = code;
         let view = object.kind == ObjectKind::View;
         let word = match object.kind {
@@ -597,8 +602,17 @@ impl Export<'_> {
         if view {
             writeln!(self.out, "{create};")?;
         } else {
+            let settings = settings
+                .iter()
+                .find(|s| s.kind == object.kind && s.name == object.name);
+            if let Some(settings) = settings {
+                writeln!(self.out, "{};", settings.before)?;
+            }
             let text = self.dialect.routine_in_script(create);
             self.out.write_all(text.as_bytes())?;
+            if let Some(settings) = settings {
+                writeln!(self.out, "{};", settings.after)?;
+            }
         }
         self.done += 1;
         Ok(())

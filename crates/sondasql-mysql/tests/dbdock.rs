@@ -3961,3 +3961,110 @@ async fn mariadb_csv_goes_out_and_in() {
 async fn mysql_csv_goes_out_and_in() {
     csv_goes_out_and_in("mysql").await;
 }
+
+/// A routine keeps the `sql_mode` it was made in, which changes what it
+/// does, and an event its time zone.
+async fn exports_keep_the_mode_of_code(engine: &str) {
+    use sondasql_core::dump::{self, DumpOptions, ExportJob};
+    use sondasql_core::import::{self, ImportOptions, Source};
+    use std::sync::atomic::AtomicBool;
+
+    let Some(admin) = root_params(&target(engine)) else {
+        eprintln!("no admin password in DBDock, skipped");
+        return;
+    };
+    let mut root = MySqlDriver.connect(&admin).await.expect("connect as root");
+    let (from, to) = ("sondasql_mode_a", "sondasql_mode_b");
+    run_all(
+        root.as_mut(),
+        &[
+            format!("DROP DATABASE IF EXISTS {from}"),
+            format!("DROP DATABASE IF EXISTS {to}"),
+            format!("CREATE DATABASE {from}"),
+            format!("CREATE DATABASE {to}"),
+            format!("CREATE TABLE {from}.t (v TINYINT)"),
+            "SET SESSION sql_mode = 'PIPES_AS_CONCAT,ANSI_QUOTES'".into(),
+            format!(
+                "CREATE FUNCTION {from}.f() RETURNS VARCHAR(9) DETERMINISTIC \
+                 BEGIN DECLARE \"a b\" INT DEFAULT 1; RETURN 'x' || \"a b\"; END"
+            ),
+            "SET SESSION sql_mode = 'STRICT_ALL_TABLES'".into(),
+            format!("CREATE PROCEDURE {from}.p() INSERT INTO t VALUES (1000)"),
+            "SET SESSION sql_mode = ''".into(),
+            format!("CREATE PROCEDURE {from}.loose() INSERT INTO t VALUES (1000)"),
+            "SET SESSION time_zone = '+05:00'".into(),
+            format!(
+                "CREATE EVENT {from}.e ON SCHEDULE EVERY 1 DAY STARTS '2030-01-01 10:00:00' \
+                 DISABLE DO SELECT 1"
+            ),
+            "SET SESSION time_zone = '+00:00'".into(),
+        ],
+    )
+    .await;
+    let mut out = Vec::new();
+    dump::run(
+        root.as_mut(),
+        MySqlDriver.dialect(),
+        &ExportJob::Sql {
+            database: from.into(),
+            options: DumpOptions::default(),
+        },
+        &mut out,
+        &mut |_| {},
+        &AtomicBool::new(false),
+    )
+    .await
+    .unwrap();
+    let script = String::from_utf8(out).unwrap();
+    let total = script.len() as u64;
+    import::run(
+        root.as_mut(),
+        Source::new(std::io::Cursor::new(script.clone().into_bytes()), total),
+        &ImportOptions {
+            database: Some(to.into()),
+            stop_on_error: true,
+            ..ImportOptions::default()
+        },
+        &mut |_| {},
+        &AtomicBool::new(false),
+    )
+    .await
+    .unwrap_or_else(|e| panic!("{engine}: {e:?}\n{script}"));
+    let made = |db: &str| {
+        format!(
+            "SELECT EVENT_NAME, STARTS, TIME_ZONE, SQL_MODE FROM information_schema.EVENTS \
+             WHERE EVENT_SCHEMA = '{db}'"
+        )
+    };
+    let old = rows_of(root.as_mut(), &made(from)).await;
+    assert_eq!(rows_of(root.as_mut(), &made(to)).await, old, "{engine}");
+    let text = rows_of(root.as_mut(), &format!("SELECT {to}.f()")).await;
+    assert_eq!(text_of(&text[0][0]), "x1", "{engine}");
+    assert!(
+        root.execute(&format!("CALL {to}.p()"), 1).await.is_err(),
+        "{engine}: the strict procedure refuses a number too large"
+    );
+    root.execute(&format!("CALL {to}.loose()"), 1)
+        .await
+        .unwrap();
+    run_all(
+        root.as_mut(),
+        &[
+            format!("DROP DATABASE {from}"),
+            format!("DROP DATABASE {to}"),
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "needs the DBDock MariaDB database"]
+async fn mariadb_exports_keep_the_mode_of_code() {
+    exports_keep_the_mode_of_code("mariadb").await;
+}
+
+#[tokio::test]
+#[ignore = "needs the DBDock MySQL database"]
+async fn mysql_exports_keep_the_mode_of_code() {
+    exports_keep_the_mode_of_code("mysql").await;
+}

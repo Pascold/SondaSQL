@@ -675,6 +675,18 @@ pub struct DumpExtras {
     pub skip: Vec<String>,
     /// Triggers in the order they fire in; empty when it does not matter.
     pub triggers: Vec<String>,
+    /// What the session needs while a routine, trigger or event is made.
+    pub settings: Vec<CodeSettings>,
+}
+
+/// The statements around the `CREATE` of an object that keeps settings of
+/// the session it is made in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodeSettings {
+    pub kind: ObjectKind,
+    pub name: String,
+    pub before: String,
+    pub after: String,
 }
 
 /// What one result of a statement was.

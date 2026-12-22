@@ -270,6 +270,40 @@ fn map_error(error: mysql_async::Error, address: &str) -> Error {
     }
 }
 
+/// The settings an object of a dump is made in. NO_AUTO_CREATE_USER does
+/// nothing in a routine, and MySQL 8 does not know it any more.
+fn code_settings(
+    kind: ObjectKind,
+    name: String,
+    mode: &str,
+    zone: Option<&str>,
+) -> sondasql_core::CodeSettings {
+    let text = |s: &str| sql::literal(&sondasql_core::Value::Text(s.to_owned()));
+    let mode = mode
+        .split(',')
+        .filter(|m| *m != "NO_AUTO_CREATE_USER")
+        .collect::<Vec<_>>()
+        .join(",");
+    let mut before = format!(
+        "SET @SAVED_SQL_MODE = @@SQL_MODE, SQL_MODE = {}",
+        text(&mode)
+    );
+    let mut after = "SET SQL_MODE = @SAVED_SQL_MODE".to_owned();
+    if let Some(zone) = zone {
+        before += &format!(
+            ", @SAVED_TIME_ZONE = @@TIME_ZONE, TIME_ZONE = {}",
+            text(zone)
+        );
+        after += ", TIME_ZONE = @SAVED_TIME_ZONE";
+    }
+    sondasql_core::CodeSettings {
+        kind,
+        name,
+        before,
+        after,
+    }
+}
+
 /// The values of a row, converted by the kinds of its columns.
 fn convert_row(row: mysql_async::Row, kinds: &[values::Kind]) -> Vec<sondasql_core::Value> {
     // `Row::unwrap` hands out the raw values; it does not panic.
@@ -830,7 +864,35 @@ impl Connection for MySqlConnection {
                 )
                 .await
                 .map_err(|e| map_error(e, &self.address))?;
+            // Each keeps the mode it was made in, an event its time zone too.
+            let modes: Vec<(String, String, String, Option<String>)> = self
+                .conn
+                .exec(
+                    "SELECT ROUTINE_TYPE, ROUTINE_NAME, SQL_MODE, NULL \
+                     FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = ? \
+                     UNION ALL SELECT 'TRIGGER', TRIGGER_NAME, SQL_MODE, NULL \
+                     FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = ? \
+                     UNION ALL SELECT 'EVENT', EVENT_NAME, SQL_MODE, TIME_ZONE \
+                     FROM information_schema.EVENTS WHERE EVENT_SCHEMA = ?",
+                    (database, database, database),
+                )
+                .await
+                .map_err(|e| map_error(e, &self.address))?;
+            let settings = modes
+                .into_iter()
+                .filter_map(|(kind, name, mode, zone)| {
+                    let kind = match kind.as_str() {
+                        "PROCEDURE" => ObjectKind::Procedure,
+                        "FUNCTION" => ObjectKind::Function,
+                        "TRIGGER" => ObjectKind::Trigger,
+                        "EVENT" => ObjectKind::Event,
+                        _ => return None,
+                    };
+                    Some(code_settings(kind, name, &mode, zone.as_deref()))
+                })
+                .collect();
             Ok(sondasql_core::DumpExtras {
+                settings,
                 triggers,
                 ..Default::default()
             })
