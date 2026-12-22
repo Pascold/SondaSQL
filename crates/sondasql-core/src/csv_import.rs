@@ -363,6 +363,11 @@ impl Parser {
         }
     }
 
+    /// Bytes of the field that is not complete yet.
+    fn pending(&self) -> usize {
+        self.field.len()
+    }
+
     fn end_record(&mut self, records: &mut Vec<Record>) {
         self.fields.push(std::mem::take(&mut self.field));
         let fields = std::mem::take(&mut self.fields);
@@ -654,7 +659,13 @@ pub async fn run(
     let mut last_progress = Instant::now();
     progress(state.clone());
     loop {
+        if cancelled.load(Ordering::SeqCst) {
+            return Err(ImportError::Cancelled);
+        }
         let read = source.reader.read(&mut buffer)?;
+        if parser.pending() > import::MAX_STATEMENT {
+            return Err(import::too_long());
+        }
         let text = decoder.decode(&buffer[..read], read == 0).map_err(failed)?;
         let mut records = parser.push(&text);
         if read == 0 {

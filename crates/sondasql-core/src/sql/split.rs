@@ -27,6 +27,25 @@ pub fn split(script: &str) -> Vec<Statement> {
 /// The statements of a script in `syntax`.
 pub fn split_with(script: &str, syntax: SqlSyntax) -> Vec<Statement> {
     let mut part = split_part(script, ";", syntax);
+    if let Some(from) = part.copy {
+        // No rows follow the statement: what comes after it is more of the
+        // script.
+        let line = script.as_bytes()[..from]
+            .iter()
+            .filter(|b| **b == b'\n')
+            .count();
+        part.statements
+            .extend(
+                split_with(&script[from..], syntax)
+                    .into_iter()
+                    .map(|s| Statement {
+                        text: s.text,
+                        start: from + s.start,
+                        end: from + s.end,
+                        line: line + s.line,
+                    }),
+            );
+    }
     if let Some(begin) = part.tail {
         let line = part.tail_line;
         part.statements.push(Statement {
@@ -48,6 +67,81 @@ struct Part {
     tail_line: usize,
     /// The delimiter after the piece.
     delimiter: String,
+    /// The piece ends in the rows of a `COPY … FROM STDIN`, from here on.
+    copy: Option<usize>,
+}
+
+/// `COPY … FROM STDIN` of PostgreSQL: rows follow it in the script, up to
+/// a line with `\.`, and are no statements.
+pub fn reads_rows(sql: &str) -> bool {
+    copies(sql, "FROM", "STDIN")
+}
+
+/// `COPY … TO STDOUT`: the server answers with a stream of data.
+pub fn writes_rows(sql: &str) -> bool {
+    copies(sql, "TO", "STDOUT")
+}
+
+fn copies(sql: &str, direction: &str, stream: &str) -> bool {
+    let start = sql.trim_start();
+    // Not a word of a long script that is no COPY.
+    if !start.starts_with(['c', 'C', '-', '/']) {
+        return false;
+    }
+    let mut words = tokenize_with(sql, SqlSyntax::Postgres)
+        .into_iter()
+        .filter(|t| !matches!(t.kind, TokenKind::Whitespace | TokenKind::Comment))
+        .map(|t| &sql[t.start..t.end]);
+    if !words.next().is_some_and(|w| w.eq_ignore_ascii_case("COPY")) {
+        return false;
+    }
+    let mut before = "";
+    words.any(|word| {
+        let found = before.eq_ignore_ascii_case(direction) && word.eq_ignore_ascii_case(stream);
+        before = word;
+        found
+    })
+}
+
+/// Where the rows of a `COPY` end: after the line `\.`.
+fn rows_end(text: &str) -> Option<usize> {
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        at += line.len();
+        if line.trim_end_matches(['\n', '\r']) == "\\." {
+            return Some(at);
+        }
+    }
+    None
+}
+
+/// The statements of a piece of a script, without the rows of its `COPY`
+/// statements.
+fn split_part(script: &str, delimiter: &str, syntax: SqlSyntax) -> Part {
+    let mut part = split_tokens(script, delimiter, syntax);
+    while let Some(from) = part.copy {
+        let Some(length) = rows_end(&script[from..]) else {
+            return part;
+        };
+        let at = from + length;
+        let line = script.as_bytes()[..at]
+            .iter()
+            .filter(|b| **b == b'\n')
+            .count();
+        let rest = split_tokens(&script[at..], &part.delimiter, syntax);
+        part.statements
+            .extend(rest.statements.into_iter().map(|s| Statement {
+                text: s.text,
+                start: at + s.start,
+                end: at + s.end,
+                line: line + s.line,
+            }));
+        part.tail = rest.tail.map(|tail| at + tail);
+        part.tail_line = line + rest.tail_line;
+        part.delimiter = rest.delimiter;
+        part.copy = rest.copy.map(|copy| at + copy);
+    }
+    part
 }
 
 /// Words a statement starts with, to know a SQLite trigger, whose body
@@ -105,7 +199,8 @@ impl Block {
     }
 }
 
-fn split_part(script: &str, delimiter: &str, syntax: SqlSyntax) -> Part {
+/// Stops after a `COPY … FROM STDIN`.
+fn split_tokens(script: &str, delimiter: &str, syntax: SqlSyntax) -> Part {
     let tokens = tokenize_with(script, syntax);
     let mut block = Block::default();
     let mut statements = Vec::new();
@@ -157,6 +252,21 @@ fn split_part(script: &str, delimiter: &str, syntax: SqlSyntax) -> Part {
                     i += 1;
                 }
             }
+            // A dump of `pg_dump` keeps `psql` from running commands with
+            // these lines.
+            _ if syntax == SqlSyntax::Postgres
+                && !significant
+                && ["\\restrict ", "\\unrestrict "]
+                    .iter()
+                    .any(|w| script[token.start..].starts_with(w)) =>
+            {
+                let line_end = script[token.end..]
+                    .find('\n')
+                    .map_or(script.len(), |n| token.end + n);
+                while i + 1 < tokens.len() && tokens[i + 1].start < line_end {
+                    i += 1;
+                }
+            }
             _ => match delimiter_in(script, token.start, token.end, &delimiter) {
                 // The delimiter can start inside a word (`END$$`) and reach
                 // into the next tokens (`//` is two of them).
@@ -175,6 +285,19 @@ fn split_part(script: &str, delimiter: &str, syntax: SqlSyntax) -> Part {
                                 line: lines.line_at(script, begin),
                             });
                         }
+                    }
+                    if syntax == SqlSyntax::Postgres
+                        && statements
+                            .last()
+                            .is_some_and(|s| s.end == end && reads_rows(&s.text))
+                    {
+                        return Part {
+                            statements,
+                            tail: None,
+                            tail_line: 0,
+                            delimiter,
+                            copy: Some(end),
+                        };
                     }
                     significant = false;
                     block = Block::default();
@@ -203,6 +326,7 @@ fn split_part(script: &str, delimiter: &str, syntax: SqlSyntax) -> Part {
         tail,
         tail_line,
         delimiter,
+        copy: None,
     }
 }
 
@@ -235,7 +359,15 @@ pub struct Splitter {
     /// Line of the start of `buffer`.
     line: usize,
     syntax: SqlSyntax,
+    /// The rows of a `COPY` go on.
+    rows: bool,
+    /// How long `buffer` has to be before it is looked at again.
+    enough: usize,
 }
+
+/// A longer unfinished statement is only looked at again once twice as much
+/// of it is there: each look starts at its beginning.
+const LONG: usize = 4 * 1024 * 1024;
 
 impl Default for Splitter {
     fn default() -> Self {
@@ -250,17 +382,33 @@ impl Splitter {
             delimiter: ";".into(),
             line: 0,
             syntax,
+            rows: false,
+            enough: 0,
         }
+    }
+
+    /// Bytes of the statement that is not complete yet.
+    pub fn pending(&self) -> usize {
+        self.buffer.len()
     }
 
     /// Adds text and returns the statements it completes.
     pub fn push(&mut self, text: &str) -> Vec<Statement> {
         self.buffer.push_str(text);
+        if self.buffer.len() < self.enough {
+            return Vec::new();
+        }
         // Only whole lines: a `DELIMITER` line must be complete.
-        match self.buffer.rfind('\n') {
+        let statements = match self.buffer.rfind('\n') {
             Some(newline) => self.take(newline + 1),
             None => Vec::new(),
-        }
+        };
+        self.enough = if self.buffer.len() > LONG {
+            self.buffer.len() * 2
+        } else {
+            0
+        };
+        statements
     }
 
     /// The statements left at the end of the script.
@@ -280,17 +428,31 @@ impl Splitter {
         statements
     }
 
-    /// Splits `buffer[..upto]` and keeps an unfinished statement.
-    fn take(&mut self, upto: usize) -> Vec<Statement> {
-        let part = split_part(&self.buffer[..upto], &self.delimiter, self.syntax);
-        let consumed = part.tail.unwrap_or(upto);
-        let line = self.line;
-        self.line += self.buffer.as_bytes()[..consumed]
+    fn skip(&mut self, bytes: usize) {
+        self.line += self.buffer.as_bytes()[..bytes]
             .iter()
             .filter(|b| **b == b'\n')
             .count();
+        self.buffer.drain(..bytes);
+    }
+
+    /// Splits `buffer[..upto]` and keeps an unfinished statement.
+    fn take(&mut self, mut upto: usize) -> Vec<Statement> {
+        if self.rows {
+            let end = rows_end(&self.buffer[..upto]);
+            self.rows = end.is_none();
+            self.skip(end.unwrap_or(upto));
+            if self.rows {
+                return Vec::new();
+            }
+            upto -= end.unwrap_or_default();
+        }
+        let part = split_part(&self.buffer[..upto], &self.delimiter, self.syntax);
+        self.rows = part.copy.is_some();
+        let consumed = part.tail.unwrap_or(upto);
+        let line = self.line;
+        self.skip(consumed);
         self.delimiter = part.delimiter;
-        self.buffer.drain(..consumed);
         part.statements
             .into_iter()
             .map(|s| Statement {
@@ -337,6 +499,78 @@ pub fn error_line(message: &str) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rows_of_copy_are_no_statements() {
+        let script = "SET a = 1;\nCOPY public.t (a, b) FROM stdin;\n1\tit's; DROP TABLE t;\n\
+                      2\t\\\\.\n\\.\n\nCOPY u FROM STDIN WITH (FORMAT csv);\r\n\\.\r\nSELECT 2;\nSELECT 3";
+        let expected = [
+            ("SET a = 1", 0),
+            ("COPY public.t (a, b) FROM stdin", 1),
+            ("COPY u FROM STDIN WITH (FORMAT csv)", 6),
+            ("SELECT 2", 8),
+            ("SELECT 3", 9),
+        ];
+        let seen = |statements: &[Statement]| {
+            let all: Vec<(String, usize)> = statements
+                .iter()
+                .map(|s| (s.text.clone(), s.line))
+                .collect();
+            all
+        };
+        let whole = split_with(script, SqlSyntax::Postgres);
+        assert_eq!(seen(&whole), expected.map(|(t, l)| (t.to_owned(), l)));
+        assert_eq!(&script[whole[3].start..whole[3].end], "SELECT 2;");
+        for size in [1, 7, 30, 1000] {
+            let mut splitter = Splitter::new(SqlSyntax::Postgres);
+            let mut all = Vec::new();
+            for piece in script.as_bytes().chunks(size) {
+                all.extend(splitter.push(std::str::from_utf8(piece).unwrap()));
+            }
+            all.extend(splitter.finish());
+            assert_eq!(
+                seen(&all),
+                expected.map(|(t, l)| (t.to_owned(), l)),
+                "{size}"
+            );
+        }
+        assert_eq!(
+            texts_in(
+                "\\restrict aB3\n\nSET a = 1;\n\\unrestrict aB3\n\n",
+                SqlSyntax::Postgres
+            ),
+            ["SET a = 1"]
+        );
+        // Without the end of the rows, the statement is only a mistake.
+        let typed = "COPY t FROM STDIN;\nSELECT 1;";
+        assert_eq!(
+            texts_in(typed, SqlSyntax::Postgres),
+            ["COPY t FROM STDIN", "SELECT 1"]
+        );
+        assert_eq!(
+            texts_in("COPY t FROM 'stdin'; SELECT 1", SqlSyntax::Postgres),
+            ["COPY t FROM 'stdin'", "SELECT 1"]
+        );
+    }
+
+    #[test]
+    fn long_statements_are_not_read_again_for_each_piece() {
+        let piece = format!("{}\n", "x".repeat(1024 * 1024 - 1));
+        let mut splitter = Splitter::default();
+        assert!(splitter.push("INSERT INTO t VALUES ('").is_empty());
+        let start = std::time::Instant::now();
+        for _ in 0..64 {
+            assert!(splitter.push(&piece).is_empty());
+        }
+        assert!(splitter.pending() > 64 * 1024 * 1024);
+        splitter.push("');\nSELECT 1");
+        let statements = splitter.finish();
+        assert_eq!(statements.len(), 2, "after {:?}", start.elapsed());
+        assert_eq!(
+            (statements[1].text.as_str(), statements[1].line),
+            ("SELECT 1", 65)
+        );
+    }
 
     fn texts_in(script: &str, syntax: SqlSyntax) -> Vec<String> {
         split_with(script, syntax)

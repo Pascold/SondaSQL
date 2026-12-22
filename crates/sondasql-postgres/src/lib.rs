@@ -719,6 +719,15 @@ impl PgConnection {
         sql: &str,
         max_rows: usize,
     ) -> Result<Vec<QueryOutcome>, Error> {
+        // The connection would be of no use after them.
+        use sondasql_core::sql::split;
+        if split::reads_rows(sql) || split::writes_rows(sql) {
+            return Err(Error::Other(
+                "COPY with STDIN or STDOUT needs a client that streams its rows, such as psql: \
+                 use the CSV import or export, or a dump made with pg_dump --inserts"
+                    .into(),
+            ));
+        }
         let address = self.address.clone();
         let current = self.current.clone();
         let stop_at = sondasql_core::sql::run::stop_reading_at(

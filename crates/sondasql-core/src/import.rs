@@ -219,6 +219,18 @@ impl<R: Read> Read for Counted<R> {
     }
 }
 
+/// Longer statements no server takes. A file that claims to have one, such
+/// as a small one that decompresses to nothing but zeros, must not fill the
+/// memory.
+pub(crate) const MAX_STATEMENT: usize = 1024 * 1024 * 1024;
+
+/// The error for a statement or row that is too long.
+pub(crate) fn too_long() -> ImportError {
+    ImportError::Failed(ImportIssue::failed(
+        "the file has a statement or row of more than 1 GB",
+    ))
+}
+
 /// The script to import: a file, compressed with gzip or not, or any
 /// reader.
 pub struct Source {
@@ -302,7 +314,15 @@ pub async fn run(
     let mut last_progress = Instant::now();
     progress(import.state.clone());
     loop {
+        if cancelled.load(Ordering::SeqCst) {
+            import.commit().await?;
+            return Err(ImportError::Cancelled);
+        }
         let read = source.reader.read(&mut buffer)?;
+        if splitter.pending() > MAX_STATEMENT {
+            import.commit().await?;
+            return Err(too_long());
+        }
         let statements = if read == 0 {
             let mut statements = splitter.push(&decoder.finish());
             statements.extend(splitter.finish());

@@ -2320,3 +2320,57 @@ async fn hard_databases_round_trip() {
     )
     .await;
 }
+
+/// `COPY` needs a second stream of data, which statements do not have: it
+/// ends with an error, and the connection goes on.
+#[tokio::test]
+#[ignore = "needs the DBDock PostgreSQL database"]
+async fn copy_with_a_stream_is_an_error() {
+    let (_, mut c) = connect().await;
+    run_script(
+        c.as_mut(),
+        "DROP TABLE IF EXISTS sondasql_copy; CREATE TABLE sondasql_copy (a int); INSERT INTO sondasql_copy VALUES (1)",
+    )
+    .await;
+    for sql in [
+        "COPY sondasql_copy FROM STDIN",
+        "COPY sondasql_copy TO STDOUT",
+    ] {
+        let answer = tokio::time::timeout(std::time::Duration::from_secs(5), c.execute(sql, 10))
+            .await
+            .unwrap_or_else(|_| panic!("{sql} never ends"));
+        let after = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            c.execute("SELECT count(*)::int FROM sondasql_copy", 10),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("the connection hangs after {sql}"));
+        let error = answer.unwrap_err().to_string();
+        assert!(error.contains("pg_dump --inserts"), "{error}");
+        after.unwrap();
+    }
+    run_script(c.as_mut(), "DROP TABLE sondasql_copy").await;
+}
+
+/// A new row whose cells are all left to the server.
+#[tokio::test]
+#[ignore = "needs the DBDock PostgreSQL database"]
+async fn rows_of_nothing_but_defaults() {
+    use sondasql_core::edit::{statement, RowEdit};
+    let (target, mut c) = connect().await;
+    run_script(
+        c.as_mut(),
+        "DROP TABLE IF EXISTS sondasql_defaults; CREATE TABLE sondasql_defaults (id serial, a int DEFAULT 7)",
+    )
+    .await;
+    let sql = statement(
+        PostgresDriver.dialect(),
+        &namespace(&target.database, "public"),
+        "sondasql_defaults",
+        &RowEdit::Insert { values: Vec::new() },
+    );
+    c.execute(&sql, 0).await.unwrap();
+    let all = rows(c.as_mut(), "SELECT a FROM sondasql_defaults").await;
+    assert_eq!(all, [[Value::Int(7)]]);
+    run_script(c.as_mut(), "DROP TABLE sondasql_defaults").await;
+}
