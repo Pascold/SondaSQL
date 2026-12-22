@@ -3745,3 +3745,108 @@ async fn mariadb_hard_databases_round_trip() {
 async fn mysql_hard_databases_round_trip() {
     hard_databases_round_trip("mysql").await;
 }
+
+/// Saving a routine or a trigger drops the old one: what the server would
+/// refuse must show before, and the new one keeps the `sql_mode`.
+async fn saving_keeps_objects_safe(engine: &str) {
+    let target = target(engine);
+    let Some(root) = root_params(&target) else {
+        eprintln!("{engine}: no root password in DBDock, skipped");
+        return;
+    };
+    let dialect = MySqlDriver.dialect();
+    let mut admin = MySqlDriver.connect(&root).await.unwrap();
+    let mut user = MySqlDriver
+        .connect(&params(&target, TlsMode::Disabled))
+        .await
+        .unwrap();
+    let db = target.database.as_str();
+    let made = [
+        "DROP FUNCTION IF EXISTS sondasql_safe_f",
+        "DROP TABLE IF EXISTS sondasql_safe_t",
+        "CREATE TABLE sondasql_safe_t (a VARCHAR(9))",
+        "INSERT INTO sondasql_safe_t VALUES ('x')",
+        "SET SESSION sql_mode = 'ANSI_QUOTES,PIPES_AS_CONCAT'",
+        "CREATE FUNCTION sondasql_safe_f() RETURNS TEXT READS SQL DATA \
+         RETURN (SELECT \"a\" || '!' FROM \"sondasql_safe_t\" LIMIT 1)",
+        "CREATE TRIGGER sondasql_safe_g BEFORE INSERT ON sondasql_safe_t FOR EACH ROW \
+         SET NEW.\"a\" = NEW.\"a\" || '?'",
+    ];
+    for sql in made {
+        admin
+            .execute(sql, 1)
+            .await
+            .unwrap_or_else(|e| panic!("{sql}\n{e}"));
+    }
+    admin
+        .execute("SET SESSION sql_mode = DEFAULT", 1)
+        .await
+        .unwrap();
+    for (kind, name) in [
+        (ObjectKind::Function, "sondasql_safe_f"),
+        (ObjectKind::Trigger, "sondasql_safe_g"),
+    ] {
+        let create = admin.create_statement(db, name, kind).await.unwrap();
+        let old = dialect.parse_object(kind, &create).expect(&create);
+        assert_eq!(old.name, name);
+        let mut new = old.clone();
+        new.body.push_str(" /* new */");
+        let plan = dialect.object_statements(db, Some(&old), &new);
+        assert!(plan.drops_first);
+        let check = plan.check.clone().unwrap();
+        // The definer is root: another user may not make it.
+        for sql in plan.before.iter().chain(&check.prepare) {
+            user.execute(sql, 1)
+                .await
+                .unwrap_or_else(|e| panic!("{sql}\n{e}"));
+        }
+        assert!(user.execute(&check.make, 1).await.is_err(), "{name}");
+        if check.prepare.is_some() {
+            user.execute(&check.clean, 1).await.unwrap();
+        }
+        // The administrator may.
+        let all = (plan.before.iter().chain(&check.prepare))
+            .chain([&check.make, &check.clean])
+            .chain(&plan.statements)
+            .chain(&plan.after);
+        for sql in all {
+            admin
+                .execute(sql, 1)
+                .await
+                .unwrap_or_else(|e| panic!("{sql}\n{e}"));
+        }
+        let kept = admin.create_statement(db, name, kind).await.unwrap();
+        assert!(kept.contains("new"), "{kept}");
+    }
+    admin
+        .execute("INSERT INTO sondasql_safe_t VALUES ('y')", 1)
+        .await
+        .unwrap();
+    let rows = rows_of(
+        admin.as_mut(),
+        "SELECT sondasql_safe_f(), (SELECT MAX(a) FROM sondasql_safe_t)",
+    )
+    .await;
+    assert_eq!(text_of(&rows[0][0]), "x!");
+    assert_eq!(text_of(&rows[0][1]), "y?");
+    let left = admin.list_objects(db).await.unwrap();
+    assert!(!left.iter().any(|o| o.name.starts_with("sondasql_check")));
+    for sql in [
+        "DROP FUNCTION sondasql_safe_f",
+        "DROP TABLE sondasql_safe_t",
+    ] {
+        admin.execute(sql, 1).await.unwrap();
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs the DBDock MariaDB database"]
+async fn mariadb_saving_keeps_objects_safe() {
+    saving_keeps_objects_safe("mariadb").await;
+}
+
+#[tokio::test]
+#[ignore = "needs the DBDock MySQL database"]
+async fn mysql_saving_keeps_objects_safe() {
+    saving_keeps_objects_safe("mysql").await;
+}

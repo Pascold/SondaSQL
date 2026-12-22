@@ -253,15 +253,16 @@ pub(crate) fn statements(
     match original {
         None => ObjectStatements {
             statements: vec![made],
-            drops_first: false,
+            ..ObjectStatements::default()
         },
         Some(original) if original.name == design.name.trim() => ObjectStatements {
             statements: vec![drop(database, design.kind, &original.name), made],
             drops_first: true,
+            ..ObjectStatements::default()
         },
         Some(original) => ObjectStatements {
             statements: vec![made, drop(database, design.kind, &original.name)],
-            drops_first: false,
+            ..ObjectStatements::default()
         },
     }
 }

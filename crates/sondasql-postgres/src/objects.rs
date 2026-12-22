@@ -482,7 +482,7 @@ pub(crate) fn statements(
     let Some(original) = original else {
         return ObjectStatements {
             statements: vec![create(schema, design, false)],
-            drops_first: false,
+            ..ObjectStatements::default()
         };
     };
     let same_name = original.name == design.name.trim();
@@ -498,18 +498,19 @@ pub(crate) fn statements(
     if same_name && same_signature {
         return ObjectStatements {
             statements: vec![create(schema, design, true)],
-            drops_first: false,
+            ..ObjectStatements::default()
         };
     }
     if same_name {
         return ObjectStatements {
             statements: vec![drop(schema, original), create(schema, design, false)],
             drops_first: true,
+            ..ObjectStatements::default()
         };
     }
     ObjectStatements {
         statements: vec![create(schema, design, false), drop(schema, original)],
-        drops_first: false,
+        ..ObjectStatements::default()
     }
 }
 

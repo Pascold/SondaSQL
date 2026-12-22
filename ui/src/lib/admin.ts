@@ -75,6 +75,12 @@ export interface ObjectPlan {
   /** The first statement drops the object: if making it again fails, the
    *  old CREATE statement brings it back. */
   dropsFirst: boolean;
+  /** Makes the new object under another name and drops it, so that a
+   *  mistake shows while the old one is still there. */
+  check: { prepare: string | null; make: string; clean: string } | null;
+  /** Run before everything else, and after it, whether it failed or not. */
+  before: string[];
+  after: string[];
   problems: DesignProblem[];
 }
 

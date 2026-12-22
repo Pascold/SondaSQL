@@ -152,12 +152,14 @@ impl<'a> Tokens<'a> {
     }
 }
 
-/// A name without backticks.
+/// A name without backticks, or without the double quotes of `ANSI_QUOTES`.
 pub(crate) fn unquote_ident(text: &str) -> String {
-    match text.strip_prefix('`').and_then(|t| t.strip_suffix('`')) {
-        Some(inner) => inner.replace("``", "`"),
-        None => text.to_owned(),
+    for quote in ['`', '"'] {
+        if let Some(inner) = text.strip_prefix(quote).and_then(|t| t.strip_suffix(quote)) {
+            return inner.replace(&format!("{quote}{quote}"), &quote.to_string());
+        }
     }
+    text.to_owned()
 }
 
 /// A string literal's value.

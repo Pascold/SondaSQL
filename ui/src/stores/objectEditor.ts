@@ -203,16 +203,29 @@ export const useObjectEditor = create<ObjectEditorStore>((set, get) => {
     async save(tab) {
       const view = get().views[tab];
       if (!view?.confirming || !view.draft) return null;
-      const { statements, dropsFirst } = view.confirming;
+      const { statements, dropsFirst, check, before, after } = view.confirming;
+      const run = (list: string[]) => execute(view.conn, view.database, list);
       patch(tab, { saving: true, saveError: null, restored: false });
       try {
-        const done = await execute(view.conn, view.database, statements);
+        if (before.length > 0) {
+          const ready = await run(before);
+          if (ready.error) throw ready.error;
+        }
+        if (check) {
+          const prepared = check.prepare ? await run([check.prepare]) : null;
+          if (!prepared?.error) {
+            const made = await run([check.make]);
+            if (check.prepare || !made.error) await run([check.clean]);
+            if (made.error) throw made.error;
+          }
+        }
+        const done = await run(statements);
         if (done.error) {
           let message = done.error;
           // The old object was dropped and the new one failed: it comes
           // back as it was.
           if (dropsFirst && done.done.length > 0 && view.createStatement) {
-            const restored = await execute(view.conn, view.database, [view.createStatement]);
+            const restored = await run([view.createStatement]);
             message = restored.error ? `${message}\n${restored.error}` : message;
             patch(tab, { saveError: message, restored: !restored.error, saving: false, confirming: null });
             return null;
@@ -220,15 +233,17 @@ export const useObjectEditor = create<ObjectEditorStore>((set, get) => {
           patch(tab, { saving: false, saveError: message, confirming: null });
           return null;
         }
-        const before = objectsOf(view.conn, view.database);
-        const after = await reloadObjects(view.conn, view.database);
-        const name = savedName(view.draft.name.trim(), view.kind, view.name, before, after);
+        const listed = objectsOf(view.conn, view.database);
+        const reloaded = await reloadObjects(view.conn, view.database);
+        const name = savedName(view.draft.name.trim(), view.kind, view.name, listed, reloaded);
         patch(tab, { saving: false, confirming: null, name });
         await load(tab);
         return name;
       } catch (error) {
         patch(tab, { saving: false, saveError: String(error), confirming: null });
         return null;
+      } finally {
+        if (after.length > 0) await run(after).catch(() => {});
       }
     },
   };

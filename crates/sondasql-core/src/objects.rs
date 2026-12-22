@@ -75,6 +75,24 @@ pub struct ObjectStatements {
     /// The first statement drops the object before the new one is made:
     /// if making it fails, the old `CREATE` statement brings it back.
     pub drops_first: bool,
+    /// Run before an object is dropped, so that a mistake in the new one or
+    /// a missing privilege shows while the old one is still there.
+    pub check: Option<ObjectCheck>,
+    /// Run before everything else, and after it, whether it failed or not.
+    pub before: Vec<String>,
+    pub after: Vec<String>,
+}
+
+/// Makes an object under a name of its own and drops it again.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ObjectCheck {
+    /// What the object needs, such as a table for a trigger. Without the
+    /// privileges for it there is no check.
+    pub prepare: Option<String>,
+    pub make: String,
+    /// Run in any case.
+    pub clean: String,
 }
 
 /// A new object of `kind` to fill in; triggers on `table`.

@@ -1,7 +1,7 @@
 //! Views, procedures, functions, triggers and events of MariaDB and MySQL for their
 //! editor: read from `SHOW CREATE`, written as `CREATE` statements.
 
-use sondasql_core::objects::{ObjectDesign, ObjectStatements, Parameter};
+use sondasql_core::objects::{ObjectCheck, ObjectDesign, ObjectStatements, Parameter};
 use sondasql_core::ObjectKind;
 
 use crate::design::{quote_text, unquote_ident, unquote_string, Tokens};
@@ -426,30 +426,100 @@ pub(crate) fn statements(
     let Some(original) = original else {
         return ObjectStatements {
             statements: vec![create(database, design, false)],
-            drops_first: false,
+            ..ObjectStatements::default()
         };
     };
     if original == design {
         return ObjectStatements::default();
     }
     let renamed = original.name != design.name;
+    let (before, after) = keep_sql_mode(database, original);
+    let mut planned = ObjectStatements {
+        before,
+        after,
+        ..ObjectStatements::default()
+    };
     match (design.kind, renamed) {
-        (ObjectKind::Event, _) => ObjectStatements {
-            statements: vec![alter_event(database, original, design)],
-            drops_first: false,
-        },
-        (ObjectKind::View, false) => ObjectStatements {
-            statements: vec![create(database, design, true)],
-            drops_first: false,
-        },
-        (_, true) => ObjectStatements {
-            statements: vec![create(database, design, false), drop(database, original)],
-            drops_first: false,
-        },
-        (_, false) => ObjectStatements {
-            statements: vec![drop(database, original), create(database, design, false)],
-            drops_first: true,
-        },
+        (ObjectKind::Event, _) => {
+            planned.statements = vec![alter_event(database, original, design)];
+        }
+        (ObjectKind::View, false) => planned.statements = vec![create(database, design, true)],
+        (_, true) => {
+            planned.statements = vec![create(database, design, false), drop(database, original)];
+        }
+        (_, false) => {
+            planned.statements = vec![drop(database, original), create(database, design, false)];
+            planned.drops_first = true;
+            planned.check = Some(check(database, design));
+        }
+    }
+    planned
+}
+
+/// Routines, triggers and events keep the `sql_mode` they were made with.
+/// Saving makes them in that mode again: another one can change what they
+/// do, or not read them at all.
+fn keep_sql_mode(database: &str, original: &ObjectDesign) -> (Vec<String>, Vec<String>) {
+    let text = |s: &str| crate::sql::literal(&sondasql_core::Value::Text(s.to_owned()));
+    let (table, column) = match original.kind {
+        ObjectKind::Procedure | ObjectKind::Function => ("ROUTINES", "ROUTINE"),
+        ObjectKind::Trigger => ("TRIGGERS", "TRIGGER"),
+        ObjectKind::Event => ("EVENTS", "EVENT"),
+        _ => return (Vec::new(), Vec::new()),
+    };
+    let of_kind = match original.kind {
+        ObjectKind::Procedure => " AND ROUTINE_TYPE = 'PROCEDURE'",
+        ObjectKind::Function => " AND ROUTINE_TYPE = 'FUNCTION'",
+        _ => "",
+    };
+    (
+        vec![
+            "SET @sondasql_sql_mode = @@SESSION.sql_mode".into(),
+            format!(
+                "SET SESSION sql_mode = COALESCE((SELECT SQL_MODE FROM information_schema.{table} \
+                 WHERE {column}_SCHEMA = {} AND {column}_NAME = {}{of_kind} LIMIT 1), \
+                 @@SESSION.sql_mode)",
+                text(database),
+                text(&original.name)
+            ),
+        ],
+        vec!["SET SESSION sql_mode = @sondasql_sql_mode".into()],
+    )
+}
+
+/// Makes `design` under another name. A trigger is made on an empty copy
+/// of its table, so it never fires.
+fn check(database: &str, design: &ObjectDesign) -> ObjectCheck {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::hash::DefaultHasher::new();
+    format!("{design:?}").hash(&mut hasher);
+    let name = format!("sondasql_check_{:016x}", hasher.finish());
+    let copy = ObjectDesign {
+        name: name.clone(),
+        ..design.clone()
+    };
+    if design.kind != ObjectKind::Trigger {
+        return ObjectCheck {
+            prepare: None,
+            make: create(database, &copy, false),
+            clean: drop(database, &copy),
+        };
+    }
+    let table = qualified(database, &name);
+    ObjectCheck {
+        prepare: Some(format!(
+            "CREATE TABLE {table} LIKE {}",
+            qualified(database, &design.table)
+        )),
+        make: create(
+            database,
+            &ObjectDesign {
+                table: name,
+                ..copy
+            },
+            false,
+        ),
+        clean: format!("DROP TABLE {table}"),
     }
 }
 

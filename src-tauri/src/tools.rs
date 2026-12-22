@@ -406,8 +406,8 @@ pub fn new_object(
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ObjectPlan {
-    statements: Vec<String>,
-    drops_first: bool,
+    #[serde(flatten)]
+    planned: ObjectStatements,
     problems: Vec<DesignProblem>,
 }
 
@@ -425,11 +425,7 @@ pub fn object_statements(
     } else {
         ObjectStatements::default()
     };
-    Ok(ObjectPlan {
-        statements: planned.statements,
-        drops_first: planned.drops_first,
-        problems,
-    })
+    Ok(ObjectPlan { planned, problems })
 }
 
 fn users(state: &AppState, driver: &str) -> Result<&'static dyn UserDialect, String> {
