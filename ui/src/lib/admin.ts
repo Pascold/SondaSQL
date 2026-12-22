@@ -6,7 +6,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { DesignProblem } from "./design";
 import { resultsApi } from "./results";
 import { execute } from "./tools";
-import type { ConnId, ObjectKind } from "./worker";
+import type { ConnId, ObjectKind, RequestId } from "./worker";
 
 export type MaintenanceKind = "analyze" | "check" | "optimize" | "repair";
 export const MAINTENANCE_KINDS: MaintenanceKind[] = ["analyze", "check", "optimize", "repair"];
@@ -164,8 +164,9 @@ export async function readRows(
   conn: ConnId,
   database: string | null,
   sql: string,
+  onRequest?: (request: RequestId) => void,
 ): Promise<{ columns: string[]; rows: (string | null)[][] }> {
-  const done = await execute(conn, database, [sql], true);
+  const done = await execute(conn, database, [sql], true, onRequest);
   const outcome = done.done[0]?.outcomes.find((o) => o.kind === "rows");
   if (done.error) throw done.error;
   if (!outcome || outcome.kind !== "rows") return { columns: [], rows: [] };

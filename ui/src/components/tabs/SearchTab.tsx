@@ -6,7 +6,7 @@ import { Input } from "@/components/ui/input";
 import { adminApi, readRows, type SearchColumns, type SearchMatch, type TableSearch } from "@/lib/admin";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
-import { sendToWorker } from "@/lib/worker";
+import { sendToWorker, type RequestId } from "@/lib/worker";
 import { connectionOf, useConnections } from "@/stores/connections";
 import { filterDataTab } from "@/stores/data";
 import { useTabs } from "@/stores/tabs";
@@ -40,6 +40,11 @@ export function SearchTab({ conn, database }: { conn: number; database: string }
   const [error, setError] = useState<string | null>(null);
   const [seconds, setSeconds] = useState<number | null>(null);
   const stop = useRef(false);
+  // The count that runs now or waits: cancelling stops only that.
+  const request = useRef<RequestId | null>(null);
+  const onRequest = (id: RequestId) => {
+    request.current = id;
+  };
 
   const running = progress !== null;
 
@@ -57,7 +62,7 @@ export function SearchTab({ conn, database }: { conn: number; database: string }
         setError(t("search.unsupported"));
         return;
       }
-      const read = await readRows(conn, null, listing);
+      const read = await readRows(conn, null, listing, onRequest);
       const list = read.rows.map((row) => ({ table: row[0] ?? "", column: row[1] ?? "", dataType: row[2] ?? "" }));
       const plan = await adminApi.searchPlan(driver, database, list, { text, matching, columns });
       const results: Found[] = [];
@@ -65,7 +70,7 @@ export function SearchTab({ conn, database }: { conn: number; database: string }
         if (stop.current) break;
         setProgress({ done: k, total: plan.length, table: search.table });
         try {
-          const counted = await readRows(conn, null, search.statement);
+          const counted = await readRows(conn, null, search.statement, onRequest);
           results.push({ search, count: Number(counted.rows[0]?.[0] ?? 0), error: null });
         } catch (e) {
           if (stop.current) break;
@@ -83,7 +88,7 @@ export function SearchTab({ conn, database }: { conn: number; database: string }
 
   const cancel = () => {
     stop.current = true;
-    sendToWorker({ type: "cancel", conn }).catch(() => {});
+    if (request.current !== null) sendToWorker({ type: "cancel", conn, request: request.current }).catch(() => {});
   };
 
   const open = (search: TableSearch) => {

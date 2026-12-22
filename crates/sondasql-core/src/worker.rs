@@ -634,8 +634,9 @@ struct Link {
     busy: AtomicU64,
     /// The request of that command, for a cancel meant only for it.
     running: std::sync::Mutex<Option<RequestId>>,
-    /// Cancelled requests that did not run yet.
-    skipped: std::sync::Mutex<std::collections::HashSet<RequestId>>,
+    /// Commands that wait in the queue, with the answer each gets when it is
+    /// cancelled there. One that is gone from here does not run.
+    waiting: std::sync::Mutex<Vec<(RequestId, Vec<Event>)>>,
     /// The last request that was cancelled while it ran.
     stopped: std::sync::Mutex<Option<RequestId>>,
     /// Cancels on their way to the server. The next command waits for
@@ -1110,12 +1111,16 @@ async fn dispatch(
                     match request {
                         None => link.cancelled.store(true, Ordering::SeqCst),
                         Some(request) => {
-                            // Noted first: if the command starts right now, it
-                            // finds the note, or this finds it running.
-                            lock(&link.skipped).insert(request);
-                            if *lock(&link.running) != Some(request)
-                                || !lock(&link.skipped).remove(&request)
-                            {
+                            // One that still waits is answered now, not when
+                            // its turn comes. The queue says what runs before
+                            // it takes a command from here, so none is missed.
+                            if let Some(events) = link.take_waiting(request) {
+                                for event in events {
+                                    emitter.emit(event);
+                                }
+                                continue;
+                            }
+                            if *lock(&link.running) != Some(request) {
                                 continue;
                             }
                             *lock(&link.stopped) = Some(request);
@@ -1260,9 +1265,20 @@ async fn dispatch(
 }
 
 fn queue(connections: &HashMap<ConnId, ConnHandle>, conn: ConnId, work: ConnCommand) -> bool {
-    connections
-        .get(&conn)
-        .is_some_and(|handle| handle.queue.send(work).is_ok())
+    connections.get(&conn).is_some_and(|handle| {
+        let answer = work.failed(conn, CANCELLED, true);
+        lock(&handle.link.waiting).push((work.request(), answer));
+        handle.queue.send(work).is_ok()
+    })
+}
+
+impl Link {
+    /// Takes a command out of those that wait, with its answer for a cancel.
+    fn take_waiting(&self, request: RequestId) -> Option<Vec<Event>> {
+        let mut waiting = lock(&self.waiting);
+        let at = waiting.iter().position(|(r, _)| *r == request)?;
+        Some(waiting.remove(at).1)
+    }
 }
 
 async fn cancel(
@@ -1336,6 +1352,7 @@ async fn run_connection(
         }))
     };
     loop {
+        *lock(&link.running) = None;
         // An idle connection is checked now and then, so servers and
         // firewalls do not close it; one that does not answer is opened
         // again with the next work.
@@ -1356,6 +1373,11 @@ async fn run_connection(
             _ => queue.recv().await,
         };
         let Some(work) = work else { break };
+        *lock(&link.running) = Some(work.request());
+        if link.take_waiting(work.request()).is_none() {
+            // Cancelled and answered while it waited.
+            continue;
+        }
         number += 1;
         let name = work.name();
         // A connection idle for a while, or one that broke with the last
@@ -1403,15 +1425,6 @@ async fn run_connection(
             if tokio::time::timeout(CANCEL_WAIT, task).await.is_err() {
                 tracing::warn!(conn, "a cancel did not end in time");
             }
-        }
-        *lock(&link.running) = Some(work.request());
-        if lock(&link.skipped).remove(&work.request()) {
-            *lock(&link.running) = None;
-            for event in work.failed(conn, CANCELLED, true) {
-                emitter.emit(event);
-            }
-            report(conn, &link, &emitter, in_transaction, &mut shown);
-            continue;
         }
         tracing::debug!(conn, command = name, "started");
         let started = Instant::now();
@@ -1486,7 +1499,6 @@ async fn run_connection(
             break stop;
         };
         link.busy.store(0, Ordering::SeqCst);
-        *lock(&link.running) = None;
         last_used = Instant::now();
         match stop {
             None => tracing::debug!(
@@ -3302,6 +3314,15 @@ mod tests {
         };
         cancel(2);
         cancel(99);
+        // It is answered at once.
+        assert_eq!(
+            worker.wait(),
+            Event::Executed {
+                conn: 1,
+                request: 2,
+                cancelled: true
+            }
+        );
         assert!(worker
             .events
             .as_ref()
@@ -3315,7 +3336,6 @@ mod tests {
             cancelled,
         };
         assert_eq!(worker.wait(), ended(1, true));
-        assert_eq!(worker.wait(), ended(2, true));
         assert!(matches!(
             worker.wait(),
             Event::Statement {

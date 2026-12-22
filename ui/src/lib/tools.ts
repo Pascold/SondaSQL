@@ -4,7 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 
 import type { StatementInfo } from "./queries";
 import { resultsApi, type ColumnInfo } from "./results";
-import { externalRequests, onWorkerEvent, requestId, sendToWorker, type ConnId, type ObjectKind } from "./worker";
+import { externalRequests, onWorkerEvent, requestId, sendToWorker, type ConnId, type ObjectKind, type RequestId } from "./worker";
 
 export type QueryKind = "select" | "insert" | "update" | "delete";
 
@@ -52,9 +52,17 @@ export interface Executed {
 
 /** Runs `statements` on the connection `conn` (after what it is doing),
  *  without the query history. Results with rows stay kept until
- *  `keepRows` lets go of them: without it they are released. */
-export function execute(conn: ConnId, database: string | null, statements: string[], keepRows = false): Promise<Executed> {
+ *  `keepRows` lets go of them: without it they are released. `onRequest`
+ *  gets the number of the request, to cancel it. */
+export function execute(
+  conn: ConnId,
+  database: string | null,
+  statements: string[],
+  keepRows = false,
+  onRequest?: (request: RequestId) => void,
+): Promise<Executed> {
   const request = requestId();
+  onRequest?.(request);
   externalRequests.add(request);
   return new Promise((resolve, reject) => {
     const done: StatementInfo[] = [];
