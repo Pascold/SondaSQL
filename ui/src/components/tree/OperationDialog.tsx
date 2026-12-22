@@ -99,7 +99,9 @@ export function OperationDialog() {
   // SQLite copies a table by its CREATE statement.
   const [copyCreate, setCopyCreate] = useState("");
   const [typed, setTyped] = useState("");
-  const [plan, setPlan] = useState<OperationPlan | null>(null);
+  // The statements, and the operation they are for: while a name is typed
+  // they can still be those of the name before.
+  const [plan, setPlan] = useState<(OperationPlan & { key: string }) | null>(null);
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -145,14 +147,21 @@ export function OperationDialog() {
       setPlan(null);
       return;
     }
-    toolsApi.operation(driver, operation).then(setPlan, (e) => setError(String(e)));
+    let current = true;
+    toolsApi.operation(driver, operation).then(
+      (made) => current && setPlan({ ...made, key }),
+      (e) => current && setError(String(e)),
+    );
+    return () => {
+      current = false;
+    };
     // `key` stands for `operation`.
   }, [key, driver, unnamed]);
 
   if (!pending || !operation) return null;
   const close = () => useApp.setState({ operation: null });
   const unchanged = operation.kind === "renameTable" && operation.name === operation.table;
-  const confirmed = plan !== null && !unchanged && (plan.confirmation === null || typed === plan.confirmation);
+  const confirmed = plan !== null && plan.key === key && !unchanged && (plan.confirmation === null || typed === plan.confirmation);
   const destructive = operation.kind.startsWith("drop") || operation.kind === "emptyTable";
 
   const run = async () => {
