@@ -123,7 +123,7 @@ fn save_to(path: &Path, entries: &[HistoryEntry]) -> Result<(), config::ConfigEr
         "# SondaSQL query history, newest last.\n\n{}",
         toml::to_string_pretty(&file)?
     );
-    config::write_atomic(path, text.as_bytes())
+    config::write_private(path, text.as_bytes())
 }
 
 /// How long ago `then` was, in words, or the UTC date for older entries.

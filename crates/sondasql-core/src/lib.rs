@@ -25,6 +25,7 @@ pub mod log;
 pub mod maintenance;
 pub mod objects;
 pub mod paths;
+pub mod private;
 pub mod search;
 pub mod secrets;
 pub mod sql;

@@ -887,7 +887,7 @@ impl AppConfig {
 
     /// Saves the configuration atomically (temporary file + rename).
     pub fn save(&self, path: &Path) -> Result<(), ConfigError> {
-        write_atomic(path, self.to_toml()?.as_bytes())
+        write_private(path, self.to_toml()?.as_bytes())
     }
 }
 
@@ -966,7 +966,7 @@ impl WindowState {
     }
 
     pub fn save(&self, path: &Path) -> Result<(), ConfigError> {
-        write_atomic(path, toml::to_string(self)?.as_bytes())
+        write_private(path, toml::to_string(self)?.as_bytes())
     }
 }
 
@@ -974,25 +974,49 @@ impl WindowState {
 /// (`config.toml.bak`), so saving new settings does not lose it.
 pub fn back_up(path: &Path) -> Result<PathBuf, ConfigError> {
     let backup = path.with_extension("toml.bak");
-    std::fs::copy(path, &backup).map_err(|source| ConfigError::Io {
-        path: backup.clone(),
-        source,
-    })?;
+    std::fs::copy(path, &backup)
+        .and_then(|_| crate::private::restrict(&backup))
+        .map_err(|source| ConfigError::Io {
+            path: backup.clone(),
+            source,
+        })?;
     Ok(backup)
 }
 
 /// Writes `contents` to `path` via a temporary file in the same directory so
 /// a crash never leaves a half-written file behind.
 pub fn write_atomic(path: &Path, contents: &[u8]) -> Result<(), ConfigError> {
+    write(path, contents, false)
+}
+
+/// [`write_atomic`] for the files of the data folder, which only the
+/// owner may read (see [`crate::private`]).
+pub fn write_private(path: &Path, contents: &[u8]) -> Result<(), ConfigError> {
+    write(path, contents, true)
+}
+
+fn write(path: &Path, contents: &[u8], private: bool) -> Result<(), ConfigError> {
     let io_err = |source| ConfigError::Io {
         path: path.to_owned(),
         source,
     };
     if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(io_err)?;
+        if private {
+            crate::private::create_dir_all(dir).map_err(io_err)?;
+        } else {
+            std::fs::create_dir_all(dir).map_err(io_err)?;
+        }
     }
     let tmp = temporary_beside(path);
-    let written = std::fs::File::create(&tmp).and_then(|mut file| {
+    let created = if private {
+        crate::private::options()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+    } else {
+        std::fs::File::create(&tmp)
+    };
+    let written = created.and_then(|mut file| {
         file.write_all(contents)?;
         file.sync_all()?;
         drop(file);

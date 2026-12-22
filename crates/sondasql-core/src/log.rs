@@ -94,9 +94,9 @@ impl QueryLog {
         );
         let result = (|| -> std::io::Result<()> {
             if let Some(folder) = file.parent().filter(|f| !f.as_os_str().is_empty()) {
-                std::fs::create_dir_all(folder)?;
+                crate::private::create_dir_all(folder)?;
             }
-            std::fs::OpenOptions::new()
+            crate::private::options()
                 .create(true)
                 .append(true)
                 .open(&file)?

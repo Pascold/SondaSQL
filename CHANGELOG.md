@@ -21,6 +21,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- On Linux and macOS only your own account can read the settings, history,
+  open editors and logs of SondaSQL. Files of earlier versions are closed
+  at the next start.
 - Imports of SQL files with many single `INSERT` statements are several
   times faster, in SQLite far more: they no longer wait for the disk after
   each one. A failed statement still costs only itself.

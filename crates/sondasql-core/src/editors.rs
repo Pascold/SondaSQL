@@ -189,7 +189,7 @@ fn save_to(
         "# SondaSQL query editors of every session, opened again on connecting.\n\n{}",
         toml::to_string_pretty(&file)?
     );
-    config::write_atomic(path, text.as_bytes())
+    config::write_private(path, text.as_bytes())
 }
 
 #[cfg(test)]

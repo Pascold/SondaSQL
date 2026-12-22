@@ -1,10 +1,10 @@
 // No console window next to the app in release builds on Windows.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::fs::File;
 use std::sync::Mutex;
 
 use sondasql_core::paths::AppPaths;
+use sondasql_core::private;
 use tracing_subscriber::fmt::writer::MakeWriterExt;
 use tracing_subscriber::EnvFilter;
 
@@ -15,10 +15,7 @@ fn main() {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(DEFAULT_LOG));
     // The release build on Windows has no console, so the log also goes to
     // a file in the data folder, where a bug report can find it.
-    let file = AppPaths::detect().and_then(|paths| {
-        std::fs::create_dir_all(paths.base()).ok()?;
-        File::create(paths.log_file()).ok()
-    });
+    let file = AppPaths::detect().and_then(|paths| private::open_log(&paths).ok());
     let builder = tracing_subscriber::fmt().with_env_filter(filter);
     match file {
         Some(file) => builder

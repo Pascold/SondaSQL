@@ -85,7 +85,7 @@ fn save_to(path: &Path, items: &[Favorite]) -> Result<(), config::ConfigError> {
         "# SondaSQL favorite queries.\n\n{}",
         toml::to_string_pretty(&file)?
     );
-    config::write_atomic(path, text.as_bytes())
+    config::write_private(path, text.as_bytes())
 }
 
 #[cfg(test)]
