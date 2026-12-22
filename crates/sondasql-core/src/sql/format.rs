@@ -8,10 +8,36 @@ use super::tokens::TokenKind;
 
 const INDENT: &str = "  ";
 
-/// Operators of more than one character; the tokenizer gives one token
-/// per character.
-const LONG_OPERATORS: &[&str] = &[
-    "<=>", "->>", "<=", ">=", "<>", "!=", ":=", "||", "&&", "->", "<<", ">>",
+/// Characters of operators; the tokenizer gives one token per character.
+const OPERATOR_CHARS: &str = "+-*/<>=~!@#%^&|`?";
+
+/// Keywords that can name a table without quotes.
+const TABLE_NAMES: &[&str] = &[
+    "BEGIN",
+    "CHARSET",
+    "COLUMNS",
+    "COMMENT",
+    "DATE",
+    "DATETIME",
+    "DO",
+    "END",
+    "ENGINE",
+    "ENUM",
+    "EVENT",
+    "FUNCTION",
+    "JSON",
+    "OFFSET",
+    "START",
+    "STATUS",
+    "TABLES",
+    "TEMPORARY",
+    "TEXT",
+    "TIME",
+    "TIMESTAMP",
+    "TRANSACTION",
+    "VARIABLES",
+    "VIEW",
+    "YEAR",
 ];
 
 /// Clauses that start a line of the query they are in.
@@ -64,6 +90,8 @@ struct Piece {
     kind: Kind,
     /// Keywords in capitals.
     text: String,
+    /// No space before it: `::`, `:name` and `[1:2]` as they were written.
+    glued: bool,
 }
 
 /// An open parenthesis.
@@ -95,27 +123,86 @@ fn pieces(sql: &str, syntax: super::SqlSyntax) -> Vec<Piece> {
             TokenKind::Comment => Kind::Comment,
             TokenKind::Operator => Kind::Operator,
         };
-        if kind == Kind::Operator && last_end == Some(token.start) {
-            if let Some(prev) = out.last_mut().filter(|p| p.kind == Kind::Operator) {
-                let joined = format!("{}{text}", prev.text);
-                if LONG_OPERATORS.iter().any(|op| op.starts_with(&joined)) {
-                    prev.text = joined;
-                    last_end = Some(token.end);
-                    continue;
-                }
+        let touches = last_end == Some(token.start);
+        last_end = Some(token.end);
+        if let Some(prev) = out
+            .last_mut()
+            .filter(|p| touches && kind == Kind::Operator && p.kind == Kind::Operator)
+        {
+            if one_operator(&prev.text, text) {
+                prev.text.push_str(text);
+                continue;
             }
         }
+        let after_dot = out.last().is_some_and(|p| p.text == ".");
+        let before_dot = sql[token.end..].starts_with('.');
+        let of_table = TABLE_NAMES.contains(&text.to_ascii_uppercase().as_str())
+            && match out.as_slice() {
+                [.., word] if word.kind == Kind::Word => matches!(
+                    word.text.as_str(),
+                    "FROM" | "JOIN" | "INTO" | "UPDATE" | "TABLE"
+                ),
+                [.., comma] if comma.text == "," => out
+                    .iter()
+                    .rev()
+                    .find(|p| p.kind == Kind::Word && CLAUSES.contains(&p.text.as_str()))
+                    .is_some_and(|p| p.text == "FROM"),
+                _ => false,
+            };
+        let kind = if kind == Kind::Word && (after_dot || before_dot || of_table) {
+            Kind::Name
+        } else {
+            kind
+        };
+        let glues = |text: &str| matches!(text, ":" | "::" | "[" | "]");
+        let prev = out.last();
         out.push(Piece {
-            kind,
-            text: if kind == Kind::Word {
+            glued: touches
+                && !matches!(kind, Kind::Comment | Kind::LineComment)
+                && (glues(text) && !prev.is_some_and(|p| p.text == ",")
+                    || prev.is_some_and(|p| p.text != "]" && glues(&p.text))),
+            // The name of a parameter: `:limit`.
+            kind: if touches && prev.is_some_and(|p| p.text == ":") && kind == Kind::Word {
+                Kind::Name
+            } else {
+                kind
+            },
+            text: if kind == Kind::Word && !(touches && prev.is_some_and(|p| p.text == ":")) {
                 text.to_ascii_uppercase()
             } else {
                 text.to_owned()
             },
         });
-        last_end = Some(token.end);
     }
-    out
+    // A sign after an operator is no part of it (`a=-1`), unless a
+    // character only operators of PostgreSQL have makes it one (`-|-`).
+    let mut split = Vec::with_capacity(out.len());
+    for mut piece in out {
+        let mut signs = Vec::new();
+        while piece.kind == Kind::Operator
+            && piece.text.len() > 1
+            && piece.text.ends_with(['+', '-'])
+            && (syntax != super::SqlSyntax::Postgres
+                || !piece
+                    .text
+                    .contains(['~', '!', '@', '#', '%', '^', '&', '|', '`', '?']))
+        {
+            signs.extend(piece.text.pop());
+        }
+        split.push(piece);
+        split.extend(signs.into_iter().rev().map(|sign| Piece {
+            kind: Kind::Operator,
+            text: sign.into(),
+            glued: false,
+        }));
+    }
+    split
+}
+
+/// Whether `next`, right after the operator `text`, belongs to it.
+fn one_operator(text: &str, next: &str) -> bool {
+    let part = |s: &str| s.chars().all(|c| OPERATOR_CHARS.contains(c));
+    (part(text) && part(next)) || (text == ":" && matches!(next, ":" | "="))
 }
 
 struct Formatter {
@@ -357,7 +444,14 @@ pub fn format_with(sql: &str, syntax: super::SqlSyntax) -> String {
             {
                 space = false
             }
-            _ if f.sign => space = false,
+            // `--` would start a comment.
+            _ if f.sign => {
+                space = matches!(
+                    piece.kind,
+                    Kind::Operator | Kind::Comment | Kind::LineComment
+                )
+            }
+            _ if piece.glued => space = false,
             _ => {}
         }
         f.sign = piece.kind == Kind::Operator
@@ -392,6 +486,7 @@ pub fn format_with(sql: &str, syntax: super::SqlSyntax) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sql::SqlSyntax;
 
     #[test]
     fn a_select_gets_one_clause_per_line() {
@@ -471,5 +566,70 @@ mod tests {
     fn formatting_twice_changes_nothing() {
         let once = format("select a,b from t where x=1 and y in (1,2) order by a");
         assert_eq!(format(&once), once);
+    }
+
+    /// The text without the space between tokens, in one case.
+    fn tokens(sql: &str, syntax: SqlSyntax) -> Vec<String> {
+        crate::sql::tokens::tokenize_with(sql, syntax)
+            .into_iter()
+            .filter(|t| t.kind != TokenKind::Whitespace)
+            .map(|t| sql[t.start..t.end].to_lowercase())
+            .collect()
+    }
+
+    #[test]
+    fn operators_stay_whole() {
+        for expression in [
+            "a::text",
+            "'{}'::jsonb @> b",
+            "a <@ b",
+            "a #>> '{x}'",
+            "a !~* b",
+            "a ~~ b",
+            "a @@ b",
+            "a <-> b",
+            "f(x => 1)",
+            "a -|- b",
+            "a >>= b",
+            "a[1:2]",
+            "a = :limit",
+            "a = :id",
+            "a = -1",
+            "2 * -1",
+        ] {
+            let sql = format!("SELECT {expression} FROM t");
+            assert_eq!(
+                format_with(&sql, SqlSyntax::Postgres),
+                format!("SELECT\n  {}\nFROM t", expression.replace("text", "TEXT"))
+            );
+        }
+        for sql in [
+            "SELECT - -1",
+            "SELECT 1 - - -a",
+            "SELECT 1 -\n-- one\n1",
+            "SELECT - /* a */ 1",
+            "SELECT a=-1, b*-1, c<-1",
+            "SELECT @a := 1, a->>'$.b', a<=>b, a||b, a&&b, !a",
+        ] {
+            for syntax in [SqlSyntax::MySql, SqlSyntax::Postgres, SqlSyntax::Sqlite] {
+                assert_eq!(
+                    tokens(&format_with(sql, syntax), syntax),
+                    tokens(sql, syntax)
+                );
+            }
+        }
+    }
+
+    /// Table names can depend on capitals, and a word after a dot is a name.
+    #[test]
+    fn names_that_are_keywords_stay_as_written() {
+        assert_eq!(
+            format("select status.date, l.order from status join view on l.key = 1, event e where l.limit > 1"),
+            "SELECT\n  status.date,\n  l.order\nFROM status\nJOIN view ON l.key = 1, event e\nWHERE l.limit > 1"
+        );
+        assert_eq!(
+            format("insert into comment values (1); update time set a = 1"),
+            "INSERT INTO comment\nVALUES (1);\n\nUPDATE time\nSET\n  a = 1"
+        );
     }
 }
