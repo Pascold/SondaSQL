@@ -348,7 +348,7 @@ pub enum RowEdit {
     },
 }
 
-/// The cells an update changes, as they were loaded. They are read again
+/// The cells an update changes, or the row a deletion removes, as they were loaded. They are read again
 /// before the update runs: if someone else changed them meanwhile, saving
 /// would undo that unseen.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -660,8 +660,9 @@ impl Edits {
 }
 
 impl Edits {
-    /// The checks for the updates of [`Edits::row_edits`], with the same
-    /// numbers. Cells in `unsure` are left out: their shown values were
+    /// The checks for the updates and deletions of [`Edits::row_edits`],
+    /// with the same numbers: an update looks at the cells it changes, a
+    /// deletion at the whole row. Cells in `unsure` are left out: their shown values were
     /// typed and saved, and the server may write them in another way.
     pub fn checks(
         &self,
@@ -676,21 +677,23 @@ impl Edits {
         let Some(key) = key.iter().map(position).collect::<Option<Vec<usize>>>() else {
             return Vec::new();
         };
-        let mut rows: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        let mut updates: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
         for &(row, column) in self.changed.keys() {
             if !self.deleted.contains(&row) {
-                rows.entry(row).or_default().push(column);
+                updates.entry(row).or_default().push(column);
             }
         }
         // The deletions come before the updates.
-        let first = self.deleted.len();
+        let all: Vec<usize> = (0..result.columns.len()).collect();
+        let deletions = self.deleted.iter().map(|&row| (row, all.clone()));
         let named = |row: usize, column: usize| {
             let name = result.columns[column].name.clone();
             (name, result.rows[row][column].clone())
         };
-        rows.into_iter()
+        deletions
+            .chain(updates)
             .enumerate()
-            .filter_map(|(number, (row, columns))| {
+            .filter_map(|(index, (row, columns))| {
                 let cells: Vec<(String, Value)> = columns
                     .into_iter()
                     .filter(|column| !unsure.contains(&(row, *column)))
@@ -705,7 +708,7 @@ impl Edits {
                     .collect();
                 let found: Vec<(String, Value)> = key.iter().map(|&k| named(row, k)).collect();
                 Some(EditCheck {
-                    index: first + number,
+                    index,
                     sql: format!(
                         "SELECT {} FROM {} WHERE {}{}",
                         names.join(", "),
@@ -1105,6 +1108,48 @@ mod tests {
         assert_eq!(
             edits.row_edits(&result, &["nope".to_owned()]).unwrap_err(),
             "nope"
+        );
+    }
+
+    #[test]
+    fn a_deletion_checks_the_whole_row() {
+        let column = |name: &str| Column {
+            name: name.into(),
+            type_name: "INT".into(),
+            source: None,
+        };
+        let result = ResultSet {
+            columns: vec![column("id"), column("a"), column("b")],
+            rows: (0..3)
+                .map(|n| vec![Value::Int(n), Value::Int(10 + n), Value::Null])
+                .collect(),
+        };
+        let edits = Edits {
+            changed: BTreeMap::from([((0, 1), Value::Int(5)), ((2, 1), Value::Int(5))]),
+            deleted: BTreeSet::from([2]),
+            inserted: Vec::new(),
+        };
+        let unsure = BTreeSet::from([(2, 1)]);
+        let checks = edits.checks(&result, &["id".into()], &unsure, &Plain, "d", "t");
+        let found: Vec<(usize, &str, usize)> = checks
+            .iter()
+            .map(|c| (c.index, c.sql.as_str(), c.values.len()))
+            .collect();
+        // The deletion is the first statement; its unsure cell is left out.
+        assert_eq!(
+            found,
+            [
+                (
+                    0,
+                    "SELECT \"id\", \"b\" FROM \"d\".\"t\" WHERE \"id\" = 2 FOR UPDATE",
+                    2
+                ),
+                (
+                    1,
+                    "SELECT \"a\" FROM \"d\".\"t\" WHERE \"id\" = 0 FOR UPDATE",
+                    1
+                ),
+            ]
         );
     }
 

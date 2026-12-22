@@ -335,6 +335,9 @@ export function EditBar({ tab, view, selectedRows }: { tab: string; view: DataSt
   const key = view.key;
   // Saved edits wait in the open transaction for a commit.
   const inTransaction = useTransactions((s) => transactionOf(s.states, view.conn).open);
+  // A transaction of MariaDB and MySQL goes on seeing the rows as they were
+  // when it first read them.
+  const oldSnapshot = inTransaction && view.driver === "mysql";
   const notice = (text: string, error = false) => (
     <div className={`flex h-8 shrink-0 items-center gap-1.5 border-b px-3 text-xs ${error ? "text-destructive" : "text-muted-foreground"}`}>
       <KeyRound className="size-3.5" />
@@ -435,13 +438,14 @@ export function EditBar({ tab, view, selectedRows }: { tab: string; view: DataSt
         </Tooltip>
       </div>
       {view.saveError && (
-        <p className="selectable px-3 pb-2 text-xs break-words text-destructive">{saveErrorText(view.saveError, i18n)}</p>
+        <p className="selectable px-3 pb-2 text-xs break-words text-destructive">{saveErrorText(view.saveError, i18n, oldSnapshot)}</p>
       )}
     </div>
   );
 }
 
-function saveErrorText(error: SaveError, { t, tf }: I18n): string {
+/** `oldSnapshot`: reloading may not show what others changed. */
+function saveErrorText(error: SaveError, { t, tf }: I18n, oldSnapshot: boolean): string {
   switch (error.kind) {
     case "text":
       return tf("edit.failed", { message: error.text });
@@ -457,7 +461,7 @@ function saveErrorText(error: SaveError, { t, tf }: I18n): string {
         rows: e.detail.rows,
         refresh: keysLabel(useKeymap.getState().keymap.refresh) || t("shortcuts.none"),
       });
-      if (e.kind === "changed") return tf("edit.changed", {
+      if (e.kind === "changed") return tf(oldSnapshot ? "edit.changed_in_transaction" : "edit.changed", {
         number: e.detail.index + 1,
         column: e.detail.column,
         now: e.detail.now ?? "NULL",

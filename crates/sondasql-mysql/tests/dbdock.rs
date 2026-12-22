@@ -3101,6 +3101,34 @@ fn saves_edits_with_care(engine: &str) {
         }),
         "{engine}"
     );
+    // Nor is a row deleted that someone else changed.
+    let delete = |rows: &ResultSet| {
+        let mut edits = Edits::default();
+        edits.deleted.insert(0);
+        let key = ["id".to_owned()];
+        let dialect = MySqlDriver.dialect();
+        worker.send(Command::ApplyEdits {
+            conn: 1,
+            request: 6,
+            database: None,
+            statements: vec![statement(
+                dialect,
+                &db,
+                table,
+                &edits.row_edits(rows, &key).unwrap()[0],
+            )],
+            checks: edits.checks(rows, &key, &BTreeSet::new(), dialect, &db, table),
+        });
+        loop {
+            if let Event::EditsApplied { result, .. } = next() {
+                return result;
+            }
+        }
+    };
+    assert!(
+        matches!(delete(&rows), Err(EditError::Changed { index: 0, .. })),
+        "{engine}"
+    );
     let mut on_other = |sql: &str| runtime.block_on(count(other.as_mut(), sql));
     let mine = format!("SELECT count(*) FROM {db}.{table} WHERE name = 'mine'");
     assert_eq!(on_other(&mine), 0, "{engine}: nothing is saved");
@@ -3160,7 +3188,10 @@ fn saves_edits_with_care(engine: &str) {
         }
     }
     assert!(started.elapsed() < Duration::from_secs(4), "{engine}");
-    assert_eq!(load().rows.len(), 2);
+    let rows = load();
+    assert_eq!(rows.rows.len(), 2);
+    // Every type of an unchanged row reads the same: it is deleted.
+    assert_eq!(delete(&rows), Ok(1), "{engine}");
     worker.send(Command::Disconnect { conn: 1 });
     runtime
         .block_on(other.execute(&format!("DROP TABLE {db}.{table}"), 0))
