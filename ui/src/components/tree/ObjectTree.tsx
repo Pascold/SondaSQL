@@ -1,5 +1,5 @@
 import { Activity, CalendarClock, ChevronRight, Copy, Database, DatabaseZap, Download, Eraser, Eye, FileCode2, FolderTree, FunctionSquare, Gauge, GitCompareArrows, ListOrdered, Loader2, PenLine, Plus, Puzzle, RefreshCw, Search, Shapes, SquareFunction, SquareTerminal, Table2, TableProperties, Trash2, Unplug, Upload, UsersRound, Wrench, Zap } from "lucide-react";
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
 
 import {
@@ -282,18 +282,61 @@ function DatabaseRow({ conn, database, depth = 1 }: { conn: number; database: Da
                 {t("tree.empty")}
               </p>
             ) : (
-              objects.map((object) => (
-                <ObjectRow
-                  key={`${object.kind}/${object.name}`}
-                  node={{ kind: "object", conn, database: database.name, object }}
-                  depth={depth + 1}
-                />
-              ))
+              <ObjectRows objects={objects} conn={conn} database={database.name} depth={depth + 1} />
             )
           }
         </Children>
       )}
     </>
+  );
+}
+
+/** The height of a row (`h-6`), in pixels. */
+const ROW_HEIGHT = 24;
+/** A list up to this long is drawn whole. */
+const DRAWN_WHOLE = 200;
+/** Rows drawn above and below what is seen. */
+const OVERSCAN = 20;
+
+/** The objects of a database. Of a long list only the rows in sight are
+ *  drawn, with empty space for the others. */
+function ObjectRows({ objects, conn, database, depth }: { objects: DbObject[]; conn: number; database: string; depth: number }) {
+  const long = objects.length > DRAWN_WHOLE;
+  const box = useRef<HTMLDivElement>(null);
+  const [range, setRange] = useState({ from: 0, to: DRAWN_WHOLE });
+  useLayoutEffect(() => {
+    const list = box.current;
+    const scroller = list?.closest<HTMLElement>("[data-tree-scroll]");
+    if (!long || !list || !scroller) return;
+    const update = () => {
+      const above = scroller.getBoundingClientRect().top - list.getBoundingClientRect().top;
+      const from = Math.min(objects.length, Math.max(0, Math.floor(above / ROW_HEIGHT) - OVERSCAN));
+      const to = Math.max(from, Math.ceil((above + scroller.clientHeight) / ROW_HEIGHT) + OVERSCAN);
+      setRange((now) => (now.from === from && now.to === to ? now : { from, to }));
+    };
+    update();
+    scroller.addEventListener("scroll", update, { passive: true });
+    // The panel, or the nodes above, can change their size.
+    const observer = new ResizeObserver(update);
+    observer.observe(scroller);
+    if (scroller.firstElementChild) observer.observe(scroller.firstElementChild);
+    return () => {
+      scroller.removeEventListener("scroll", update);
+      observer.disconnect();
+    };
+  }, [long, objects.length]);
+  const from = long ? range.from : 0;
+  const drawn = long ? objects.slice(from, range.to) : objects;
+  return (
+    <div
+      ref={box}
+      role="group"
+      style={long ? { paddingTop: from * ROW_HEIGHT, paddingBottom: (objects.length - from - drawn.length) * ROW_HEIGHT } : undefined}
+    >
+      {drawn.map((object) => (
+        <ObjectRow key={`${object.kind}/${object.name}`} node={{ kind: "object", conn, database, object }} depth={depth} />
+      ))}
+    </div>
   );
 }
 

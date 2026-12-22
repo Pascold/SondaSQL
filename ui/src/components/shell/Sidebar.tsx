@@ -43,7 +43,7 @@ export function Sidebar({ onCollapse }: Props) {
           </Button>
         </div>
       ) : (
-        <div className="min-h-0 flex-1 overflow-auto">
+        <div className="min-h-0 flex-1 overflow-auto" data-tree-scroll>
           <ObjectTree />
         </div>
       )}
