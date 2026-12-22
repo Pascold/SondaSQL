@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
-use sondasql_core::design::{self, DesignProblem, TableDesign};
+use sondasql_core::design::{self, DesignProblem, ForeignKeyDesign, TableDesign};
 use sondasql_core::edit::Dialect;
 use sondasql_core::favorites::{Favorite, Favorites};
 use sondasql_core::maintenance::{Maintenance, MaintenanceKind};
@@ -14,6 +14,7 @@ use sondasql_core::paths::AppPaths;
 use sondasql_core::search::{self, SearchColumn, SearchOptions, TableSearch};
 use sondasql_core::sql::format;
 use sondasql_core::sql::templates::{self, Operation, QueryKind};
+use sondasql_core::sql::{in_comment, SqlSyntax};
 use sondasql_core::users::{self, Account, GrantScope, UserDesign, UserDialect, UserStatement};
 use sondasql_core::{ColumnInfo, ObjectKind};
 use tauri::State;
@@ -230,12 +231,23 @@ fn compare(
         skipped: Vec::new(),
     };
     let unreadable = || text("compare.unreadable", &[]);
+    // Foreign keys that go or change are dropped before anything else and
+    // made at the end, as the tables they point to have to be ready.
+    // SQLite needs neither and would copy the table each time.
+    let split = dialect.syntax() != SqlSyntax::Sqlite;
+    let (mut first, mut last) = (Vec::new(), Vec::new());
     for table in tables {
         let parse = |create: &str| dialect.parse_table(create);
+        let (mut before, mut after) = (Vec::new(), Vec::new());
         let statements = match (&table.source, &table.target) {
             (None, None) => continue,
-            (None, Some(_)) => {
+            (None, Some(target)) => {
                 if drop_extra {
+                    if let Some(old) = parse(target).filter(|_| split) {
+                        let mut bare = design::aligned(&old, &old);
+                        bare.foreign_keys.clear();
+                        before = dialect.table_statements(database, Some(&old), &bare);
+                    }
                     vec![format!(
                         "DROP TABLE {}",
                         dialect.qualify(database, &table.name)
@@ -274,17 +286,73 @@ fn compare(
                     }
                     None => design.name = table.name.clone(),
                 }
-                dialect.table_statements(database, original.as_ref(), &design)
+                if split {
+                    let kept = unchanged_keys(dialect, database, original.as_ref(), &design);
+                    let mut bare = design.clone();
+                    bare.foreign_keys.retain(|k| kept.contains(&k.name));
+                    let full = design::aligned(&design, &bare);
+                    after = dialect.table_statements(database, Some(&bare), &full);
+                    let old = original.map(|original| {
+                        let mut old = design::aligned(&original, &original);
+                        old.foreign_keys.retain(|k| kept.contains(&k.name));
+                        before = dialect.table_statements(database, Some(&original), &old);
+                        old
+                    });
+                    dialect.table_statements(database, old.as_ref(), &bare)
+                } else {
+                    dialect.table_statements(database, original.as_ref(), &design)
+                }
             }
         };
-        if statements.is_empty() {
+        if statements.is_empty() && before.is_empty() && after.is_empty() {
             result.same.push(table.name.clone());
-        } else {
-            result.statements.push(format!("-- {}", table.name));
-            result.statements.extend(statements);
+        }
+        let title = format!("-- {}", in_comment(&table.name));
+        for (list, statements) in [
+            (&mut first, before),
+            (&mut result.statements, statements),
+            (&mut last, after),
+        ] {
+            if !statements.is_empty() {
+                list.push(title.clone());
+                list.extend(statements);
+            }
         }
     }
+    first.append(&mut result.statements);
+    first.append(&mut last);
+    result.statements = first;
     result
+}
+
+/// The names of the foreign keys of `design` that `original` has too.
+fn unchanged_keys(
+    dialect: &dyn Dialect,
+    database: &str,
+    original: Option<&TableDesign>,
+    design: &TableDesign,
+) -> Vec<String> {
+    let Some(original) = original else {
+        return Vec::new();
+    };
+    let unchanged = |key: &&ForeignKeyDesign| {
+        let mut with = design::aligned(original, original);
+        let Some(old) = (with.foreign_keys.iter_mut())
+            .find(|k| k.original.is_some() && k.original == key.original)
+        else {
+            return false;
+        };
+        *old = (*key).clone();
+        dialect
+            .table_statements(database, Some(original), &with)
+            .is_empty()
+    };
+    design
+        .foreign_keys
+        .iter()
+        .filter(unchanged)
+        .map(|key| key.name.clone())
+        .collect()
 }
 
 /// The choices of the designer: data types, and the statements that list
@@ -615,5 +683,69 @@ mod tests {
             .statements
             .iter()
             .any(|s| s == "DROP TABLE `db`.`extra`"));
+    }
+
+    /// A foreign key needs its table as the source has it, and keeps the
+    /// one it points to from being changed or dropped.
+    #[test]
+    fn foreign_keys_go_first_and_come_last() {
+        for (driver, q) in [("mysql", '`'), ("postgres", '"')] {
+            let dialect = crate::drivers::registry().find(driver).unwrap().dialect();
+            let make = |name: &str, kind: &str, key: Option<(&str, &str)>| {
+                let mut inner = String::new();
+                let mut after = String::new();
+                if let Some((key, to)) = key {
+                    let key = format!(
+                        "CONSTRAINT {q}{key}{q} FOREIGN KEY ({q}id{q}) REFERENCES {q}{to}{q} ({q}id{q})"
+                    );
+                    if driver == "mysql" {
+                        inner = format!(",\n  {key}");
+                    } else {
+                        after = format!(";\nALTER TABLE {q}{name}{q} ADD {key};");
+                    }
+                }
+                Some(format!(
+                    "CREATE TABLE {q}{name}{q} (\n  {q}id{q} {kind} NOT NULL,\n  PRIMARY KEY ({q}id{q}){inner}\n){after}"
+                ))
+            };
+            let table =
+                |name: &str, source: Option<String>, target: Option<String>| ComparedTable {
+                    name: name.into(),
+                    source,
+                    target,
+                };
+            let tables = [
+                table("a", make("a", "bigint", Some(("ka", "b"))), None),
+                table("b", make("b", "bigint", None), None),
+                table(
+                    "c",
+                    make("c", "bigint", Some(("kc", "b"))),
+                    make("c", "integer", Some(("kc", "x"))),
+                ),
+                table(
+                    "d",
+                    make("d", "bigint", Some(("kd", "c"))),
+                    make("d", "bigint", Some(("kd", "c"))),
+                ),
+                table("x", None, make("x", "integer", None)),
+                table("y", None, make("y", "integer", Some(("ky", "x")))),
+            ];
+            let text = |key: &str, _: &[(&str, &str)]| key.to_owned();
+            let found = compare(dialect, "db", &tables, true, text);
+            assert_eq!(found.same, ["d"], "{driver}");
+            let at = |part: &[&str]| {
+                found
+                    .statements
+                    .iter()
+                    .position(|s| part.iter().all(|p| s.contains(p)))
+                    .unwrap_or_else(|| panic!("{driver} {part:?}: {:#?}", found.statements))
+            };
+            let made = at(&["CREATE TABLE", &format!("{q}b{q}")]);
+            assert!(at(&["ADD CONSTRAINT", "ka"]) > made, "{driver}");
+            assert!(at(&["ADD CONSTRAINT", "kc"]) > made, "{driver}");
+            let dropped = at(&["DROP TABLE", &format!("{q}x{q}")]);
+            assert!(at(&["DROP", "ALTER", "kc"]) < dropped, "{driver}");
+            assert!(at(&["DROP", "ALTER", "ky"]) < dropped, "{driver}");
+        }
     }
 }
