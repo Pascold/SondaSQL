@@ -65,6 +65,8 @@ struct Part {
     /// Start and line of a statement without its delimiter at the end.
     tail: Option<usize>,
     tail_line: usize,
+    /// Where a comment between statements starts that has no end yet.
+    comment: Option<usize>,
     /// The delimiter after the piece.
     delimiter: String,
     /// The piece ends in the rows of a `COPY … FROM STDIN`, from here on.
@@ -138,6 +140,7 @@ fn split_part(script: &str, delimiter: &str, syntax: SqlSyntax) -> Part {
             }));
         part.tail = rest.tail.map(|tail| at + tail);
         part.tail_line = line + rest.tail_line;
+        part.comment = rest.comment.map(|comment| at + comment);
         part.delimiter = rest.delimiter;
         part.copy = rest.copy.map(|copy| at + copy);
     }
@@ -295,6 +298,7 @@ fn split_tokens(script: &str, delimiter: &str, syntax: SqlSyntax) -> Part {
                             statements,
                             tail: None,
                             tail_line: 0,
+                            comment: None,
                             delimiter,
                             copy: Some(end),
                         };
@@ -321,10 +325,15 @@ fn split_tokens(script: &str, delimiter: &str, syntax: SqlSyntax) -> Part {
     }
     let tail = start.filter(|_| significant);
     let tail_line = tail.map_or(0, |begin| lines.line_at(script, begin));
+    let comment = tokens
+        .last()
+        .filter(|t| t.kind == TokenKind::Comment && script[t.start..].starts_with("/*"))
+        .map(|t| t.start);
     Part {
         statements,
         tail,
         tail_line,
+        comment,
         delimiter,
         copy: None,
     }
@@ -449,7 +458,8 @@ impl Splitter {
         }
         let part = split_part(&self.buffer[..upto], &self.delimiter, self.syntax);
         self.rows = part.copy.is_some();
-        let consumed = part.tail.unwrap_or(upto);
+        // The rest of an unfinished comment must not be read as statements.
+        let consumed = part.tail.or(part.comment).unwrap_or(upto);
         let line = self.line;
         self.skip(consumed);
         self.delimiter = part.delimiter;
@@ -785,5 +795,20 @@ mod tests {
         );
         assert_eq!(error_line("Table 'x' doesn't exist"), None);
         assert_eq!(error_line("... at line 0"), None);
+    }
+
+    #[test]
+    fn a_comment_across_two_pieces_is_not_run() {
+        let script = "SELECT 1;\n/* off:\nDROP TABLE a;\n /* DROP TABLE b;\n*/\nSELECT 2;\n/* open\nDROP c;\n";
+        for syntax in [SqlSyntax::MySql, SqlSyntax::Sqlite] {
+            for cut in 0..=script.len() {
+                let mut splitter = Splitter::new(syntax);
+                let mut found = splitter.push(&script[..cut]);
+                found.extend(splitter.push(&script[cut..]));
+                found.extend(splitter.finish());
+                let found: Vec<_> = found.iter().map(|s| (s.text.as_str(), s.line)).collect();
+                assert_eq!(found, [("SELECT 1", 0), ("SELECT 2", 5)], "{cut}");
+            }
+        }
     }
 }
