@@ -106,6 +106,10 @@ impl Dialect for MySqlDialect {
         literal(value)
     }
 
+    fn insert_defaults(&self) -> &'static str {
+        "() VALUES ()"
+    }
+
     fn single_row_suffix(&self) -> &'static str {
         " LIMIT 1"
     }

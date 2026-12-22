@@ -1146,3 +1146,22 @@ async fn hard_databases_come_back() {
     }
     assert!(wrong.is_empty(), "{}\n{script}", wrong.join("\n"));
 }
+
+/// A new row whose cells are all left to the database.
+#[tokio::test(flavor = "current_thread")]
+async fn rows_of_nothing_but_defaults() {
+    use sondasql_core::edit::{statement, RowEdit};
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = open(&dir).await;
+    run_script(
+        c.as_mut(),
+        "CREATE TABLE t (id INTEGER PRIMARY KEY, a INT DEFAULT 7)",
+    )
+    .await;
+    let row = RowEdit::Insert { values: Vec::new() };
+    c.execute(&statement(SqliteDriver.dialect(), "main", "t", &row), 0)
+        .await
+        .unwrap();
+    let all = rows(c.as_mut(), "SELECT id, a FROM t").await;
+    assert_eq!(all, [[Value::Int(1), Value::Int(7)]]);
+}

@@ -35,6 +35,12 @@ pub trait Dialect: Send + Sync {
         ""
     }
 
+    /// What follows the table in an `INSERT` of a row with nothing but
+    /// default values.
+    fn insert_defaults(&self) -> &'static str {
+        "DEFAULT VALUES"
+    }
+
     /// What follows the rows of an `INSERT` of `mode`, such as
     /// `ON CONFLICT DO NOTHING`.
     fn insert_suffix(&self, _mode: crate::csv_import::InsertMode) -> &'static str {
@@ -398,7 +404,7 @@ pub fn statement(dialect: &dyn Dialect, database: &str, table: &str, edit: &RowE
             )
         }
         RowEdit::Insert { values } if values.is_empty() => {
-            format!("INSERT INTO {target} () VALUES ()")
+            format!("INSERT INTO {target} {}", dialect.insert_defaults())
         }
         RowEdit::Insert { values } => {
             let columns: Vec<String> = values
@@ -1262,7 +1268,7 @@ mod tests {
         let defaults = RowEdit::Insert { values: vec![] };
         assert_eq!(
             statement(&Plain, "db", "t", &defaults),
-            "INSERT INTO \"db\".\"t\" () VALUES ()"
+            "INSERT INTO \"db\".\"t\" DEFAULT VALUES"
         );
         let delete = RowEdit::Delete {
             key: vec![("id".into(), Value::Null)],
