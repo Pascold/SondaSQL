@@ -436,6 +436,8 @@ header = "Column names in the first line"
 null_word = "Write NULL as the word NULL (otherwise as an empty field)"
 bom = "For Excel (UTF-8 with BOM)"
 bom_hint = "Excel needs this mark to read accented letters in a CSV file correctly."
+formulas = "Protect against formulas"
+formulas_hint = "Texts that start with =, +, - or @ get an apostrophe in front, so that Excel does not run them. The file then no longer holds exactly what the database does."
 hint_json = "An array with one object per row; numbers stay numbers, binary values are hex and NULL is null."
 hint_markdown = "A table for README files, issues and chats; line breaks become <br>."
 table = "Table"
@@ -522,7 +524,7 @@ done = "Exported {objects} {objects:object|objects} and {rows} {rows:row|rows} t
 cancelled = "The export was cancelled; no file was kept."
 failed = "The export failed: {error}"
 nothing = "Choose at least one table or view."
-csv_hint = "Uses the CSV settings of the result export: delimiter, header and NULL text."
+csv_hint = "Uses the CSV settings of the result export: delimiter, header, NULL text, BOM and protection against formulas."
 
 [file]
 open_menu = "Open SQL file…"

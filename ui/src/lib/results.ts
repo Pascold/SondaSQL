@@ -131,6 +131,8 @@ export interface CsvOptions {
   /** Text for NULL; empty writes an empty field. */
   null: string;
   bom: boolean;
+  /** Writes `'` before texts a spreadsheet would run as a formula. */
+  guardFormulas: boolean;
 }
 
 export interface ExportOptions {
@@ -142,7 +144,7 @@ export interface ExportOptions {
 
 export const DEFAULT_EXPORT_OPTIONS: ExportOptions = {
   format: "csv",
-  csv: { delimiter: ",", header: true, null: "", bom: false },
+  csv: { delimiter: ",", header: true, null: "", bom: false, guardFormulas: false },
   rowsPerInsert: 100,
   withDatabase: true,
 };

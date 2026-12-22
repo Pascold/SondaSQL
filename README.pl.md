@@ -136,8 +136,9 @@ oglądasz jej dane albo piszesz SQL i go uruchamiasz.
   szesnastkowo; zapis wartości do pliku, a w karcie Dane jej edycja i
   wczytanie z pliku.
 - **Eksport**: wiersze karty Dane albo wynik zapytania do CSV (przecinek,
-  średnik albo tabulator, opcjonalnie z BOM dla Excela), poleceń SQL
-  `INSERT`, JSON albo tabeli Markdown, do pliku albo do schowka.
+  średnik albo tabulator, opcjonalnie z BOM dla Excela i zabezpieczeniem
+  przed formułami), poleceń SQL `INSERT`, JSON albo tabeli Markdown, do
+  pliku albo do schowka.
 - **Operacje z drzewa**: nowa baza, usunięcie bazy; zmiana nazwy,
   duplikowanie (z wierszami albo bez), opróżnienie albo usunięcie tabeli;
   usunięcie widoku, procedury, wyzwalacza albo zdarzenia. Polecenie jest najpierw

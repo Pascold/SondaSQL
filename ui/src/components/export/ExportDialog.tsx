@@ -128,6 +128,13 @@ export function ExportDialog() {
                   label={t("export.bom")}
                   hint={t("export.bom_hint")}
                 />
+                <Check
+                  id="export-formulas"
+                  checked={options.csv.guardFormulas}
+                  onChange={(guardFormulas) => changeCsv({ guardFormulas })}
+                  label={t("export.formulas")}
+                  hint={t("export.formulas_hint")}
+                />
               </div>
             </>
           ) : options.format === "json" || options.format === "markdown" ? (

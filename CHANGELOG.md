@@ -15,6 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A question before `UPDATE` and `DELETE` without `WHERE`**: a statement
   that would change every row of a table runs only after a yes. The
   settings can switch it off.
+- **Protect against formulas** in the CSV export, off by default: texts
+  that start with `=`, `+`, `-` or `@` get an apostrophe in front, so that
+  Excel does not run them.
 - **A warning about uneven rows of a CSV file**: the import window says how
   many rows have too few or too many fields and on which lines they are,
   before and after the import.

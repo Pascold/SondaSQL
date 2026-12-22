@@ -1239,6 +1239,7 @@ mod tests {
             table: "a".into(),
             options: CsvOptions {
                 bom: true,
+                guard_formulas: true,
                 ..CsvOptions::default()
             },
         };

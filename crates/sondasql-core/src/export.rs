@@ -14,6 +14,9 @@ pub struct CsvOptions {
     /// Starts the file with a UTF-8 byte order mark, which Excel needs to
     /// read accented letters correctly.
     pub bom: bool,
+    /// Writes `'` before texts that a spreadsheet would run as a formula
+    /// (see [`is_formula`]). They no longer come back as they were.
+    pub guard_formulas: bool,
 }
 
 impl Default for CsvOptions {
@@ -23,8 +26,19 @@ impl Default for CsvOptions {
             header: true,
             null: String::new(),
             bom: false,
+            guard_formulas: false,
         }
     }
+}
+
+/// Whether Excel and other spreadsheets may take `text` for a formula when
+/// they open a CSV file. Quotes around the field do not stop them; a plain
+/// number such as `-5` is no formula.
+fn is_formula(text: &str) -> bool {
+    let number = || {
+        text.parse::<f64>().is_ok_and(f64::is_finite) && text.contains(|c: char| c.is_ascii_digit())
+    };
+    text.starts_with(['=', '+', '-', '@', '\t', '\r', '\n', '＝', '＋', '－', '＠']) && !number()
 }
 
 /// `result` as CSV (RFC 4180): fields with the delimiter, a quote or a line
@@ -42,9 +56,16 @@ pub fn csv(result: &ResultSet, options: &CsvOptions) -> String {
             value.to_owned()
         }
     };
+    let text_field = |value: &str| -> String {
+        if options.guard_formulas && is_formula(value) {
+            field(&format!("'{value}"))
+        } else {
+            field(value)
+        }
+    };
     let delimiter = options.delimiter.to_string();
     if options.header {
-        let names: Vec<String> = result.columns.iter().map(|c| field(&c.name)).collect();
+        let names: Vec<String> = result.columns.iter().map(|c| text_field(&c.name)).collect();
         text.push_str(&names.join(&delimiter));
         text.push_str("\r\n");
     }
@@ -53,6 +74,7 @@ pub fn csv(result: &ResultSet, options: &CsvOptions) -> String {
             .iter()
             .map(|value| match value {
                 Value::Null => options.null.clone(),
+                Value::Text(value) => text_field(value),
                 other => field(&other.to_text()),
             })
             .collect();
@@ -401,10 +423,79 @@ mod tests {
             header: false,
             null: "NULL".into(),
             bom: true,
+            ..CsvOptions::default()
         };
         assert_eq!(
             csv(&result(), &options),
             "\u{FEFF}1;\"Zoë said \"\"hi\"\"\"\r\n2;NULL\r\n3;\"two\nlines;x\"\r\n"
+        );
+    }
+
+    #[test]
+    fn formulas_become_text_when_asked() {
+        let texts = |texts: &[&str]| ResultSet {
+            columns: vec![Column {
+                name: "=name".into(),
+                type_name: "TEXT".into(),
+                source: None,
+            }],
+            rows: texts
+                .iter()
+                .map(|t| vec![Value::Text(t.to_string())])
+                .collect(),
+        };
+        let guard = CsvOptions {
+            guard_formulas: true,
+            ..CsvOptions::default()
+        };
+        let lines = |values: &[&str], options| -> Vec<String> {
+            let text = csv(&texts(values), options);
+            text.split("\r\n").map(str::to_owned).collect()
+        };
+        assert_eq!(
+            lines(
+                &[
+                    "=1+1",
+                    "=A1,\"x\"",
+                    "@SUM(A1)",
+                    "+1+1",
+                    "-1+1",
+                    "\t=1",
+                    "-inf"
+                ],
+                &guard
+            ),
+            [
+                "'=name",
+                "'=1+1",
+                "\"'=A1,\"\"x\"\"\"",
+                "'@SUM(A1)",
+                "'+1+1",
+                "'-1+1",
+                "'\t=1",
+                "'-inf",
+                ""
+            ]
+        );
+        // Numbers and other texts stay, and so does all without the option.
+        assert_eq!(
+            lines(&["-5", "+4.5e3", "a=1", "'=1", " =1"], &guard),
+            ["'=name", "-5", "+4.5e3", "a=1", "'=1", " =1", ""]
+        );
+        assert_eq!(
+            lines(&["=1+1"], &CsvOptions::default()),
+            ["=name", "=1+1", ""]
+        );
+        let mut others = texts(&[]);
+        others.rows = vec![
+            vec![Value::Int(-5)],
+            vec![Value::Decimal("-0.50".into())],
+            vec![Value::Time("-01:00:00".into())],
+            vec![Value::Null],
+        ];
+        assert_eq!(
+            csv(&others, &guard),
+            "'=name\r\n-5\r\n-0.50\r\n-01:00:00\r\n\"\"\r\n"
         );
     }
 

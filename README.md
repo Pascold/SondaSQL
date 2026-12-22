@@ -140,8 +140,9 @@ and run it.
   whole, JSON formatted and checked, binary values in hex; save a value to
   a file, and in the Data tab edit it or load it from a file.
 - **Export**: the rows of the Data tab or a query result to CSV (comma,
-  semicolon or tab, optionally with a BOM for Excel), SQL `INSERT`
-  statements, JSON or a Markdown table, as a file or to the clipboard.
+  semicolon or tab, optionally with a BOM for Excel and protected against
+  formulas), SQL `INSERT` statements, JSON or a Markdown table, as a file
+  or to the clipboard.
 - **Operations from the tree**: new database, drop a database; rename,
   duplicate (with or without its rows), empty or drop a table; drop a view,
   routine, trigger or event. The statement is shown first, and what deletes data
