@@ -2444,3 +2444,65 @@ async fn index_columns_are_names_not_sql() {
     assert_eq!(indexes[1].columns, ["Id DESC", "lower(v)"]);
     run_script(c.as_mut(), &format!("DROP SCHEMA {name} CASCADE")).await;
 }
+
+/// Rows written as CSV and read into an empty table are the same rows.
+#[tokio::test]
+#[ignore = "needs the DBDock PostgreSQL database"]
+async fn csv_goes_out_and_in() {
+    use sondasql_core::csv_import::{self, CsvFormat, CsvImport, Encoding, InsertMode};
+    use sondasql_core::export::{csv, CsvOptions};
+    let (_, mut c) = connect().await;
+    let name = "sondasql_test_csv";
+    schema(
+        c.as_mut(),
+        name,
+        r#"CREATE TABLE "From" (id int PRIMARY KEY, b bytea, bits bit(4), t text, f float8, ts timestamptz,
+             a text[], j jsonb, i interval, ok boolean, n numeric);
+           CREATE TABLE "To" (LIKE "From" INCLUDING ALL);
+           INSERT INTO "From" VALUES
+             (1, '\x00ff27', '0101', E'a\r\n"b", c\\d', 0.1, '2024-02-29 01:02:03.000004+02', '{a,"b,c",NULL}', '{"a": "ż"}', '1 mon -3 days 04:05:06', true, 1.50),
+             (2, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL),
+             (3, '', '1111', '', 'NaN', 'infinity', '{}', '[]', '0', false, -0.0001)"#,
+    )
+    .await;
+    let outcomes = c.execute(r#"SELECT * FROM "From" ORDER BY id"#, 100).await;
+    let Some(QueryOutcome::Rows { rows: all, .. }) = outcomes.unwrap().pop() else {
+        panic!("no rows");
+    };
+    let text = csv(
+        &all,
+        &CsvOptions {
+            null: r"\N".into(),
+            ..CsvOptions::default()
+        },
+    );
+    let total = text.len() as u64;
+    let summary = csv_import::run(
+        c.as_mut(),
+        PostgresDriver.dialect(),
+        sondasql_core::import::Source::new(std::io::Cursor::new(text.into_bytes()), total),
+        &CsvImport {
+            format: CsvFormat {
+                delimiter: ',',
+                quote: Some('"'),
+                header: true,
+                encoding: Encoding::Utf8,
+            },
+            database: namespace("testdb", name),
+            table: "To".into(),
+            columns: all.columns.iter().map(|c| Some(c.name.clone())).collect(),
+            empty_as_null: false,
+            null_text: r"\N".into(),
+            mode: InsertMode::Insert,
+            stop_on_error: true,
+        },
+        &mut |_| {},
+        &AtomicBool::new(false),
+    )
+    .await
+    .unwrap();
+    assert_eq!(summary.rows, 3);
+    let back = rows(c.as_mut(), r#"SELECT * FROM "To" ORDER BY id"#).await;
+    assert_eq!(back, all.rows);
+    run_script(c.as_mut(), &format!("DROP SCHEMA {name} CASCADE")).await;
+}

@@ -660,7 +660,9 @@ pub fn edit_preview(
             message: format!("unknown database type {driver}"),
         })?;
     store
-        .with_kept(id, |kept| kept.edits.row_edits(&kept.rows, &key))
+        .with_kept(id, |kept| {
+            kept.edits.row_edits(&kept.rows, &key, driver.dialect())
+        })
         .map_err(|message| PreviewError::Failed { message })?
         .map_err(|column| PreviewError::KeyMissing { column })
         .map(|edits| {
@@ -694,7 +696,7 @@ pub fn edit_save(
         .ok_or_else(|| format!("unknown database type {driver}"))?
         .dialect();
     let (edits, checks) = store.with_kept(id, |kept| {
-        let edits = kept.edits.row_edits(&kept.rows, &key);
+        let edits = kept.edits.row_edits(&kept.rows, &key, dialect);
         let checks = kept
             .edits
             .checks(&kept.rows, &key, &kept.unsure, dialect, &database, &table);

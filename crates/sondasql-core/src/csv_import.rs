@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::edit::Dialect;
 use crate::import::{self, ImportError, ImportIssue, ImportProgress, ImportSummary, Source};
-use crate::{Connection, Value};
+use crate::{ColumnInfo, Connection, Value};
 
 /// Bytes read from the file at once.
 const CHUNK: usize = 1024 * 1024;
@@ -342,6 +342,9 @@ struct Parser {
     in_quotes: bool,
     /// A quote just ended a quoted part: a second one is a quote in it.
     after_quote: bool,
+    /// The record has a field in quotes: `""` alone is one, a blank line is
+    /// none.
+    quoted: bool,
     /// The last character was `\r`: a `\n` after it ends no new line.
     after_cr: bool,
     line: usize,
@@ -357,6 +360,7 @@ impl Parser {
             fields: Vec::new(),
             in_quotes: false,
             after_quote: false,
+            quoted: false,
             after_cr: false,
             line: 1,
             record_line: 1,
@@ -372,7 +376,8 @@ impl Parser {
         self.fields.push(std::mem::take(&mut self.field));
         let fields = std::mem::take(&mut self.fields);
         // Blank lines are no records.
-        if !(fields.len() == 1 && fields[0].is_empty()) {
+        let quoted = std::mem::take(&mut self.quoted);
+        if quoted || !(fields.len() == 1 && fields[0].is_empty()) {
             records.push(Record {
                 line: self.record_line,
                 fields,
@@ -414,6 +419,7 @@ impl Parser {
                 self.record_line = self.line;
             } else if Some(c) == self.quote && self.field.is_empty() {
                 self.in_quotes = true;
+                self.quoted = true;
             } else {
                 self.field.push(c);
             }
@@ -424,7 +430,7 @@ impl Parser {
     /// The record the file ends with, without a line break after it.
     fn finish(&mut self) -> Option<Record> {
         let mut records = Vec::new();
-        if !self.field.is_empty() || !self.fields.is_empty() || self.in_quotes {
+        if !self.field.is_empty() || !self.fields.is_empty() || self.quoted {
             self.in_quotes = false;
             self.end_record(&mut records);
         }
@@ -554,6 +560,8 @@ struct Batch<'a> {
     end: &'static str,
     /// Positions of the imported file columns.
     positions: Vec<usize>,
+    /// The types of the table columns they go to, as far as known.
+    types: Vec<String>,
     sql: String,
     rows: u64,
     /// Line of the first row in `sql`.
@@ -561,11 +569,20 @@ struct Batch<'a> {
 }
 
 impl<'a> Batch<'a> {
-    fn new(dialect: &'a dyn Dialect, plan: &'a CsvImport) -> Result<Self, String> {
+    fn new(
+        dialect: &'a dyn Dialect,
+        plan: &'a CsvImport,
+        columns: &[ColumnInfo],
+    ) -> Result<Self, String> {
         let prefix = dialect
             .insert_prefix(plan.mode)
             .ok_or("the database does not support this kind of insert")?;
         let q = |name: &str| dialect.quote_identifier(name);
+        let type_of = |name: &String| {
+            let column = columns.iter().find(|c| &c.name == name);
+            column.map(|c| c.data_type.clone()).unwrap_or_default()
+        };
+        let types = plan.columns.iter().flatten().map(type_of).collect();
         let (positions, names): (Vec<usize>, Vec<String>) = plan
             .columns
             .iter()
@@ -585,6 +602,7 @@ impl<'a> Batch<'a> {
                 dialect.insert_overriding()
             ),
             positions,
+            types,
             end: dialect.insert_suffix(plan.mode),
             sql: String::new(),
             rows: 0,
@@ -592,14 +610,15 @@ impl<'a> Batch<'a> {
         })
     }
 
-    fn value(&self, field: Option<&String>) -> String {
+    fn value(&self, field: Option<&String>, data_type: &str) -> String {
         let field = field.map_or("", String::as_str);
         let null = (field.is_empty() && self.plan.empty_as_null)
             || (!self.plan.null_text.is_empty() && field == self.plan.null_text);
         if null {
             self.dialect.literal(&Value::Null)
         } else {
-            self.dialect.literal(&Value::Text(field.to_owned()))
+            let value = self.dialect.typed_value(data_type, field.to_owned());
+            self.dialect.literal(&value)
         }
     }
 
@@ -615,7 +634,7 @@ impl<'a> Batch<'a> {
             if n > 0 {
                 self.sql.push_str(", ");
             }
-            let value = self.value(record.fields.get(at));
+            let value = self.value(record.fields.get(at), &self.types[n]);
             self.sql.push_str(&value);
         }
         self.sql.push(')');
@@ -646,7 +665,12 @@ pub async fn run(
             message,
         })
     };
-    let mut batch = Batch::new(dialect, plan).map_err(failed)?;
+    // Without the types every field goes to the server as text.
+    let columns = connection
+        .table_columns(&plan.database, &plan.table)
+        .await
+        .unwrap_or_default();
+    let mut batch = Batch::new(dialect, plan, &columns).map_err(failed)?;
     let mut state = ImportProgress {
         total: source.total,
         ..ImportProgress::default()
@@ -669,6 +693,14 @@ pub async fn run(
         let text = decoder.decode(&buffer[..read], read == 0).map_err(failed)?;
         let mut records = parser.push(&text);
         if read == 0 {
+            // What follows a stray quote would become one long field.
+            if parser.in_quotes {
+                return Err(ImportError::Failed(ImportIssue {
+                    line: Some(parser.record_line),
+                    statement: None,
+                    message: "the file ends inside a quoted field of this row".into(),
+                }));
+            }
             records.extend(parser.finish());
         }
         state.bytes = source.read.load(Ordering::Relaxed).min(state.total);
@@ -784,6 +816,11 @@ mod tests {
                 &["3", "two\nlines"],
                 &["4", ""],
             ])
+        );
+        // A blank line is no record, an empty field in quotes is one.
+        assert_eq!(
+            parse("a\n\n\"\"\n\"\"", &format),
+            rows(&[&["a"], &[""], &[""]])
         );
         // Lines are counted also inside quoted fields.
         let mut parser = Parser::new(&format);
@@ -925,7 +962,7 @@ mod tests {
             mode: InsertMode::Insert,
             stop_on_error: true,
         };
-        let mut batch = Batch::new(&TestDialect, &plan).unwrap();
+        let mut batch = Batch::new(&TestDialect, &plan, &[]).unwrap();
         let record = |line, fields: &[&str]| Record {
             line,
             fields: fields.iter().map(|f| f.to_string()).collect(),
@@ -945,13 +982,13 @@ mod tests {
             ..plan.clone()
         };
         assert!(
-            Batch::new(&TestDialect, &ignore).is_err(),
+            Batch::new(&TestDialect, &ignore, &[]).is_err(),
             "not every database has it"
         );
         let nothing = CsvImport {
             columns: vec![None, None],
             ..plan
         };
-        assert!(Batch::new(&TestDialect, &nothing).is_err());
+        assert!(Batch::new(&TestDialect, &nothing, &[]).is_err());
     }
 }

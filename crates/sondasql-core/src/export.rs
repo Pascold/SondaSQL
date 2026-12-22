@@ -56,7 +56,9 @@ pub fn csv(result: &ResultSet, options: &CsvOptions) -> String {
                 other => field(&other.to_text()),
             })
             .collect();
-        text.push_str(&fields.join(&delimiter));
+        let line = fields.join(&delimiter);
+        // A blank line would be no row.
+        text.push_str(if line.is_empty() { "\"\"" } else { &line });
         text.push_str("\r\n");
     }
     text
@@ -330,7 +332,8 @@ mod tests {
         };
         let render = |options: &ExportOptions| render(&result, options, &Plain, Some("db"), "t ");
         let mut options = ExportOptions::default();
-        assert_eq!(render(&options), "id\r\n1\r\n\r\n");
+        // Not a blank line, which is no row to whoever reads the file.
+        assert_eq!(render(&options), "id\r\n1\r\n\"\"\r\n");
         options.format = Format::Sql;
         assert_eq!(
             render(&options),

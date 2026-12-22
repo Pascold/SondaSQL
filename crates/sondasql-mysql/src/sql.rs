@@ -1,7 +1,7 @@
 //! SQL text for MariaDB and MySQL.
 
 use sondasql_core::csv_import::InsertMode;
-use sondasql_core::edit::Dialect;
+use sondasql_core::edit::{is_binary_type, typed_bytes, Dialect};
 use sondasql_core::maintenance::{Maintenance, MaintenanceKind};
 use sondasql_core::objects::{ObjectDesign, ObjectStatements};
 use sondasql_core::search::{like_pattern, SearchMatch};
@@ -104,6 +104,16 @@ impl Dialect for MySqlDialect {
 
     fn literal(&self, value: &Value) -> String {
         literal(value)
+    }
+
+    /// A BIT shows as its number. As text, `'5'` would be the bits of the
+    /// character.
+    fn typed_value(&self, type_name: &str, text: String) -> Value {
+        let name = type_name.split('(').next().unwrap_or_default().trim();
+        match text.parse::<u64>() {
+            Ok(number) if name.eq_ignore_ascii_case("BIT") => Value::UInt(number),
+            _ => typed_bytes(is_binary_type(name), text),
+        }
     }
 
     fn insert_defaults(&self) -> &'static str {
@@ -387,6 +397,18 @@ mod tests {
     use sondasql_core::SortOrder;
 
     use super::*;
+
+    #[test]
+    fn typed_text_becomes_the_value_of_its_column() {
+        let typed = |type_name: &str, text: &str| MySqlDialect.typed_value(type_name, text.into());
+        assert_eq!(typed("BIT", "5"), Value::UInt(5));
+        assert_eq!(typed("bit(8)", "5"), Value::UInt(5));
+        assert_eq!(typed("BIT", "0x05"), Value::Bytes(vec![5]));
+        assert_eq!(typed("varbinary(9)", "0x05"), Value::Bytes(vec![5]));
+        assert_eq!(typed("BLOB", "5"), Value::Text("5".into()));
+        assert_eq!(typed("INT", "5"), Value::Text("5".into()));
+        assert_eq!(typed("TEXT", "0x05"), Value::Text("0x05".into()));
+    }
 
     #[test]
     fn statements_that_set_autocommit() {

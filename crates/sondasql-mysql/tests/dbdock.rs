@@ -3110,7 +3110,7 @@ fn saves_edits_with_care(engine: &str) {
             request: 2,
             database: None,
             statements: edits
-                .row_edits(rows, &key)
+                .row_edits(rows, &key, MySqlDriver.dialect())
                 .unwrap()
                 .iter()
                 .map(|edit| statement(dialect, &db, table, edit))
@@ -3171,7 +3171,7 @@ fn saves_edits_with_care(engine: &str) {
                 dialect,
                 &db,
                 table,
-                &edits.row_edits(rows, &key).unwrap()[0],
+                &edits.row_edits(rows, &key, MySqlDriver.dialect()).unwrap()[0],
             )],
             checks: edits.checks(rows, &key, &BTreeSet::new(), dialect, &db, table),
         });
@@ -3849,4 +3849,115 @@ async fn mariadb_saving_keeps_objects_safe() {
 #[ignore = "needs the DBDock MySQL database"]
 async fn mysql_saving_keeps_objects_safe() {
     saving_keeps_objects_safe("mysql").await;
+}
+
+/// Rows written as CSV and read into an empty table are the same rows:
+/// bytes, bits, line breaks, quotes and rows with nothing in them.
+async fn csv_goes_out_and_in(engine: &str) {
+    use sondasql_core::csv_import::{self, CsvFormat, CsvImport, Encoding, InsertMode};
+    use sondasql_core::export::{csv, CsvOptions};
+    use sondasql_core::import::{ImportError, Source};
+    use std::sync::atomic::AtomicBool;
+
+    let target = target(engine);
+    let mut c = MySqlDriver
+        .connect(&params(&target, TlsMode::Disabled))
+        .await
+        .unwrap();
+    async fn import(
+        c: &mut dyn sondasql_core::Connection,
+        database: &str,
+        table: &str,
+        columns: &[&str],
+        text: String,
+    ) -> Result<u64, ImportError> {
+        let total = text.len() as u64;
+        let plan = CsvImport {
+            format: CsvFormat {
+                delimiter: ',',
+                quote: Some('"'),
+                header: true,
+                encoding: Encoding::Utf8,
+            },
+            database: database.into(),
+            table: table.into(),
+            columns: columns.iter().map(|c| Some(c.to_string())).collect(),
+            empty_as_null: false,
+            null_text: r"\N".into(),
+            mode: InsertMode::Insert,
+            stop_on_error: true,
+        };
+        csv_import::run(
+            c,
+            MySqlDriver.dialect(),
+            Source::new(std::io::Cursor::new(text.into_bytes()), total),
+            &plan,
+            &mut |_| {},
+            &AtomicBool::new(false),
+        )
+        .await
+        .map(|summary| summary.rows)
+    }
+    run_all(
+        c.as_mut(),
+        &[
+            "DROP TABLE IF EXISTS csv_from, csv_to, csv_one".into(),
+            "CREATE TABLE csv_from (id INT PRIMARY KEY, b LONGBLOB, v VARBINARY(9), bits BIT(12), \
+             t TEXT, f DOUBLE, d DATETIME(6), n DECIMAL(30,10)) DEFAULT CHARSET = utf8mb4"
+                .into(),
+            "CREATE TABLE csv_to LIKE csv_from".into(),
+            "CREATE TABLE csv_one (t TEXT) DEFAULT CHARSET = utf8mb4".into(),
+            "INSERT INTO csv_from VALUES (1, X'00FF27', X'', 5, 'a\\r\\n\"b\", c', 0.1, \
+             '2024-02-29 01:02:03.000004', 12345678901234567890.0123456789), \
+             (2, NULL, NULL, NULL, NULL, NULL, NULL, NULL), \
+             (3, '0xZZ', '5', b'111111111111', '😀 żółć 0x41', -1e300, NULL, 0), \
+             (4, '', '', 0, '', 0, NULL, -1)"
+                .into(),
+        ],
+    )
+    .await;
+    let options = CsvOptions {
+        null: r"\N".into(),
+        ..CsvOptions::default()
+    };
+    let outcomes = c.execute("SELECT * FROM csv_from ORDER BY id", 100).await;
+    let Some(sondasql_core::QueryOutcome::Rows { rows, .. }) = outcomes.unwrap().pop() else {
+        panic!("no rows");
+    };
+    let names: Vec<&str> = rows.columns.iter().map(|c| c.name.as_str()).collect();
+    let db = target.database.as_str();
+    let count = import(c.as_mut(), db, "csv_to", &names, csv(&rows, &options)).await;
+    assert_eq!(count.unwrap(), 4);
+    let back = rows_of(c.as_mut(), "SELECT * FROM csv_to ORDER BY id").await;
+    assert_eq!(back, rows.rows);
+
+    // One column: an empty text is a row too.
+    let count = import(
+        c.as_mut(),
+        db,
+        "csv_one",
+        &["t"],
+        "t\r\n\"\"\r\nx\r\n".into(),
+    )
+    .await;
+    assert_eq!(count.unwrap(), 2);
+    // A stray quote takes the rest of the file: that is no row.
+    let error = import(c.as_mut(), db, "csv_one", &["t"], "t\na\n\"b\nc\n".into()).await;
+    let ImportError::Failed(issue) = error.unwrap_err() else {
+        panic!("cancelled");
+    };
+    assert_eq!(issue.line, Some(3));
+    run_all(c.as_mut(), &["DROP TABLE csv_from, csv_to, csv_one".into()]).await;
+}
+
+#[tokio::test]
+#[ignore = "needs the DBDock MariaDB database"]
+async fn mariadb_csv_goes_out_and_in() {
+    csv_goes_out_and_in("mariadb").await;
+}
+
+#[tokio::test]
+#[ignore = "needs the DBDock MySQL database"]
+async fn mysql_csv_goes_out_and_in() {
+    csv_goes_out_and_in("mysql").await;
 }

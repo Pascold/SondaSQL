@@ -148,6 +148,13 @@ USE {name};
         self.quote_identifier(name)
     }
 
+    /// The value `text` stands for in a column of `type_name`: bytes as this
+    /// program writes them (`0x…`) in a binary column, else the text, which
+    /// the server converts.
+    fn typed_value(&self, type_name: &str, text: String) -> Value {
+        typed_bytes(is_binary_type(type_name), text)
+    }
+
     /// The `CREATE` statement of a procedure or function as the database's
     /// client reads it in a script.
     fn routine_in_script(&self, create: &str) -> String {
@@ -594,13 +601,7 @@ impl Edits {
                 result.rows.get(row).and_then(|r| r.get(column)),
                 Some(Value::Bytes(_))
             );
-        if binary {
-            let hex = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X"));
-            if let Some(bytes) = hex.and_then(|hex| crate::from_hex(hex).ok()) {
-                return Value::Bytes(bytes);
-            }
-        }
-        Value::Text(text)
+        typed_bytes(binary, text)
     }
 
     /// Sets a cell: `None` is DEFAULT for a new row and the loaded value
@@ -631,7 +632,18 @@ impl Edits {
     /// The pending changes as row edits: deletions first (so a new row may
     /// reuse a deleted key), then updates, then new rows. Fails with the
     /// name of a key column that is not in the result.
-    pub fn row_edits(&self, result: &ResultSet, key: &[String]) -> Result<Vec<RowEdit>, String> {
+    pub fn row_edits(
+        &self,
+        result: &ResultSet,
+        key: &[String],
+        dialect: &dyn Dialect,
+    ) -> Result<Vec<RowEdit>, String> {
+        let typed = |column: usize, value: &Value| match value {
+            Value::Text(text) => {
+                dialect.typed_value(&result.columns[column].type_name, text.clone())
+            }
+            other => other.clone(),
+        };
         let columns: Vec<&str> = result.columns.iter().map(|c| c.name.as_str()).collect();
         let key_indexes: Vec<usize> = key
             .iter()
@@ -659,7 +671,7 @@ impl Edits {
                 updates
                     .entry(row)
                     .or_default()
-                    .push((columns[column].to_owned(), value.clone()));
+                    .push((columns[column].to_owned(), typed(column, value)));
             }
         }
         for (row, set) in updates {
@@ -672,7 +684,7 @@ impl Edits {
             let values = cells
                 .iter()
                 .enumerate()
-                .filter_map(|(i, cell)| cell.clone().map(|v| (columns[i].to_owned(), v)))
+                .filter_map(|(i, cell)| cell.as_ref().map(|v| (columns[i].to_owned(), typed(i, v))))
                 .collect();
             edits.push(RowEdit::Insert { values });
         }
@@ -768,11 +780,31 @@ impl Edits {
 /// Longest byte string that can be edited as hex in a cell.
 const MAX_TYPED_BYTES: usize = 64 * 1024;
 
-/// Types whose values are bytes, as drivers name them.
+/// Types whose values are bytes, as drivers and servers name them:
+/// `BLOB`, `varbinary(16)`.
 pub fn is_binary_type(type_name: &str) -> bool {
-    ["BINARY", "VARBINARY", "BLOB", "BIT"]
-        .iter()
-        .any(|t| type_name.eq_ignore_ascii_case(t))
+    let name = type_name.split('(').next().unwrap_or_default().trim();
+    [
+        "BINARY",
+        "VARBINARY",
+        "BLOB",
+        "TINYBLOB",
+        "MEDIUMBLOB",
+        "LONGBLOB",
+        "BYTEA",
+        "BIT",
+    ]
+    .iter()
+    .any(|t| name.eq_ignore_ascii_case(t))
+}
+
+/// The bytes `0x…` hex spells for a `binary` column, else the text.
+pub fn typed_bytes(binary: bool, text: String) -> Value {
+    let hex = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X"));
+    match hex.filter(|_| binary).map(crate::from_hex) {
+        Some(Ok(bytes)) => Value::Bytes(bytes),
+        _ => Value::Text(text),
+    }
 }
 
 /// Typed text equals a loaded value when it reads the same; NULL only
@@ -896,7 +928,7 @@ pub fn add_condition(filter: &str, condition: &str) -> String {
 mod filter_tests {
     use super::*;
 
-    struct Quoting;
+    pub(super) struct Quoting;
     impl Dialect for Quoting {
         fn quote_identifier(&self, name: &str) -> String {
             format!("`{name}`")
@@ -1112,7 +1144,9 @@ mod tests {
         edits.set(&result, 2, 1, Some(Value::Text("c".into())));
         let key = vec!["id".to_owned()];
         assert_eq!(
-            edits.row_edits(&result, &key).unwrap(),
+            edits
+                .row_edits(&result, &key, &super::filter_tests::Quoting)
+                .unwrap(),
             vec![
                 RowEdit::Delete {
                     key: vec![("id".into(), Value::Int(2))]
@@ -1127,7 +1161,9 @@ mod tests {
             ]
         );
         assert_eq!(
-            edits.row_edits(&result, &["nope".to_owned()]).unwrap_err(),
+            edits
+                .row_edits(&result, &["nope".to_owned()], &super::filter_tests::Quoting)
+                .unwrap_err(),
             "nope"
         );
     }
