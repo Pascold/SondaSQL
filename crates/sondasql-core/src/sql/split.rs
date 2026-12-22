@@ -3,7 +3,7 @@
 //! strings, quoted names or comments. PostgreSQL bodies in `$$` and the
 //! `BEGIN … END` of SQLite triggers stay whole too.
 
-use super::tokens::{tokenize_with, TokenKind};
+use super::tokens::{is_executable_comment, tokenize_with, TokenKind};
 use super::SqlSyntax;
 
 /// One statement of a script.
@@ -51,10 +51,13 @@ struct Part {
 }
 
 /// Words a statement starts with, to know a SQLite trigger, whose body
-/// has semicolons inside `BEGIN … END`.
+/// has semicolons inside `BEGIN … END`, and a PostgreSQL function with a
+/// `BEGIN ATOMIC … END` body.
 #[derive(Default)]
 struct Block {
     words: Vec<String>,
+    /// The last word was `BEGIN`.
+    begin: bool,
     depth: usize,
 }
 
@@ -64,13 +67,28 @@ impl Block {
         if self.words.len() < 4 {
             self.words.push(word.clone());
         }
-        if self.is_trigger() {
+        if self.is_function() {
+            match word.as_str() {
+                "ATOMIC" if self.begin && self.depth == 0 => self.depth = 1,
+                "CASE" if self.depth > 0 => self.depth += 1,
+                "END" => self.depth = self.depth.saturating_sub(1),
+                _ => {}
+            }
+            self.begin = word == "BEGIN";
+        } else if self.is_trigger() {
             match word.as_str() {
                 "BEGIN" | "CASE" => self.depth += 1,
                 "END" => self.depth = self.depth.saturating_sub(1),
                 _ => {}
             }
         }
+    }
+
+    fn is_function(&self) -> bool {
+        self.words.first().is_some_and(|w| w == "CREATE")
+            && self.words[1..]
+                .iter()
+                .any(|w| w == "FUNCTION" || w == "PROCEDURE")
     }
 
     fn is_trigger(&self) -> bool {
@@ -106,13 +124,13 @@ fn split_part(script: &str, delimiter: &str, syntax: SqlSyntax) -> Part {
             // Comments before a statement are not part of it, so its line
             // is the line of its first word. `/*! … */` is code for MySQL
             // (dump files use it), so it counts as a statement.
-            TokenKind::Comment if !text.starts_with("/*!") => {}
+            TokenKind::Comment if !is_executable_comment(text) => {}
             TokenKind::Comment | TokenKind::String | TokenKind::QuotedIdentifier => {
                 start.get_or_insert(token.start);
                 significant = true;
             }
             TokenKind::Keyword | TokenKind::Identifier
-                if syntax == SqlSyntax::Sqlite && (block.open() || !text.contains(';')) =>
+                if syntax != SqlSyntax::MySql && (block.open() || !text.contains(';')) =>
             {
                 block.word(text);
                 start.get_or_insert(token.start);
@@ -353,6 +371,32 @@ mod tests {
     }
 
     #[test]
+    fn postgres_comments_nest() {
+        assert_eq!(
+            texts_in(
+                "SELECT 1; /* old: /* note */ DROP TABLE a; */ SELECT 2;",
+                SqlSyntax::Postgres
+            ),
+            ["SELECT 1", "SELECT 2"]
+        );
+        // They do not in the other databases.
+        assert_eq!(
+            texts_in("/* a /* b */ SELECT 1; SELECT 2", SqlSyntax::MySql),
+            ["SELECT 1", "SELECT 2"]
+        );
+    }
+
+    #[test]
+    fn postgres_atomic_bodies_stay_whole() {
+        let function = "CREATE OR REPLACE FUNCTION f(a int) RETURNS int LANGUAGE sql\nBEGIN ATOMIC\n  SELECT CASE WHEN a > 1 THEN 2 END;\n  SELECT 3;\nEND";
+        let script = format!("{function};\nBEGIN; SELECT 1; END;");
+        assert_eq!(
+            texts_in(&script, SqlSyntax::Postgres),
+            [function, "BEGIN", "SELECT 1", "END"]
+        );
+    }
+
+    #[test]
     fn sqlite_triggers_keep_their_body() {
         let script = "CREATE TRIGGER t AFTER INSERT ON a BEGIN\n  UPDATE b SET n = CASE WHEN 1 THEN 2 END;\n  DELETE FROM c;\nEND;\nSELECT [odd;name] FROM a;\nBEGIN; COMMIT;";
         assert_eq!(
@@ -410,6 +454,11 @@ mod tests {
         assert_eq!(
             texts("/*!40101 SET NAMES utf8mb4 */;\n/* plain */;\nSELECT /* inside */ 1;"),
             ["/*!40101 SET NAMES utf8mb4 */", "SELECT /* inside */ 1"]
+        );
+        // The ones of MariaDB, as its dumps write them.
+        assert_eq!(
+            texts("/*M!100616 SET NOTE_VERBOSITY=0 */;"),
+            ["/*M!100616 SET NOTE_VERBOSITY=0 */"]
         );
     }
 

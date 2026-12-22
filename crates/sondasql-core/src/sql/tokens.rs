@@ -213,6 +213,13 @@ pub fn is_keyword(word: &str) -> bool {
         .is_ok()
 }
 
+/// True for `/*! … */` and MariaDB's `/*M! … */`: code for the server.
+pub fn is_executable_comment(comment: &str) -> bool {
+    ["/*!", "/*M!", "/*m!"]
+        .iter()
+        .any(|start| comment.starts_with(start))
+}
+
 fn is_word_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '$'
 }
@@ -285,10 +292,21 @@ pub fn tokenize_with(text: &str, syntax: SqlSyntax) -> Vec<Token> {
             }
             '/' if char_at(i + 1) == Some('*') => {
                 i += 2;
-                while i < chars.len() && !(char_at(i) == Some('*') && char_at(i + 1) == Some('/')) {
-                    i += 1;
+                let mut depth = 1;
+                while i < chars.len() && depth > 0 {
+                    match (char_at(i), char_at(i + 1)) {
+                        (Some('*'), Some('/')) => {
+                            depth -= 1;
+                            i += 2;
+                        }
+                        // Only PostgreSQL knows comments in comments.
+                        (Some('/'), Some('*')) if syntax == SqlSyntax::Postgres => {
+                            depth += 1;
+                            i += 2;
+                        }
+                        _ => i += 1,
+                    }
                 }
-                i = (i + 2).min(chars.len());
                 TokenKind::Comment
             }
             '\'' | '"' if mysql => {
