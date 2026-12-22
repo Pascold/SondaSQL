@@ -2374,3 +2374,51 @@ async fn rows_of_nothing_but_defaults() {
     assert_eq!(all, [[Value::Int(7)]]);
     run_script(c.as_mut(), "DROP TABLE sondasql_defaults").await;
 }
+
+/// Servers before 19 may read a backslash in a string as an escape. Values
+/// stay values then, and a read-only session stays read-only.
+#[tokio::test]
+#[ignore = "needs the DBDock PostgreSQL database"]
+async fn backslashes_do_not_end_strings_early() {
+    let (target, mut c) = connect().await;
+    if c.execute("SET standard_conforming_strings = off", 0)
+        .await
+        .is_err()
+    {
+        return;
+    }
+    let dialect = PostgresDriver.dialect();
+    for text in ["\\", "a\\'; SELECT 2; --", "\\x41", "C:\\new"] {
+        let sql = format!(
+            "SELECT {}::text",
+            dialect.literal(&Value::Text(text.into()))
+        );
+        let all = rows(c.as_mut(), &sql).await;
+        assert_eq!(all, [[Value::Text(text.into())]], "{sql}");
+    }
+    let bytes = Value::Bytes(vec![0, 0x27, 0x5C, 255]);
+    let all = rows(c.as_mut(), &format!("SELECT {}", dialect.literal(&bytes))).await;
+    assert_eq!(all, [[bytes]]);
+
+    run_script(
+        c.as_mut(),
+        "DROP TABLE IF EXISTS sondasql_strings; CREATE TABLE sondasql_strings AS SELECT 1 AS a",
+    )
+    .await;
+    let mut reader = PostgresDriver
+        .connect(&ConnectParams {
+            read_only: true,
+            ..params(&target)
+        })
+        .await
+        .unwrap();
+    let _ = reader
+        .execute("SET standard_conforming_strings = off", 0)
+        .await;
+    // One string for the splitter, but more statements if `\'` is a quote.
+    let sql = r"SELECT '\''; COMMIT; BEGIN READ WRITE; DELETE FROM sondasql_strings; COMMIT; --'";
+    let _ = reader.execute(sql, 10).await;
+    let left = rows(c.as_mut(), "SELECT a FROM sondasql_strings").await;
+    assert_eq!(left.len(), 1);
+    run_script(c.as_mut(), "DROP TABLE sondasql_strings").await;
+}

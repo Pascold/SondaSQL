@@ -279,8 +279,11 @@ impl Drop for Server {
     }
 }
 
-/// Makes the server refuse writes.
-const READ_ONLY_SQL: &str = "SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY";
+/// Makes the server refuse writes, and read strings the way statements are
+/// told apart here: a backslash that hides the end of one would hide more
+/// statements behind it.
+const READ_ONLY_SQL: &str = "SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY; \
+     SET standard_conforming_strings = on";
 
 struct PgConnection {
     params: ConnectParams,
@@ -371,6 +374,11 @@ async fn open_server(params: &ConnectParams, database: &str) -> Result<Server, E
             )
         }
     };
+    // A role or an old server may have it off; scripts are read with it on.
+    client
+        .batch_execute("SET standard_conforming_strings = on")
+        .await
+        .map_err(|e| map_error(e, "", &address))?;
     if params.read_only {
         client
             .batch_execute(READ_ONLY_SQL)

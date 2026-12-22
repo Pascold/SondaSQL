@@ -37,6 +37,17 @@ pub(crate) fn quote_text(text: &str) -> String {
     format!("'{}'", text.replace('\'', "''"))
 }
 
+/// A value from a cell. A backslash is written so that it means the same
+/// whatever `standard_conforming_strings` is, or a value could end its
+/// string early.
+fn text_literal(text: &str) -> String {
+    if text.contains('\\') {
+        format!("E{}", quote_text(&text.replace('\\', "\\\\")))
+    } else {
+        quote_text(text)
+    }
+}
+
 pub(crate) fn literal(value: &Value) -> String {
     match value {
         Value::Null => "NULL".into(),
@@ -49,7 +60,7 @@ pub(crate) fn literal(value: &Value) -> String {
         Value::Decimal(s) if is_number(s) => s.clone(),
         Value::Bytes(bytes) => {
             let mut text = String::with_capacity(12 + bytes.len() * 2);
-            text.push_str("'\\x");
+            text.push_str("E'\\\\x");
             for byte in bytes {
                 text.push_str(&format!("{byte:02x}"));
             }
@@ -60,7 +71,7 @@ pub(crate) fn literal(value: &Value) -> String {
         | Value::Text(s)
         | Value::Date(s)
         | Value::Time(s)
-        | Value::DateTime(s) => quote_text(s),
+        | Value::DateTime(s) => text_literal(s),
     }
 }
 
@@ -1085,8 +1096,9 @@ mod tests {
     #[test]
     fn names_and_values() {
         assert_eq!(quote_ident("a\"b"), "\"a\"\"b\"");
-        assert_eq!(literal(&Value::Text("it's \\".into())), "'it''s \\'");
-        assert_eq!(literal(&Value::Bytes(vec![0, 255])), "'\\x00ff'::bytea");
+        assert_eq!(literal(&Value::Text("it's \\".into())), r"E'it''s \\'");
+        assert_eq!(literal(&Value::Text("it's".into())), "'it''s'");
+        assert_eq!(literal(&Value::Bytes(vec![0, 255])), r"E'\\x00ff'::bytea");
         assert_eq!(literal(&Value::Float(f64::NAN)), "'NaN'::float8");
         assert_eq!(
             PostgresDialect.qualify("shop.sales", "t"),
