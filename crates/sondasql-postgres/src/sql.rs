@@ -165,7 +165,9 @@ pub(crate) fn column(r: Vec<Option<String>>) -> ColumnInfo {
 
 pub(crate) const INDEXES_SQL: &str = "SELECT i.relname::text, ix.indisprimary::text, \
      ix.indisunique::text, am.amname::text, \
-     (SELECT string_agg(pg_get_indexdef(ix.indexrelid, k, true) || \
+     (SELECT string_agg(COALESCE((SELECT a.attname::text FROM pg_attribute a \
+       WHERE a.attrelid = ix.indrelid AND a.attnum = ix.indkey[k - 1] AND a.attnum <> 0), \
+       pg_get_indexdef(ix.indexrelid, k, true)) || \
        CASE WHEN (ix.indoption[k - 1] & 1) = 1 THEN ' DESC' ELSE '' END, E'\\x1f' ORDER BY k) \
       FROM generate_series(1, ix.indnkeyatts) k) \
      FROM pg_index ix JOIN pg_class i ON i.oid = ix.indexrelid \

@@ -2422,3 +2422,25 @@ async fn backslashes_do_not_end_strings_early() {
     assert_eq!(left.len(), 1);
     run_script(c.as_mut(), "DROP TABLE sondasql_strings").await;
 }
+
+/// The key of a table goes into `ORDER BY` and the changes of the data
+/// card, which quote it: an index must name its columns as they are.
+#[tokio::test]
+#[ignore = "needs the DBDock PostgreSQL database"]
+async fn index_columns_are_names_not_sql() {
+    let (_, mut c) = connect().await;
+    let name = "sondasql_test_keys";
+    schema(
+        c.as_mut(),
+        name,
+        r#"CREATE TABLE people ("Id" int, "or ""der" int, v text, PRIMARY KEY ("Id", "or ""der"));
+           CREATE INDEX people_v ON people ("Id" DESC, lower(v))"#,
+    )
+    .await;
+    let ns = namespace("testdb", name);
+    let mut indexes = c.table_indexes(&ns, "people").await.unwrap();
+    indexes.sort_by_key(|i| !i.primary);
+    assert_eq!(indexes[0].columns, ["Id", "or \"der"]);
+    assert_eq!(indexes[1].columns, ["Id DESC", "lower(v)"]);
+    run_script(c.as_mut(), &format!("DROP SCHEMA {name} CASCADE")).await;
+}
