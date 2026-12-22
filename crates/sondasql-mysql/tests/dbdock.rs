@@ -3278,3 +3278,78 @@ async fn mariadb_exports_whole_tables() {
 async fn mysql_exports_whole_tables() {
     exports_whole_tables("mysql").await;
 }
+
+async fn imports_in_groups(engine: &str) {
+    use std::sync::atomic::AtomicBool;
+
+    use sondasql_core::import::{self, ImportOptions, Source};
+
+    let target = target(engine);
+    let mut c = MySqlDriver
+        .connect(&params(&target, TlsMode::Disabled))
+        .await
+        .unwrap_or_else(|e| panic!("{engine}: {e}"));
+    c.use_database(&target.database).await.unwrap();
+    let inserts = |from: i32, to: i32| -> String {
+        (from..to)
+            .map(|n| format!("INSERT INTO sondasql_groups VALUES ({n});\n"))
+            .collect()
+    };
+    // An error, a DDL, a transaction of the script and one without
+    // autocommit between many inserts.
+    let script = format!(
+        "DROP TABLE IF EXISTS sondasql_groups;\nCREATE TABLE sondasql_groups (id INT PRIMARY KEY) ENGINE = InnoDB;\n\
+         {}INSERT INTO sondasql_groups VALUES (3);\nALTER TABLE sondasql_groups ADD n INT DEFAULT 1;\n\
+         INSERT INTO sondasql_groups (id) VALUES (900);\nSTART TRANSACTION;\n\
+         INSERT INTO sondasql_groups (id) VALUES (901);\nROLLBACK;\nSET autocommit = 0;\n\
+         INSERT INTO sondasql_groups (id) VALUES (902);\nROLLBACK;\nSET autocommit = 1;\n\
+         INSERT INTO sondasql_groups (id) VALUES (903);\n",
+        inserts(0, 700)
+    );
+    let started = std::time::Instant::now();
+    let summary = import::run(
+        c.as_mut(),
+        Source::new(
+            std::io::Cursor::new(script.clone().into_bytes()),
+            script.len() as u64,
+        ),
+        &ImportOptions::default(),
+        &mut |_| {},
+        &AtomicBool::new(false),
+    )
+    .await
+    .unwrap();
+    println!("{engine}: 700 inserts {:?}", started.elapsed());
+    assert_eq!(summary.errors, 1, "{engine} {:?}", summary.issues);
+    assert_eq!(summary.issues[0].line, Some(703), "{engine}");
+    assert_eq!(c.transaction(), None);
+    // Another connection sees it all: nothing waits for a commit.
+    let mut other = MySqlDriver
+        .connect(&params(&target, TlsMode::Disabled))
+        .await
+        .unwrap();
+    let table = format!("{}.sondasql_groups", target.database);
+    assert_eq!(
+        count(other.as_mut(), &format!("SELECT count(*) FROM {table}")).await,
+        702,
+        "{engine}"
+    );
+    let kept = format!("SELECT count(*) FROM {table} WHERE id IN (901, 902)");
+    assert_eq!(count(other.as_mut(), &kept).await, 0, "{engine}");
+    other
+        .execute(&format!("DROP TABLE {table}"), 0)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs the DBDock MariaDB database"]
+async fn mariadb_imports_in_groups() {
+    imports_in_groups("mariadb").await;
+}
+
+#[tokio::test]
+#[ignore = "needs the DBDock MySQL database"]
+async fn mysql_imports_in_groups() {
+    imports_in_groups("mysql").await;
+}

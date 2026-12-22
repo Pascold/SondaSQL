@@ -260,6 +260,13 @@ const READ_ON: u64 = 10_000;
 /// that come with the database, as others may change something.
 pub fn stop_reading_at(sql: &str, max_rows: usize, syntax: SqlSyntax) -> Option<u64> {
     use super::tokens::{tokenize_with, TokenKind};
+    // Empty for a query in parentheses.
+    if !matches!(
+        first_word(sql).as_str(),
+        "SELECT" | "WITH" | "TABLE" | "VALUES" | ""
+    ) {
+        return None;
+    }
     let tokens: Vec<(&str, TokenKind)> = tokenize_with(sql, syntax)
         .into_iter()
         .filter(|t| !matches!(t.kind, TokenKind::Whitespace | TokenKind::Comment))
@@ -306,6 +313,27 @@ pub enum TransactionControl {
     Rollback,
 }
 
+/// The first word of `sql` in capitals, after whitespace and comments;
+/// empty if it starts with something else. It does not read further, so a
+/// statement of megabytes costs nothing.
+pub fn first_word(sql: &str) -> String {
+    let mut rest = sql.trim_start();
+    loop {
+        let after = if rest.starts_with("--") || rest.starts_with('#') {
+            rest.split_once('\n').map(|(_, after)| after)
+        } else if rest.starts_with("/*") {
+            rest.split_once("*/").map(|(_, after)| after)
+        } else {
+            break;
+        };
+        rest = after.unwrap_or_default().trim_start();
+    }
+    rest.chars()
+        .take_while(|c| c.is_alphanumeric() || *c == '_')
+        .collect::<String>()
+        .to_ascii_uppercase()
+}
+
 /// The words of `sql` in capitals, without whitespace and comments.
 pub fn words(sql: &str) -> Vec<String> {
     use super::tokens::{tokenize, TokenKind};
@@ -320,6 +348,12 @@ pub fn words(sql: &str) -> Vec<String> {
 /// MariaDB (`BEGIN NOT ATOMIC`), a rollback to a savepoint and the
 /// statements of prepared transactions (`COMMIT PREPARED`) do not.
 pub fn transaction_control(sql: &str) -> Option<TransactionControl> {
+    if !matches!(
+        first_word(sql).as_str(),
+        "BEGIN" | "START" | "COMMIT" | "END" | "ROLLBACK" | "ABORT"
+    ) {
+        return None;
+    }
     let words = words(sql);
     let second = words.get(1).map(String::as_str);
     let rest_has = |word: &str| words.iter().skip(1).any(|w| w == word);
@@ -392,6 +426,21 @@ pub fn utf16_offset(text: &str, byte: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_words() {
+        for (sql, word) in [
+            ("insert into t values (1)", "INSERT"),
+            ("  -- INSERT\n # x\n /* y */ Update t", "UPDATE"),
+            ("BEGIN;", "BEGIN"),
+            ("/*!40101 SET NAMES utf8 */", ""),
+            ("(SELECT 1)", ""),
+            ("-- only a comment", ""),
+            ("", ""),
+        ] {
+            assert_eq!(first_word(sql), word, "{sql}");
+        }
+    }
 
     #[test]
     fn statements_that_change_every_row() {

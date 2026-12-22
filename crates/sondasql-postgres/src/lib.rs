@@ -634,14 +634,13 @@ impl PgConnection {
     /// runs after a savepoint, see [`Server::guarded`]; statements that
     /// begin or end a transaction are followed.
     async fn run(&mut self, sql: &str, max_rows: usize) -> Result<Vec<QueryOutcome>, Error> {
-        use sondasql_core::sql::run::{transaction_control, words, TransactionControl};
+        use sondasql_core::sql::run::{first_word, transaction_control, words, TransactionControl};
         let control = transaction_control(sql);
         let current = self.current.clone();
-        let words = words(sql);
         // Savepoints of the user stay theirs.
-        let own_savepoint = match words.first().map(String::as_str) {
-            Some("SAVEPOINT" | "RELEASE") => true,
-            Some("ROLLBACK") => words.iter().any(|w| w == "TO"),
+        let own_savepoint = match first_word(sql).as_str() {
+            "SAVEPOINT" | "RELEASE" => true,
+            "ROLLBACK" => words(sql).iter().any(|w| w == "TO"),
             _ => false,
         };
         let guard = control.is_none()
@@ -1017,6 +1016,15 @@ impl Connection for PgConnection {
 
     fn transaction(&self) -> Option<u64> {
         self.transaction.as_ref().map(|(_, number)| *number)
+    }
+
+    /// Statements do not wait for the disk one by one; each still commits by
+    /// itself, so a failed one costs only itself.
+    fn begin_import(&mut self) -> BoxFuture<'_, Result<bool, Error>> {
+        Box::pin(async move {
+            self.run("SET synchronous_commit = off", 0).await?;
+            Ok(false)
+        })
     }
 
     /// Not followed as a transaction of the user: an error ends the export

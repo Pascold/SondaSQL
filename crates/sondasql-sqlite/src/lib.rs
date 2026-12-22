@@ -551,6 +551,10 @@ impl Connection for SqliteConnection {
         self.transaction
     }
 
+    fn begin_import(&mut self) -> BoxFuture<'_, Result<bool, Error>> {
+        Box::pin(async { Ok(true) })
+    }
+
     fn begin_snapshot<'a>(&'a mut self, _: &'a str) -> BoxFuture<'a, Result<(), Error>> {
         // The first read fixes what the transaction sees.
         self.with(|conn| conn.execute_batch("BEGIN"))

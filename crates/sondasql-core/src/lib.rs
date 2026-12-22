@@ -696,6 +696,13 @@ pub trait Connection: Send {
         true
     }
 
+    /// Prepares the connection for an import of many statements. True if
+    /// they should run in transactions of many, as the server waits for the
+    /// disk at each commit.
+    fn begin_import(&mut self) -> BoxFuture<'_, Result<bool, Error>> {
+        Box::pin(async { Ok(false) })
+    }
+
     /// Starts a transaction that only reads and sees `database` as it is
     /// now, for an export: what others change meanwhile does not show.
     fn begin_snapshot<'a>(&'a mut self, _database: &'a str) -> BoxFuture<'a, Result<(), Error>> {

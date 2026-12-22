@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::sql::split::{Splitter, Statement};
-use crate::Connection;
+use crate::{Connection, Error};
 
 /// Bytes read from the file at once.
 const CHUNK: usize = 1024 * 1024;
@@ -21,6 +21,11 @@ pub const MAX_ISSUES: usize = 100;
 /// Longest part of a statement shown with its error.
 const STATEMENT_PREVIEW: usize = 300;
 const PROGRESS_EVERY: Duration = Duration::from_millis(200);
+/// A transaction of an import ends after this many statements, bytes or
+/// this time, whichever comes first.
+const GROUP_STATEMENTS: usize = 500;
+const GROUP_BYTES: usize = 16 * 1024 * 1024;
+const GROUP_TIME: Duration = Duration::from_secs(1);
 
 /// What an import does besides running the statements.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -277,16 +282,25 @@ pub async fn run(
             .await
             .map_err(|e| ImportError::Failed(ImportIssue::failed(e.to_string())))?;
     }
-    let mut state = ImportProgress {
-        total: source.total,
-        ..ImportProgress::default()
+    // Without it the import is only slower.
+    let grouped = connection.begin_import().await.unwrap_or(false);
+    let mut import = Import {
+        connection,
+        options,
+        cancelled,
+        grouped,
+        group: None,
+        state: ImportProgress {
+            total: source.total,
+            ..ImportProgress::default()
+        },
+        summary: ImportSummary::default(),
     };
-    let mut summary = ImportSummary::default();
     let mut splitter = Splitter::new(options.syntax);
     let mut decoder = Decoder::default();
     let mut buffer = vec![0; CHUNK];
     let mut last_progress = Instant::now();
-    progress(state.clone());
+    progress(import.state.clone());
     loop {
         let read = source.reader.read(&mut buffer)?;
         let statements = if read == 0 {
@@ -296,68 +310,196 @@ pub async fn run(
         } else {
             splitter.push(&decoder.decode(&buffer[..read]))
         };
-        state.bytes = source.read.load(Ordering::Relaxed).min(state.total);
+        import.state.bytes = source.read.load(Ordering::Relaxed).min(import.state.total);
         for statement in statements {
-            if cancelled.load(Ordering::SeqCst) {
-                return Err(ImportError::Cancelled);
+            if let Err(error) = import.execute(statement).await {
+                // What ran before stays done.
+                import.commit().await?;
+                return Err(error);
             }
-            execute(
-                connection,
-                &statement,
-                options,
-                &mut state,
-                &mut summary,
-                cancelled,
-            )
-            .await?;
             if last_progress.elapsed() >= PROGRESS_EVERY {
                 last_progress = Instant::now();
-                progress(state.clone());
+                progress(import.state.clone());
             }
         }
         if read == 0 {
             break;
         }
     }
+    import.commit().await?;
+    let Import {
+        state, mut summary, ..
+    } = import;
     progress(state.clone());
     summary.statements = state.statements;
     summary.errors = state.errors;
     Ok(summary)
 }
 
-async fn execute(
-    connection: &mut dyn Connection,
-    statement: &Statement,
-    options: &ImportOptions,
-    state: &mut ImportProgress,
-    summary: &mut ImportSummary,
-    cancelled: &AtomicBool,
-) -> Result<(), ImportError> {
-    state.statements += 1;
-    let result = match raw_bytes(&statement.text) {
-        Some(bytes) => connection.execute_bytes(&bytes, 0).await,
-        None => connection.execute(&statement.text, 0).await,
-    };
-    let Err(error) = result else {
-        return Ok(());
-    };
-    // The server's error for a cancelled statement is no failure.
-    if cancelled.load(Ordering::SeqCst) {
-        return Err(ImportError::Cancelled);
+/// Statements that ran in the open transaction of an import. They are kept
+/// until it commits: if the server rolls it back, they run again one by one.
+struct Group {
+    /// Each with whether it failed, and was reported.
+    statements: Vec<(Statement, bool)>,
+    bytes: usize,
+    started: Instant,
+}
+
+struct Import<'a> {
+    connection: &'a mut dyn Connection,
+    options: &'a ImportOptions,
+    cancelled: &'a AtomicBool,
+    /// Statements that change rows run in transactions of many.
+    grouped: bool,
+    group: Option<Group>,
+    state: ImportProgress,
+    summary: ImportSummary,
+}
+
+impl Import<'_> {
+    /// Runs the next statement of the file, in the transaction of those
+    /// before it where that changes nothing: only statements that change
+    /// rows, and not in a transaction of the script itself.
+    async fn execute(&mut self, statement: Statement) -> Result<(), ImportError> {
+        if self.cancelled.load(Ordering::SeqCst) {
+            return Err(ImportError::Cancelled);
+        }
+        let changes_rows = matches!(
+            crate::sql::run::first_word(&statement.text).as_str(),
+            "INSERT" | "REPLACE" | "UPDATE" | "DELETE"
+        );
+        if !changes_rows {
+            self.commit().await?;
+        }
+        self.state.statements += 1;
+        if self.group.is_none()
+            && self.grouped
+            && changes_rows
+            && self.connection.autocommit()
+            && self.connection.transaction().is_none()
+            && self.connection.execute("BEGIN", 0).await.is_ok()
+        {
+            self.group = Some(Group {
+                statements: Vec::new(),
+                bytes: 0,
+                started: Instant::now(),
+            });
+        }
+        let result = self.send(&statement).await;
+        if self.group.is_none() {
+            return match result {
+                Ok(()) => Ok(()),
+                Err(error) => self.failed(&statement, &error),
+            };
+        }
+        // The transaction went with the error, such as a deadlock, and what
+        // ran in it too: it runs again, now with a commit for each.
+        let lost = match &result {
+            Ok(()) => false,
+            Err(Error::Connect { .. }) => true,
+            Err(_) => self.connection.transaction().is_none(),
+        };
+        if result.is_err() && self.cancelled.load(Ordering::SeqCst) {
+            // SQLite undoes the whole transaction with a cancelled write;
+            // what ran before it stays done.
+            if lost {
+                self.run_again().await?;
+            }
+            return Err(ImportError::Cancelled);
+        }
+        let reported = match result {
+            Err(error) if !lost => {
+                // Added below even if the import stops here.
+                Some(self.failed(&statement, &error))
+            }
+            _ => None,
+        };
+        let group = self.group.as_mut().expect("checked above");
+        group.bytes += statement.text.len();
+        group.statements.push((statement, reported.is_some()));
+        if lost {
+            return self.run_again().await;
+        }
+        let full = group.statements.len() >= GROUP_STATEMENTS
+            || group.bytes >= GROUP_BYTES
+            || group.started.elapsed() >= GROUP_TIME;
+        if let Some(Err(error)) = reported {
+            return Err(error);
+        }
+        if full {
+            self.commit().await?;
+        }
+        Ok(())
     }
-    state.errors += 1;
-    let issue = ImportIssue {
-        line: Some(statement.line + 1),
-        statement: Some(preview(&statement.text)),
-        message: error.to_string(),
-    };
-    if options.stop_on_error {
-        return Err(ImportError::Failed(issue));
+
+    async fn send(&mut self, statement: &Statement) -> Result<(), Error> {
+        match raw_bytes(&statement.text) {
+            Some(bytes) => self.connection.execute_bytes(&bytes, 0).await,
+            None => self.connection.execute(&statement.text, 0).await,
+        }
+        .map(drop)
     }
-    if summary.issues.len() < MAX_ISSUES {
-        summary.issues.push(issue);
+
+    /// Commits the open transaction of the import, if there is one.
+    async fn commit(&mut self) -> Result<(), ImportError> {
+        if self.group.is_none() {
+            return Ok(());
+        }
+        match self.connection.execute("COMMIT", 0).await {
+            Ok(_) => {
+                self.group = None;
+                Ok(())
+            }
+            // Such as a foreign key that is checked at the commit.
+            Err(error) => {
+                tracing::debug!("a transaction of the import did not commit: {error}");
+                self.run_again().await
+            }
+        }
     }
-    Ok(())
+
+    /// Runs the statements of the transaction again, each by itself, so
+    /// the one at fault is found and the others stay done.
+    async fn run_again(&mut self) -> Result<(), ImportError> {
+        let Some(group) = self.group.take() else {
+            return Ok(());
+        };
+        if self.connection.transaction().is_some() {
+            if let Err(error) = self.connection.execute("ROLLBACK", 0).await {
+                tracing::debug!("rolling back a part of the import failed: {error}");
+            }
+        }
+        for (statement, reported) in group.statements {
+            if reported {
+                continue;
+            }
+            if let Err(error) = self.send(&statement).await {
+                self.failed(&statement, &error)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Notes a failed statement; an error if the import ends with it.
+    fn failed(&mut self, statement: &Statement, error: &Error) -> Result<(), ImportError> {
+        // The server's error for a cancelled statement is no failure.
+        if self.cancelled.load(Ordering::SeqCst) {
+            return Err(ImportError::Cancelled);
+        }
+        self.state.errors += 1;
+        let issue = ImportIssue {
+            line: Some(statement.line + 1),
+            statement: Some(preview(&statement.text)),
+            message: error.to_string(),
+        };
+        if self.options.stop_on_error {
+            return Err(ImportError::Failed(issue));
+        }
+        if self.summary.issues.len() < MAX_ISSUES {
+            self.summary.issues.push(issue);
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]

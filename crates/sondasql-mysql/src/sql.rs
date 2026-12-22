@@ -18,6 +18,13 @@ pub(crate) fn quote_ident(name: &str) -> String {
 /// Statements that may not commit (`UNLOCK TABLES`) do not count: the
 /// transaction is rather taken as open too long than closed too soon.
 pub(crate) fn commits_implicitly(sql: &str) -> bool {
+    // Most statements of an import, some of them very long.
+    if matches!(
+        sondasql_core::sql::run::first_word(sql).as_str(),
+        "INSERT" | "REPLACE" | "UPDATE" | "DELETE" | "SELECT"
+    ) {
+        return false;
+    }
     let words = sondasql_core::sql::run::words(sql);
     let second = words.get(1).map(String::as_str);
     match words.first().map(String::as_str) {
@@ -36,6 +43,9 @@ pub(crate) fn commits_implicitly(sql: &str) -> bool {
 /// `SET autocommit = 0`, also with `SESSION`, `@@` or among others.
 /// `SET GLOBAL` is about later sessions.
 pub(crate) fn sets_autocommit(sql: &str) -> Option<bool> {
+    if sondasql_core::sql::run::first_word(sql) != "SET" {
+        return None;
+    }
     let words = sondasql_core::sql::run::words(sql);
     if words.first().map(String::as_str) != Some("SET") {
         return None;

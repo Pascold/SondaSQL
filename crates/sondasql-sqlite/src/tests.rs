@@ -919,3 +919,80 @@ async fn long_results_stop_after_the_limit() {
         other => panic!("{other:?}"),
     }
 }
+
+/// Runs `script` as an import that goes on after errors.
+async fn import(
+    c: &mut dyn Connection,
+    script: &str,
+    stop_on_error: bool,
+) -> Result<sondasql_core::import::ImportSummary, sondasql_core::import::ImportError> {
+    sondasql_core::import::run(
+        c,
+        sondasql_core::import::Source::new(
+            std::io::Cursor::new(script.to_owned().into_bytes()),
+            script.len() as u64,
+        ),
+        &sondasql_core::import::ImportOptions {
+            database: None,
+            stop_on_error,
+            syntax: SqlSyntax::Sqlite,
+        },
+        &mut |_| {},
+        &AtomicBool::new(false),
+    )
+    .await
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn imports_in_groups_behave_like_single_statements() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = open(&dir).await;
+    let inserts = |from: i32, to: i32| -> String {
+        (from..to)
+            .map(|n| format!("INSERT INTO t VALUES ({n});\n"))
+            .collect()
+    };
+    // An error costs only its statement, also past the size of a group.
+    let script = format!(
+        "CREATE TABLE t (id INTEGER PRIMARY KEY);\n{}INSERT INTO t VALUES (3);\n{}",
+        inserts(0, 700),
+        inserts(700, 1200)
+    );
+    let started = std::time::Instant::now();
+    let summary = import(c.as_mut(), &script, false).await.unwrap();
+    println!("1201 inserts: {:?}", started.elapsed());
+    assert_eq!((summary.statements, summary.errors), (1202, 1));
+    assert_eq!(summary.issues[0].line, Some(702));
+    assert_eq!(c.transaction(), None);
+    let count = "SELECT count(*) FROM t";
+    assert_eq!(int(&rows(c.as_mut(), count).await[0][0]), 1200);
+    // Stopping at an error keeps what ran before it.
+    let script =
+        "INSERT INTO t VALUES (5000);\nINSERT INTO t VALUES (3);\nINSERT INTO t VALUES (5001);";
+    assert!(import(c.as_mut(), script, true).await.is_err());
+    assert_eq!(c.transaction(), None);
+    assert_eq!(int(&rows(c.as_mut(), count).await[0][0]), 1201);
+    // A transaction of the script is its own.
+    let script = "INSERT INTO t VALUES (6000);\nBEGIN;\nINSERT INTO t VALUES (6001);\nROLLBACK;\n\
+                  INSERT INTO t VALUES (6002);";
+    assert_eq!(import(c.as_mut(), script, true).await.unwrap().errors, 0);
+    let kept = "SELECT group_concat(id) FROM t WHERE id >= 6000";
+    assert_eq!(
+        rows(c.as_mut(), kept).await[0][0],
+        Value::Text("6000,6002".into())
+    );
+    // A key that is checked at the commit: only the statement at fault
+    // fails, and the others of its group stay.
+    let script = "PRAGMA foreign_keys = ON;\n\
+                  CREATE TABLE child (p INTEGER REFERENCES t (id) DEFERRABLE INITIALLY DEFERRED);\n\
+                  INSERT INTO child VALUES (1);\nINSERT INTO child VALUES (99999);\n\
+                  INSERT INTO child VALUES (2);";
+    let summary = import(c.as_mut(), script, false).await.unwrap();
+    assert_eq!((summary.statements, summary.errors), (5, 1), "{summary:?}");
+    assert_eq!(summary.issues[0].line, Some(4));
+    assert_eq!(c.transaction(), None);
+    assert_eq!(
+        int(&rows(c.as_mut(), "SELECT count(*) FROM child").await[0][0]),
+        2
+    );
+}
