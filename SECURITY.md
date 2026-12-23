@@ -2,12 +2,8 @@
 
 ## Supported versions
 
-Only the latest release receives fixes.
-
-| Version | Supported |
-|---------|-----------|
-| 0.1.x   | Yes       |
-| < 0.1   | No        |
+Only the [latest release](https://github.com/Pascold/SondaSQL/releases/latest)
+receives fixes. Fixes come as a new release; older versions are not patched.
 
 ## Scope
 

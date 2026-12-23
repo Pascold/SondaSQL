@@ -553,7 +553,6 @@ too. See [CONTRIBUTING.md](CONTRIBUTING.md).
 - [x] Grid tools, query plans and parameters, structure comparison
 - [x] Manual commit with Commit and Rollback
 
-
 Later: MS SQL Server, Firebird / InterBase, MongoDB,
 Redis.
 

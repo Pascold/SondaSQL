@@ -71,7 +71,6 @@ cargo test -p sondasql-postgres -- --ignored # the same for PostgreSQL
 The integration tests read the ports and credentials from DBDock's
 `config.toml` (set `DBDOCK_HOME` if DBDock uses another folder).
 `cargo test -p sondasql-core -- --ignored` also writes, reads and removes one
-
 test entry in your system password store.
 
 > Never point the tests or a development build at a production server.

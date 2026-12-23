@@ -7,7 +7,7 @@ body:
       value: |
         Thanks for reporting! Please check the [FAQ](https://github.com/Pascold/SondaSQL#faq--troubleshooting)
         and the existing issues first. Security problems: see SECURITY.md instead.
-        Do not paste passwords or production data.
+        Issues are public: leave out passwords, host names, personal and production data.
   - type: textarea
     id: what-happened
     attributes:
@@ -19,7 +19,7 @@ body:
     id: steps
     attributes:
       label: Steps to reproduce
-      description: The steps that lead to the problem, with the SQL if relevant.
+      description: The steps that lead to the problem, with the SQL if relevant. Use made-up names and values.
       placeholder: |
         1. Connect to ...
         2. Open the table ...
@@ -30,7 +30,7 @@ body:
     id: version
     attributes:
       label: SondaSQL version
-      placeholder: "0.1.0"
+      description: Shown in the status bar and under Help > About SondaSQL.
     validations:
       required: true
   - type: dropdown
@@ -51,6 +51,8 @@ body:
       options:
         - MariaDB
         - MySQL
+        - PostgreSQL
+        - SQLite
         - Not database specific
     validations:
       required: true
@@ -58,10 +60,11 @@ body:
     id: database-version
     attributes:
       label: Database version
-      description: Output of `SELECT VERSION();`.
+      description: Output of `SELECT VERSION();` (SQLite is built in).
       placeholder: "11.4.4-MariaDB"
   - type: textarea
     id: output
     attributes:
       label: Error message or log
+      description: Read it before you paste it; messages can hold host names, user names or values from a table.
       render: text
