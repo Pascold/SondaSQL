@@ -67,6 +67,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   WebView2 loader, Tailwind CSS and shadcn/ui were missing, and some
   libraries had a standard text without their real copyright notice. Those
   under the Mozilla Public License now link to their source code.
+- The import from HeidiSQL (12.11 or newer) read passwords with characters
+  such as `ł` or `ę` wrongly, so the session could not connect. Import such
+  a session again or type its password.
 - A stopped search in the database says how many tables it searched,
   instead of that no table has a matching row.
 - After `SET autocommit = 0`, rows saved in the Data tab wait for a commit

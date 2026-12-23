@@ -75,33 +75,31 @@ pub fn parse_portable(text: &str) -> Node {
 }
 
 /// A password as HeidiSQL keeps it: each character's code plus a salt as
-/// two hex digits, then the salt digit.
+/// two hex digits, then the salt digit (1 to 9). Since HeidiSQL 12.11 a
+/// password with characters above U+00FF has four hex digits for each UTF-16
+/// unit, and a `0` after the salt digit. Empty if it cannot be read.
 pub fn decode_password(encoded: &str) -> String {
     let encoded = encoded.trim();
-    let Some(salt) = encoded.chars().last().and_then(|c| c.to_digit(10)) else {
-        return String::new();
-    };
-    let digits = &encoded[..encoded.len() - 1];
-    let mut out = String::new();
-    let bytes = digits.as_bytes();
-    let mut k = 0;
-    while k + 1 < bytes.len() {
-        let Some(code) = std::str::from_utf8(&bytes[k..k + 2])
-            .ok()
-            .and_then(|h| u32::from_str_radix(h, 16).ok())
-        else {
-            return String::new();
-        };
-        let mut code = code as i64 - i64::from(salt);
-        if code < 0 {
-            code += 255;
-        }
-        if let Some(c) = char::from_u32(code as u32) {
-            out.push(c);
-        }
-        k += 2;
+    match encoded.strip_suffix('0') {
+        Some(wide) => decode_units(wide, 4, u32::from(u16::MAX) + 1),
+        None => decode_units(encoded, 2, 255),
     }
-    out
+    .unwrap_or_default()
+}
+
+/// Takes the salt, the last digit, off units of `width` hex digits, which
+/// start again after `wrap`.
+fn decode_units(encoded: &str, width: usize, wrap: u32) -> Option<String> {
+    let salt = encoded.chars().last()?.to_digit(10)?;
+    let units = encoded.as_bytes()[..encoded.len() - 1]
+        .chunks_exact(width)
+        .map(|unit| {
+            let code = u32::from_str_radix(std::str::from_utf8(unit).ok()?, 16).ok()?;
+            let code = code.checked_sub(salt).unwrap_or(code + wrap - salt);
+            u16::try_from(code).ok()
+        })
+        .collect::<Option<Vec<u16>>>()?;
+    String::from_utf16(&units).ok()
 }
 
 /// What kind of HeidiSQL session it is (its `NetType`).
@@ -318,11 +316,33 @@ mod tests {
 
     #[test]
     fn passwords_are_decoded() {
-        for salt in [0, 3, 9] {
-            assert_eq!(decode_password(&encode("Pa55;word!", salt)), "Pa55;word!");
+        for salt in [1, 3, 9] {
+            for password in ["Pa55;word!", "10", "\u{fc}\u{fe}"] {
+                assert_eq!(decode_password(&encode(password, salt)), password);
+            }
         }
         assert_eq!(decode_password(""), "");
         assert_eq!(decode_password("zz5"), "");
+    }
+
+    #[test]
+    fn passwords_with_wide_characters_are_decoded() {
+        // "Zażółć 1" with the salt 3, written out by hand.
+        let encoded = "005D0064017F00F60145010A0023003430";
+        assert_eq!(decode_password(encoded), "Zażółć 1");
+        for salt in [1, 9] {
+            for password in ["łódź", "密码", "a😀b", "\u{ffff}"] {
+                let mut encoded: String = password
+                    .encode_utf16()
+                    .map(|unit| format!("{:04X}", (u32::from(unit) + salt) % 65536))
+                    .collect();
+                encoded.push_str(&format!("{salt}0"));
+                assert_eq!(decode_password(&encoded), password);
+            }
+        }
+        for broken in ["0", "x0", "zzzz50", "D83E10"] {
+            assert_eq!(decode_password(broken), "", "{broken}");
+        }
     }
 
     #[test]
