@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-23
+
+SondaSQL is more careful with your data: it asks before a statement
+changes every row of a table, does not save over the changes of others,
+and makes exports that import back whole. Large imports, exports and
+databases with thousands of tables are faster, and loading rows can be
+stopped.
+
 ### Added
 
 - **Stop loading** in the Data tab (its button, or Esc): a sort or filter
@@ -830,7 +838,8 @@ Everything SondaSQL could do before is still there.
 - Release builds for Windows x86_64, Linux x86_64 and macOS (x86_64,
   aarch64) with SHA-256 checksums and build provenance attestations.
 
-[Unreleased]: https://github.com/Pascold/SondaSQL/compare/v0.4.1...HEAD
+[Unreleased]: https://github.com/Pascold/SondaSQL/compare/v0.4.2...HEAD
+[0.4.2]: https://github.com/Pascold/SondaSQL/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/Pascold/SondaSQL/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/Pascold/SondaSQL/compare/v0.3.4...v0.4.0
 [0.3.4]: https://github.com/Pascold/SondaSQL/compare/v0.3.3...v0.3.4

@@ -274,7 +274,7 @@ Download the file for your system from the
 There is no installer: put the executable anywhere and run it (on macOS,
 drag **SondaSQL** from the disk image to *Applications*). Checksums are
 in `SHA256SUMS.txt`, the licenses of the libraries in the program in
-`sondasql-vX.Y.Z-third-party-licenses.txt` (in releases after 0.4.1).
+`sondasql-vX.Y.Z-third-party-licenses.txt` (since 0.4.2).
 Every release file also has a signed build provenance
 attestation, which proves it was built by this repository's release workflow.
 To check a download with the [GitHub CLI](https://cli.github.com/):

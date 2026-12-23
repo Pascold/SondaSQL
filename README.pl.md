@@ -275,7 +275,7 @@ Pobierz plik dla swojego systemu z
 Nie ma instalatora: umieść plik wykonywalny w dowolnym miejscu i uruchom go
 (na macOS przeciągnij **SondaSQL** z obrazu dysku do *Aplikacji*). Sumy
 kontrolne są w `SHA256SUMS.txt`, a licencje bibliotek z programu w
-`sondasql-vX.Y.Z-third-party-licenses.txt` (w wydaniach po 0.4.1). Każdy
+`sondasql-vX.Y.Z-third-party-licenses.txt` (od wersji 0.4.2). Każdy
 plik wydania ma też podpisane poświadczenie pochodzenia (build provenance
 attestation), które dowodzi, że zbudował go workflow wydań tego repozytorium. Aby sprawdzić pobrany plik
 przez [GitHub CLI](https://cli.github.com/):
