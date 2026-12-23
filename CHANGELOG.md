@@ -27,6 +27,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The setting **Check for updates** and the README say what GitHub sees:
+  your IP address and the version of SondaSQL. The README also lists every
+  connection SondaSQL makes and all its files, with those of the web view.
 - On Linux and macOS only your own account can read the settings, history,
   open editors and logs of SondaSQL. Files of earlier versions are closed
   at the next start.

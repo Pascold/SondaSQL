@@ -218,9 +218,9 @@ and run it.
   `other_database.` lists the tables of another database or schema.
 - **Large tables** stay smooth: only the visible rows of the grid are drawn.
 - **Update notice**: "New version" in the status bar links to the newest
-  release. SondaSQL makes one anonymous request to the public GitHub API on
-  start and once a day while it stays open (switch it off with "Check for
-  updates" in the settings); nothing else leaves your computer.
+  release. For it, SondaSQL asks the public GitHub API on start and once a
+  day while it stays open; "Check for updates" in the settings switches it
+  off. See [What SondaSQL sends](#what-sondasql-sends).
 - English and Polish UI, light and dark theme (following the system unless
   you choose one), a side panel you can resize and hide (Ctrl+B), one
   executable, no installer.
@@ -321,14 +321,50 @@ gh attestation verify sondasql-vX.Y.Z-windows-x86_64.exe --repo Pascold/SondaSQL
 
 It contains `config.toml` with the settings and the sessions,
 `history.toml` with the last 500 statements run, `editors.toml` with the
-query tabs of every session, `window.toml` with the window size and
-position, and `sondasql.log` with the warnings of the last
-run, which helps in a bug report. Passwords are not stored there; they are in the system password store under the service name
-`SondaSQL`. Set the environment variable `SONDASQL_HOME` to use another
-folder.
+text of the query tabs of every session, `favorites.toml` with the saved
+queries, `window.toml` with the window size and position, and
+`sondasql.log` with the warnings of the last run, which helps in a bug
+report. A session that logs its statements writes them to `logs` there,
+unless you choose another file. Set the environment variable
+`SONDASQL_HOME` to use another folder.
+
+The passwords of sessions are not stored there; they are in the system
+password store under the service name `SondaSQL`. SQL is kept as you typed
+it, so a password written into a query tab stays in `editors.toml` until
+you close the tab.
+
+The web view keeps its own folder, with the layout of the window and the
+grids and the last values of query parameters (`:id`):
+
+| System | Web view folder |
+|---|---|
+| Windows | `%LOCALAPPDATA%\io.github.pascold.sondasql` |
+| macOS | `~/Library/WebKit/io.github.pascold.sondasql` |
+| Linux | `~/.local/share/io.github.pascold.sondasql` |
+
+To remove SondaSQL, delete the sessions in SondaSQL (their passwords go
+with them), quit, and delete both folders and the program.
 
 If `config.toml` cannot be read, SondaSQL starts with the default settings,
 says so in the status bar and keeps the old file as `config.toml.bak`.
+
+### What SondaSQL sends
+
+SondaSQL has no telemetry, no account and no server of its own. It
+connects to:
+
+- the database and SSH servers of your sessions, when you open or test one;
+- `api.github.com`, for the newest release, on start and once a day, unless
+  **Check for updates** is off. As with any visit, GitHub sees your IP
+  address; the request also names the version of SondaSQL. It has nothing
+  about you, your sessions or your databases. GitHub's
+  [privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement)
+  applies to it.
+
+On Windows the window is drawn by Microsoft Edge WebView2, a part of the
+system that can send
+[diagnostic data to Microsoft](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/data-privacy),
+as set in the privacy settings of Windows.
 
 ## Keyboard shortcuts
 

@@ -218,10 +218,10 @@ oglądasz jej dane albo piszesz SQL i go uruchamiasz.
   tabele innej bazy albo schematu.
 - **Duże tabele** działają płynnie: rysowane są tylko widoczne wiersze siatki.
 - **Informacja o aktualizacji**: „Nowa wersja” na pasku stanu prowadzi do
-  najnowszego wydania. SondaSQL wysyła jedno anonimowe zapytanie do
-  publicznego API GitHuba przy starcie i raz na dobę, gdy jest otwarty
-  (można to wyłączyć polem „Sprawdzaj aktualizacje” w ustawieniach); nic
-  więcej nie opuszcza Twojego komputera.
+  najnowszego wydania. SondaSQL pyta o nie publiczne API GitHuba przy
+  starcie i raz na dobę, gdy jest otwarty; wyłącza to pole „Sprawdzaj
+  aktualizacje” w ustawieniach. Zobacz
+  [Co wysyła SondaSQL](#co-wysyła-sondasql).
 - Interfejs po angielsku i po polsku, motyw jasny i ciemny (zgodny z
   systemem, chyba że wybierzesz inaczej), panel boczny, który można
   poszerzać i ukrywać (Ctrl+B), jeden plik wykonywalny, bez instalatora.
@@ -321,17 +321,49 @@ gh attestation verify sondasql-vX.Y.Z-windows-x86_64.exe --repo Pascold/SondaSQL
 | Linux | `~/.config/sondasql` |
 
 Zawiera `config.toml` z ustawieniami i sesjami, `history.toml` z ostatnimi
-500 wykonanymi zapytaniami, `editors.toml` z kartami zapytań każdej sesji,
-`window.toml` z rozmiarem i położeniem okna
-oraz `sondasql.log` z ostrzeżeniami z ostatniego uruchomienia, przydatny
-przy zgłaszaniu błędów.
-Hasła nie są tam zapisywane; są w systemowym magazynie haseł pod nazwą
-usługi `SondaSQL`. Ustaw zmienną środowiskową `SONDASQL_HOME`, żeby użyć
-innego folderu.
+500 wykonanymi zapytaniami, `editors.toml` z tekstem kart zapytań każdej
+sesji, `favorites.toml` z zapisanymi zapytaniami, `window.toml` z rozmiarem
+i położeniem okna oraz `sondasql.log` z ostrzeżeniami z ostatniego
+uruchomienia, przydatny przy zgłaszaniu błędów. Sesja, która zapisuje swoje
+polecenia, zapisuje je tam w folderze `logs`, chyba że wybierzesz inny plik.
+Ustaw zmienną środowiskową `SONDASQL_HOME`, żeby użyć innego folderu.
+
+Hasła sesji nie są tam zapisywane; są w systemowym magazynie haseł pod nazwą
+usługi `SondaSQL`. SQL jest zapisywany tak, jak go wpiszesz, więc hasło
+wpisane w karcie zapytania zostaje w `editors.toml`, dopóki nie zamkniesz
+karty.
+
+Web view ma własny folder, z układem okna i siatek oraz ostatnimi
+wartościami parametrów zapytań (`:id`):
+
+| System | Folder web view |
+|---|---|
+| Windows | `%LOCALAPPDATA%\io.github.pascold.sondasql` |
+| macOS | `~/Library/WebKit/io.github.pascold.sondasql` |
+| Linux | `~/.local/share/io.github.pascold.sondasql` |
+
+Żeby usunąć SondaSQL, usuń w nim sesje (razem z nimi znikną ich hasła),
+zamknij program i skasuj oba foldery oraz sam program.
 
 Jeśli nie da się odczytać `config.toml`, SondaSQL startuje z domyślnymi
 ustawieniami, informuje o tym na pasku stanu i zachowuje stary plik jako
 `config.toml.bak`.
+
+### Co wysyła SondaSQL
+
+SondaSQL nie ma telemetrii, kont ani własnego serwera. Łączy się z:
+
+- serwerami baz i SSH z Twoich sesji, gdy je otwierasz lub testujesz;
+- `api.github.com`, po numer najnowszego wydania, przy starcie i raz na dobę,
+  chyba że pole **Sprawdzaj aktualizacje** jest wyłączone. Jak przy każdej
+  wizycie GitHub widzi Twój adres IP; zapytanie podaje też wersję SondaSQL.
+  Nie ma w nim nic o Tobie, Twoich sesjach ani bazach. Dotyczą go
+  [zasady prywatności GitHuba](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
+
+W systemie Windows okno rysuje Microsoft Edge WebView2, część systemu, która
+może wysyłać
+[dane diagnostyczne do Microsoftu](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/data-privacy),
+zgodnie z ustawieniami prywatności Windows.
 
 ## Skróty klawiszowe
 
