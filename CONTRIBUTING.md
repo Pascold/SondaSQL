@@ -48,8 +48,11 @@ The application embeds the built user interface, so `cargo clippy` and
 from `assets/i18n/*.toml`; a test checks that every key used in `ui/src`
 exists. `npm run build` (and `npm run dev`) also runs
 `scripts/licenses.mjs`, which collects the licenses of the Rust crates and
-npm packages for **Help > About SondaSQL > Third-party licenses**; it needs
-`cargo` and `node_modules`.
+npm packages for **Help > About SondaSQL > Third-party licenses** and the
+releases; it needs `cargo` and `node_modules`. It stops at a package that
+ships no license file: put the one of its repository into
+`scripts/licenses`. Code or assets copied into this repository go into
+[ATTRIBUTIONS.md](ATTRIBUTIONS.md) with their license.
 
 ### Test databases
 

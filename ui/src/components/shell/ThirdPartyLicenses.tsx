@@ -13,6 +13,8 @@ interface Package {
   version: string;
   license: string;
   repository: string;
+  /** Where the source code of this version is, if its license asks to say. */
+  source?: string;
   /** Indexes of `Licenses.texts`. */
   texts: number[];
   /** The package has no license file: this is the standard text. */
@@ -139,10 +141,10 @@ function PackageList({ packages, texts }: { packages: Package[]; texts: string[]
               {expanded && (
                 <div className="space-y-2 px-3 pb-3 pl-8 text-xs select-text">
                   {p.repository && <p className="text-muted-foreground">{p.repository}</p>}
-                  {p.standard && <p className="text-muted-foreground">{t("about.licenses_standard")}</p>}
-                  {p.texts.length === 0 && (
-                    <p className="text-muted-foreground">{tf("about.licenses_no_text", { license: p.license })}</p>
+                  {p.source && (
+                    <p className="text-muted-foreground">{tf("about.licenses_source", { url: p.source })}</p>
                   )}
+                  {p.standard && <p className="text-muted-foreground">{t("about.licenses_standard")}</p>}
                   {p.texts.map((n) => (
                     <pre key={n} className="overflow-x-auto rounded-md bg-muted p-3 font-mono whitespace-pre-wrap">
                       {texts[n]}

@@ -91,7 +91,7 @@ licenses_none = "No package matches."
 licenses_loading = "Loading…"
 licenses_missing = "This build has no list of the licenses (it is made by npm run build)."
 licenses_standard = "The package ships no license file; this is the standard text of its license."
-licenses_no_text = "The package ships no license file. License: {license}; its text is in the repository above."
+licenses_source = "Source code of this version: {url}"
 
 [sessions]
 color = "Color"

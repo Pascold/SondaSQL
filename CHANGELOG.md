@@ -57,6 +57,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Third-party licenses** had gaps: the Rust standard library, the
+  WebView2 loader, Tailwind CSS and shadcn/ui were missing, and some
+  libraries had a standard text without their real copyright notice. Those
+  under the Mozilla Public License now link to their source code.
 - A stopped search in the database says how many tables it searched,
   instead of that no table has a matching row.
 - After `SET autocommit = 0`, rows saved in the Data tab wait for a commit

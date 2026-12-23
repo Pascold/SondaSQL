@@ -540,7 +540,9 @@ Do wyboru jedna z licencji:
 ### Zasoby zewnętrzne i znaki towarowe
 
 Ikony baz danych pochodzą z [Devicon](https://devicon.dev/) (licencja MIT,
-Copyright (c) 2015 konpa). Szczegóły i pełny tekst licencji są w
+Copyright (c) 2015 konpa), a komponenty interfejsu z
+[shadcn/ui](https://ui.shadcn.com/) (licencja MIT, Copyright (c) 2023
+shadcn). Szczegóły i pełne teksty licencji są w
 [ATTRIBUTIONS.md](ATTRIBUTIONS.md).
 
 MySQL is a trademark of Oracle and/or its affiliates. MariaDB is a

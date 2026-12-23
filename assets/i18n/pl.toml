@@ -91,7 +91,7 @@ licenses_none = "Żaden pakiet nie pasuje."
 licenses_loading = "Wczytywanie…"
 licenses_missing = "Ten build nie ma listy licencji (tworzy ją npm run build)."
 licenses_standard = "Pakiet nie zawiera pliku licencji; to standardowy tekst jego licencji."
-licenses_no_text = "Pakiet nie zawiera pliku licencji. Licencja: {license}; jej tekst jest w repozytorium powyżej."
+licenses_source = "Kod źródłowy tej wersji: {url}"
 
 [sessions]
 color = "Kolor"

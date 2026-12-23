@@ -536,7 +536,9 @@ at your option.
 ### Third-party assets and trademarks
 
 The database icons come from [Devicon](https://devicon.dev/) (MIT License,
-Copyright (c) 2015 konpa). Details and the full license text are in
+Copyright (c) 2015 konpa), the user interface components from
+[shadcn/ui](https://ui.shadcn.com/) (MIT License, Copyright (c) 2023
+shadcn). Details and the full license texts are in
 [ATTRIBUTIONS.md](ATTRIBUTIONS.md).
 
 MySQL is a trademark of Oracle and/or its affiliates. MariaDB is a
