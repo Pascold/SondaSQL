@@ -86,6 +86,7 @@ cargo test --workspace
 
 CI also runs `cargo deny check` (licenses, advisories, duplicate crates).
 To run it locally: `cargo install cargo-deny`, then `cargo deny check`.
+`node scripts/npm-licenses.mjs` checks the licenses of the npm packages.
 
 ## Guidelines
 

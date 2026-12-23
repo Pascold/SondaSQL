@@ -70,3 +70,5 @@ jobs:
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
           command: check advisories bans licenses sources
+      # cargo-deny does not see the npm packages.
+      - run: node scripts/npm-licenses.mjs
