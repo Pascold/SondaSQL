@@ -30,11 +30,14 @@ trademarks of their respective owners, and are used here solely to identify
 the database each connection points to. Their use does not imply any
 affiliation with or endorsement by the owners.
 
-- MySQL is a trademark of Oracle and/or its affiliates.
-- MariaDB is a registered trademark of MariaDB and its affiliates.
+- MySQL is a registered trademark of Oracle and/or its affiliates.
+- MariaDB is a registered trademark of MariaDB plc.
 - Postgres, PostgreSQL and the Slonik Logo are trademarks or registered
   trademarks of the PostgreSQL Community Association of Canada.
 - The SQLite name and logo belong to their owners.
+
+HeidiSQL is a separate project. SondaSQL imports its sessions and is not
+affiliated with or endorsed by it.
 
 ### Devicon license
 

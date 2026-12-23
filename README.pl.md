@@ -578,9 +578,9 @@ Copyright (c) 2015 konpa), a komponenty interfejsu z
 shadcn). Szczegóły i pełne teksty licencji są w
 [ATTRIBUTIONS.md](ATTRIBUTIONS.md).
 
-MySQL is a trademark of Oracle and/or its affiliates. MariaDB is a
-registered trademark of MariaDB and its affiliates. Postgres, PostgreSQL and
+MySQL is a registered trademark of Oracle and/or its affiliates. MariaDB is
+a registered trademark of MariaDB plc. Postgres, PostgreSQL and
 the Slonik Logo are trademarks or registered trademarks of the PostgreSQL
 Community Association of Canada. Logo służą tylko do pokazania, do jakiej
-bazy jest połączenie. SondaSQL nie jest powiązana z ich właścicielami ani
-przez nich wspierana.
+bazy jest połączenie. SondaSQL nie jest powiązana z ich właścicielami ani z
+projektem HeidiSQL i nie jest przez nich wspierana.
