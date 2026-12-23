@@ -95,9 +95,14 @@ jobs:
           name="sondasql-$TAG-${{ matrix.name }}"
           mkdir -p "dist/$name"
           cp "target/${{ matrix.target }}/release/sondasql" "dist/$name/"
-          cp README.md LICENSE-MIT LICENSE-APACHE CHANGELOG.md "dist/$name/"
+          cp README.md LICENSE-MIT LICENSE-APACHE ATTRIBUTIONS.md CHANGELOG.md "dist/$name/"
+          licenses=ui/src/generated/THIRD-PARTY-LICENSES.txt
+          cp "$licenses" "dist/$name/"
+          # Also a file of the release, for the Windows .exe, which stands alone.
+          cp "$licenses" "dist/sondasql-$TAG-third-party-licenses.txt"
           (cd dist && tar czf "$name.tar.gz" "$name" && rm -r "$name")
           (cd dist && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
+          (cd dist && sha256sum "sondasql-$TAG-third-party-licenses.txt" > "sondasql-$TAG-third-party-licenses.txt.sha256")
 
       - name: Package (macOS)
         if: runner.os == 'macOS'

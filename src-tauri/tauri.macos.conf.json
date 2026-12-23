@@ -9,6 +9,12 @@
       "../assets/icon/sondasql-512.png"
     ],
     "category": "DeveloperTool",
+    "resources": {
+      "../LICENSE-MIT": "LICENSE-MIT",
+      "../LICENSE-APACHE": "LICENSE-APACHE",
+      "../ATTRIBUTIONS.md": "ATTRIBUTIONS.md",
+      "../ui/src/generated/THIRD-PARTY-LICENSES.txt": "THIRD-PARTY-LICENSES.txt"
+    },
     "macOS": {
       "minimumSystemVersion": "10.15"
     }

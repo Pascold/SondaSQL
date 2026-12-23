@@ -21,6 +21,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A warning about uneven rows of a CSV file**: the import window says how
   many rows have too few or too many fields and on which lines they are,
   before and after the import.
+- Every release has the licenses of the libraries in SondaSQL as a text
+  file, `sondasql-vX.Y.Z-third-party-licenses.txt`. The Linux archive and
+  the macOS app have it inside, with `ATTRIBUTIONS.md`.
 
 ### Changed
 
