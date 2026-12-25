@@ -668,6 +668,15 @@ pub struct DumpExtras {
     /// Statements after all rows, such as attaching partitions, with the
     /// tables each one needs.
     pub at_end: Vec<(Vec<String>, String)>,
+    /// Statements that set the counters of a table once it has its rows, by
+    /// table.
+    pub counters: std::collections::BTreeMap<String, Vec<String>>,
+    /// Statements after everything else, such as row level security, with
+    /// the objects each one needs.
+    pub protection: Vec<(Vec<String>, String)>,
+    /// Statements that give the privileges on the objects, with the objects
+    /// each one needs: none for those of the whole database.
+    pub privileges: Vec<(Vec<String>, String)>,
     /// Tables whose rows are in others, each with one of those: a
     /// partitioned table and a partition of it. They are written together
     /// and the partitioned table first.
@@ -945,6 +954,11 @@ pub trait Driver: Send + Sync {
     /// Databases can be made and dropped from the tree.
     fn creates_databases(&self) -> bool {
         true
+    }
+
+    /// An SQL export can have the privileges on its objects.
+    fn dumps_privileges(&self) -> bool {
+        false
     }
 
     fn connect<'a>(

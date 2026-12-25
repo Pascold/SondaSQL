@@ -536,6 +536,7 @@ running = "{object}: obiekty {done} z {total}, wierszy: {rows}"
 done = "Wyeksportowano obiektów: {objects}, wierszy: {rows} do {path}."
 cancelled = "Eksport anulowany; plik nie został zachowany."
 failed = "Eksport się nie udał: {error}"
+privileges = "Uprawnienia (GRANT) ról, które istnieją w miejscu importu"
 nothing = "Wybierz co najmniej jedną tabelę lub widok."
 csv_hint = "Używa ustawień CSV z eksportu wyników: separatora, nagłówka, tekstu NULL, BOM i zabezpieczenia przed formułami."
 

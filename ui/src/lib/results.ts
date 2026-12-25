@@ -289,6 +289,8 @@ export interface DumpOptions {
   routines: boolean;
   dropObjects: boolean;
   createDatabase: boolean;
+  /** Who may do what with the objects (PostgreSQL). */
+  privileges: boolean;
   rowsPerInsert: number;
 }
 

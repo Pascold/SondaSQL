@@ -39,6 +39,7 @@ export function ObjectExportDialog() {
   const [routines, setRoutines] = useState(true);
   const [dropObjects, setDropObjects] = useState(true);
   const [createDatabase, setCreateDatabase] = useState(false);
+  const [privileges, setPrivileges] = useState(true);
   // Only databases a script can make and switch to (not PostgreSQL schemas
   // or SQLite files).
   const driverInfo = useDriver(target?.conn);
@@ -112,6 +113,7 @@ export function ObjectExportDialog() {
             routines: !single && routines,
             dropObjects,
             createDatabase,
+            privileges,
             rowsPerInsert,
           },
         }
@@ -226,6 +228,9 @@ export function ObjectExportDialog() {
                 <Check checked={dropObjects} onChange={setDropObjects} disabled={content === "data"} label={t("dump.drop")} />
                 {(!driverInfo || (driverInfo.createsDatabases && !driverInfo.schemas)) && (
                   <Check checked={createDatabase} onChange={setCreateDatabase} label={t("dump.create_database")} />
+                )}
+                {driverInfo?.dumpsPrivileges && (
+                  <Check checked={privileges} onChange={setPrivileges} disabled={content === "data"} label={t("dump.privileges")} />
                 )}
               </div>
 

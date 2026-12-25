@@ -51,6 +51,9 @@ pub struct DumpOptions {
     pub drop_objects: bool,
     /// Start with `CREATE DATABASE IF NOT EXISTS` and `USE`.
     pub create_database: bool,
+    /// Write who may do what with the objects, where the database can say
+    /// (see [`crate::Driver::dumps_privileges`]).
+    pub privileges: bool,
     pub rows_per_insert: usize,
 }
 
@@ -62,6 +65,7 @@ impl Default for DumpOptions {
             routines: true,
             drop_objects: true,
             create_database: false,
+            privileges: true,
             rows_per_insert: 100,
         }
     }
@@ -350,6 +354,12 @@ impl Export<'_> {
         database: &str,
         options: &DumpOptions,
     ) -> Result<ExportSummary, ExportError> {
+        // Names of this database stand alone, so that the dump loads into
+        // another one.
+        self.connection.use_database(database).await?;
+        for sql in self.dialect.dump_session() {
+            self.connection.execute(sql, 0).await?;
+        }
         let objects = self.connection.list_objects(database).await?;
         let chosen =
             |o: &&DbObject| options.objects.is_empty() || options.objects.contains(&o.name);
@@ -414,13 +424,6 @@ impl Export<'_> {
             _ => (0, 0),
         });
         self.total = types.len() + sequences.len() + tables.len() + views.len() + routines.len();
-
-        // Names of this database stand alone, so that the dump loads into
-        // another one.
-        self.connection.use_database(database).await?;
-        for sql in self.dialect.dump_session() {
-            self.connection.execute(sql, 0).await?;
-        }
 
         let q = |name: &str| self.dialect.quote_identifier(name);
         let content = match options.content {
@@ -580,10 +583,46 @@ impl Export<'_> {
                 .map(|(_, statement)| statement);
             deferred.splice(0..0, at_end);
         }
+        if options.content.data() {
+            let counters = tables.iter().filter_map(|t| extras.counters.get(&t.name));
+            deferred.extend(counters.flatten().cloned());
+        }
         if !deferred.is_empty() {
             writeln!(self.out, "\n-- Keys and counters")?;
             for statement in &deferred {
                 writeln!(self.out, "{statement};")?;
+            }
+        }
+        if options.content.structure() {
+            let written: BTreeSet<&str> = [&types, &sequences, &tables, &views, &routines]
+                .into_iter()
+                .flatten()
+                .map(|o| o.name.as_str())
+                .collect();
+            let whole = options.objects.is_empty();
+            let privileges = if options.privileges {
+                extras.privileges
+            } else {
+                Vec::new()
+            };
+            for (title, statements) in [
+                ("Row security and triggers that are off", extras.protection),
+                ("Privileges, of the roles that exist", privileges),
+            ] {
+                let mut title = Some(title);
+                for (needs, statement) in statements {
+                    let fits = if needs.is_empty() {
+                        whole
+                    } else {
+                        needs.iter().all(|n| written.contains(n.as_str()))
+                    };
+                    if fits {
+                        if let Some(title) = title.take() {
+                            writeln!(self.out, "\n-- {title}")?;
+                        }
+                        writeln!(self.out, "{statement};")?;
+                    }
+                }
             }
         }
         write!(self.out, "\n{}", self.dialect.dump_epilogue())?;
@@ -1230,6 +1269,7 @@ mod tests {
                 routines: false,
                 drop_objects: false,
                 create_database: true,
+                privileges: true,
                 rows_per_insert: 100,
             },
         };

@@ -24,6 +24,8 @@ pub struct DriverInfo {
     /// The kinds of objects the database has.
     object_kinds: &'static [ObjectKind],
     creates_databases: bool,
+    /// An SQL export can have the privileges on its objects.
+    dumps_privileges: bool,
     /// How the editor colors SQL.
     syntax: sondasql_core::sql::SqlSyntax,
     /// A user manager, and whether accounts have hosts.
@@ -59,6 +61,7 @@ pub fn drivers() -> Vec<DriverInfo> {
                 schemas: driver.schemas(),
                 object_kinds: driver.object_kinds(),
                 creates_databases: driver.creates_databases(),
+                dumps_privileges: driver.dumps_privileges(),
                 syntax: dialect.syntax(),
                 users: dialect.users().is_some(),
                 hosts: dialect.users().is_some_and(|u| u.hosts()),

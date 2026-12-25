@@ -582,6 +582,12 @@ pub(crate) async fn create_table(
             }
         }
     }
+    // A dump keeps the sequences of serial and identity columns as they are.
+    let (mut statements, own) = if dump {
+        crate::dump::own_sequences(client, schema, table, address, &mut columns).await?
+    } else {
+        Default::default()
+    };
     let constraints = crate::texts(client, CONSTRAINTS_SQL, &[schema, table], address).await?;
     let mut parts: Vec<String> = columns.iter().map(column_definition).collect();
     let mut after = Vec::new();
@@ -600,14 +606,15 @@ pub(crate) async fn create_table(
             parts.push(format!("CONSTRAINT {name} {definition}"));
         }
     }
-    let mut statements = vec![format!(
+    statements.push(format!(
         "CREATE TABLE {target} (\n  {}\n){}",
         parts.join(",\n  "),
         storage[0]
             .as_ref()
             .map(|key| format!(" PARTITION BY {key}"))
             .unwrap_or_default()
-    )];
+    ));
+    statements.extend(own);
     if storage[1].as_deref() == Some("true") {
         statements.push(format!("ALTER TABLE {target} SET UNLOGGED"));
     }

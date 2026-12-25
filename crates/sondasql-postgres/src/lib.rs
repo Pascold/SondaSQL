@@ -5,6 +5,7 @@
 //! a server connection for each database it opened.
 
 mod design;
+mod dump;
 mod namespace;
 mod objects;
 mod sql;
@@ -65,6 +66,10 @@ impl Driver for PostgresDriver {
 
     fn default_port(&self) -> u16 {
         5432
+    }
+
+    fn dumps_privileges(&self) -> bool {
+        true
     }
 
     fn schemas(&self) -> bool {
@@ -1381,6 +1386,9 @@ impl Connection for PgConnection {
                 after_table,
                 parts,
                 at_end,
+                counters: dump::counters(client, &schema, &address).await?,
+                protection: dump::protection(client, &schema, &address).await?,
+                privileges: dump::privileges(client, &schema, &address).await?,
                 ..DumpExtras::default()
             })
         })

@@ -112,6 +112,8 @@ export interface DriverInfo {
   schemas: boolean;
   objectKinds: ObjectKind[];
   createsDatabases: boolean;
+  /** An SQL export can have the privileges on its objects. */
+  dumpsPrivileges: boolean;
   syntax: SqlSyntax;
   users: boolean;
   /** Accounts have a host. */

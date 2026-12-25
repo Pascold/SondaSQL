@@ -1039,8 +1039,7 @@ pub(crate) fn statements(
     together(out)
 }
 
-/// The table at once, and after the rows its foreign keys and the counters
-/// of its serial and identity columns set past the highest value.
+/// The table at once, and after the rows its foreign keys.
 pub(crate) fn defer_in_dump(create: &str) -> (String, Vec<String>) {
     let statements = split_with(create, SqlSyntax::Postgres);
     let mut now = Vec::new();
@@ -1052,19 +1051,6 @@ pub(crate) fn defer_in_dump(create: &str) -> (String, Vec<String>) {
             later.push(statement.text.clone());
         } else {
             now.push(statement.text.clone());
-        }
-    }
-    if let Some(design) = parse(create) {
-        let first = Tokens::new(&statements[0].text);
-        let (_, schema, _) = first.qualified(2);
-        let table = match schema {
-            Some(schema) => format!("{}.{}", quote_ident(&schema), quote_ident(&design.name)),
-            None => quote_ident(&design.name),
-        };
-        for column in &design.columns {
-            if column.auto_increment || serial_base(column).is_some() {
-                later.push(count_on(&table, &column.name));
-            }
         }
     }
     (now.join(";\n"), later)
@@ -1181,15 +1167,11 @@ mod tests {
     }
 
     #[test]
-    fn dumps_add_keys_and_counters_last() {
+    fn dumps_add_keys_last() {
         let (now, later) = defer_in_dump(CREATE);
         assert!(!now.contains("FOREIGN KEY"));
         assert!(now.contains("CREATE INDEX orders_tags"));
         assert!(later[0].contains("FOREIGN KEY"));
-        assert_eq!(
-            later[1],
-            "SELECT setval(pg_get_serial_sequence('\"sales\".\"orders\"', 'id'), coalesce(max(\"id\"), 0) + 1, false) FROM \"sales\".\"orders\""
-        );
-        assert!(later[2].contains("'n'"));
+        assert_eq!(later.len(), 1);
     }
 }
