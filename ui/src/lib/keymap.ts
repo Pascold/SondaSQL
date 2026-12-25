@@ -21,6 +21,7 @@ export interface ShortcutCommand {
 
 export const SHORTCUT_COMMANDS = [
   { id: "sessions.open", scope: "window", keys: "mod+o" },
+  { id: "objects.open", scope: "window", keys: "mod+p" },
   { id: "query.new", scope: "window", keys: "mod+t" },
   { id: "tab.close", scope: "window", keys: "mod+w" },
   { id: "tab.next", scope: "window", keys: "mod+tab" },
@@ -63,11 +64,17 @@ export const DEFAULT_KEYMAP = Object.fromEntries(SHORTCUT_COMMANDS.map((c) => [c
 /** The text key of a command's name. */
 export const commandLabelKey = (id: CommandId) => `shortcuts.${id.replace(/\./g, "_")}`;
 
-/** The keymap with the changes of the settings; unknown ids are left out. */
+/** The keymap with the changes of the settings; unknown ids are left out.
+ *  Keys the user gave to a command are no longer the default of another,
+ *  such as one that is new in this version. */
 export function keymapOf(changes: Record<string, string> | undefined): Keymap {
   const keymap = { ...DEFAULT_KEYMAP };
   for (const [id, keys] of Object.entries(changes ?? {})) {
     if (id in keymap) keymap[id as CommandId] = keys;
+  }
+  const chosen = new Set(Object.values(changes ?? {}));
+  for (const { id, keys } of SHORTCUT_COMMANDS) {
+    if (!(changes && id in changes) && chosen.has(keys)) keymap[id] = "";
   }
   return keymap;
 }

@@ -346,7 +346,8 @@ const EDITED: ObjectKind[] = ["view", "procedure", "function", "trigger", "event
 /** Kinds of objects that are only shown and dropped. */
 const SHOWN: ObjectKind[] = ["sequence", "type", "extension"];
 
-const OBJECT_ICONS: Record<ObjectKind, ReactNode> = {
+/** The icon of each kind of object. */
+export const OBJECT_ICONS: Record<ObjectKind, ReactNode> = {
   table: <Table2 className="size-3.5 text-muted-foreground" />,
   view: <Eye className="size-3.5 text-muted-foreground" />,
   procedure: <SquareFunction className="size-3.5 text-muted-foreground" />,

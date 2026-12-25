@@ -1,4 +1,4 @@
-import { Database, PanelLeftClose, Plus } from "lucide-react";
+import { Database, PanelLeftClose, Plus, Search } from "lucide-react";
 
 import { ObjectTree } from "@/components/tree/ObjectTree";
 import { Button } from "@/components/ui/button";
@@ -25,6 +25,14 @@ export function Sidebar({ onCollapse }: Props) {
           {t("shell.connections")}
         </span>
         <div className="flex items-center">
+          {!empty && (
+            <IconButton
+              label={withKeys(t("quick.title"), keys("objects.open"))}
+              onClick={() => useApp.setState({ quickOpen: true })}
+            >
+              <Search className="size-4" />
+            </IconButton>
+          )}
           <IconButton label={withKeys(t("menu.sessions"), keys("sessions.open"))} onClick={openSessions}>
             <Plus className="size-4" />
           </IconButton>

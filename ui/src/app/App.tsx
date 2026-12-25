@@ -39,6 +39,7 @@ import { QueryTab } from "@/components/query/QueryTab";
 import { SessionManager } from "@/components/sessions/SessionManager";
 import { AboutDialog } from "@/components/shell/AboutDialog";
 import { MenuBar, type MenuActions } from "@/components/shell/MenuBar";
+import { QuickOpen } from "@/components/shell/QuickOpen";
 import { SettingsDialog } from "@/components/shell/SettingsDialog";
 import { Sidebar } from "@/components/shell/Sidebar";
 import { StatusBar } from "@/components/shell/StatusBar";
@@ -302,6 +303,7 @@ function Shell({ startup }: { startup: Startup }) {
 
   const actions: MenuActions = {
     openSessions: () => useApp.getState().setSessionManagerOpen(true),
+    openObject: () => useApp.setState({ quickOpen: true }),
     openQuery,
     openFile: () => openSqlFile(),
     openRecent: (path) => openSqlFile(path),
@@ -348,6 +350,7 @@ function Shell({ startup }: { startup: Startup }) {
       "tab.close": () => active && closeTab(active),
       "tab.next": () => switchTab(1),
       "tab.previous": () => switchTab(-1),
+      "objects.open": actions.openObject,
       "query.new": openQuery,
       "file.open": () => openSqlFile(),
       "file.save": () => saveSqlFile?.(false),
@@ -503,6 +506,7 @@ function Shell({ startup }: { startup: Startup }) {
       <NewFavoriteDialog />
       <UnsavedDialogs />
       <HistoryDialog />
+      <QuickOpen />
       <ParamsDialog />
       <EveryRowDialog />
       <SettingsDialog

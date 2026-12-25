@@ -21,6 +21,7 @@ import { useApp } from "@/stores/app";
 
 export interface MenuActions {
   openSessions: () => void;
+  openObject: () => void;
   openQuery: () => void;
   openFile: () => void;
   openRecent: (path: string) => void;
@@ -79,6 +80,10 @@ export function MenuBar({ theme, language, repositoryUrl, actions }: Props) {
             <MenubarShortcut>{keys("refresh")}</MenubarShortcut>
           </MenubarItem>
           <MenubarSeparator />
+          <MenubarItem onSelect={actions.openObject}>
+            {t("quick.menu")}
+            <MenubarShortcut>{keys("objects.open")}</MenubarShortcut>
+          </MenubarItem>
           <MenubarItem onSelect={actions.openQuery}>
             {t("menu.query")}
             <MenubarShortcut>{keys("query.new")}</MenubarShortcut>
