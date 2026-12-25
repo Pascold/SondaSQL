@@ -86,8 +86,14 @@ pub fn csv(result: &ResultSet, options: &CsvOptions) -> String {
     text
 }
 
+/// An `INSERT` ends at this size, even with fewer rows. Servers refuse
+/// longer statements than `max_allowed_packet`: 4 MB in MySQL 5.7, 16 MB in
+/// MariaDB.
+const INSERT_BYTES: usize = 1024 * 1024;
+
 /// `result` as `INSERT` statements into `table` (qualified with `database`
-/// when given), `rows_per_statement` rows each (at least one).
+/// when given), `rows_per_statement` rows each (at least one), or fewer of
+/// long ones.
 pub fn inserts(
     dialect: &dyn Dialect,
     database: Option<&str>,
@@ -104,21 +110,33 @@ pub fn inserts(
         .iter()
         .map(|c| dialect.quote_identifier(&c.name))
         .collect();
+    let start = format!(
+        "INSERT INTO {target} ({}){} VALUES\n  ",
+        columns.join(", "),
+        dialect.insert_overriding()
+    );
     let mut text = String::new();
-    for chunk in result.rows.chunks(rows_per_statement.max(1)) {
-        let rows: Vec<String> = chunk
-            .iter()
-            .map(|row| {
-                let values: Vec<String> = row.iter().map(|v| dialect.literal(v)).collect();
-                format!("({})", values.join(", "))
-            })
-            .collect();
-        text.push_str(&format!(
-            "INSERT INTO {target} ({}){} VALUES\n  {};\n",
-            columns.join(", "),
-            dialect.insert_overriding(),
-            rows.join(",\n  ")
-        ));
+    // Rows of the open statement, and where it began.
+    let (mut rows, mut began) = (0, 0);
+    for row in &result.rows {
+        let values: Vec<String> = row.iter().map(|v| dialect.literal(v)).collect();
+        let values = format!("({})", values.join(", "));
+        let full =
+            rows >= rows_per_statement.max(1) || text.len() - began + values.len() > INSERT_BYTES;
+        if rows > 0 && !full {
+            text.push_str(",\n  ");
+        } else {
+            if rows > 0 {
+                text.push_str(";\n");
+            }
+            (rows, began) = (0, text.len());
+            text.push_str(&start);
+        }
+        text.push_str(&values);
+        rows += 1;
+    }
+    if rows > 0 {
+        text.push_str(";\n");
     }
     text
 }
@@ -552,6 +570,19 @@ mod tests {
             rows: vec![],
         };
         assert_eq!(inserts(&Plain, None, "t", &empty, 100), "");
+        // Long rows make a statement end early; one alone may be longer.
+        let mut long = result();
+        long.rows = [400_000, 400_000, 400_000, 2_000_000, 1]
+            .map(|n| vec![Value::Text("x".repeat(n))])
+            .to_vec();
+        long.columns.truncate(1);
+        let text = inserts(&Plain, None, "t", &long, 100);
+        let rows: Vec<usize> = text
+            .split("INSERT INTO")
+            .skip(1)
+            .map(|s| s.matches("('").count())
+            .collect();
+        assert_eq!(rows, [2, 1, 1, 1]);
     }
 
     #[test]
