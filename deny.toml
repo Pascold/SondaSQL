@@ -7,6 +7,15 @@ all-features = true
 [advisories]
 version = 2
 yanked = "deny"
+# An exception that is no longer needed fails the check, so it gets removed.
+unused-ignored-advisory = "deny"
+ignore = [
+    # curve25519-dalek 4 comes with mysql_async 0.37 (ed25519 logins). The bug
+    # is only in its AVX-512 code, which needs a nightly compiler; SondaSQL is
+    # built with stable. Remove this with the mysql_async release that uses
+    # mysql_common 0.38 or newer.
+    { id = "RUSTSEC-2026-0620", reason = "only in nightly builds with AVX-512; waits for mysql_async" },
+]
 
 [licenses]
 version = 2
