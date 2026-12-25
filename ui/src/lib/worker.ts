@@ -91,6 +91,8 @@ export interface ExportProgress {
 export interface ExportSummary {
   objects: number;
   rows: number;
+  /** Texts cut because a cell of Excel cannot hold them. */
+  cut: number;
 }
 
 export interface ImportProgress {

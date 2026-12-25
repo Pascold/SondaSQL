@@ -422,7 +422,7 @@ result_unsaved = "Wyniki mają niezapisane zmiany. Zapisz je albo odrzuć, zanim
 
 [export]
 open = "Eksport…"
-open_hint = "Zapisz pokazane wiersze jako CSV albo polecenia SQL INSERT, albo je skopiuj."
+open_hint = "Zapisz pokazane wiersze jako CSV, plik Excela albo polecenia SQL INSERT, albo je skopiuj."
 title = "Eksport"
 what_page = "{table}, wiersze {from}–{to}"
 what_result = "Wynik zapytania {number}"
@@ -439,6 +439,8 @@ bom_hint = "Excel potrzebuje tego znacznika, aby poprawnie odczytać polskie lit
 formulas = "Zabezpiecz przed formułami"
 formulas_hint = "Teksty zaczynające się od =, +, - albo @ dostają na początku apostrof, żeby Excel ich nie wykonał. Plik nie zawiera wtedy dokładnie tego, co baza."
 hint_json = "Tablica z jednym obiektem na wiersz; liczby zostają liczbami, wartości binarne są szesnastkowo, a NULL to null."
+hint_xlsx = "Liczby, daty i godziny pozostają nimi w Excelu, a teksty tekstami: nic nie jest zgadywane. Liczby mające ponad 15 cyfr są zapisywane jako tekst, bo Excel by je zaokrąglił."
+cut = "Teksty skrócone do 32767 znaków, które mieści komórka Excela: {count}."
 hint_markdown = "Tabela do plików README, zgłoszeń i czatów; podziały linii stają się <br>."
 table = "Tabela"
 rows_per_insert = "Wierszy na INSERT"

@@ -32,6 +32,11 @@ pub async fn export_objects(
         ExportJob::Csv { table, .. } => {
             (export::file_name(table, export::Format::Csv), "CSV", "csv")
         }
+        ExportJob::Xlsx { table, .. } => (
+            export::file_name(table, export::Format::Xlsx),
+            "Excel",
+            "xlsx",
+        ),
     };
     let Some(path) = app
         .dialog()

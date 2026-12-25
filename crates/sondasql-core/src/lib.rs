@@ -36,6 +36,7 @@ pub mod summary;
 pub mod update;
 pub mod users;
 pub mod worker;
+pub mod xlsx;
 
 use std::fmt;
 use std::future::Future;

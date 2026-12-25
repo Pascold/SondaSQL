@@ -136,7 +136,7 @@ export interface CsvOptions {
 }
 
 export interface ExportOptions {
-  format: "csv" | "sql" | "json" | "markdown";
+  format: "csv" | "xlsx" | "sql" | "json" | "markdown";
   csv: CsvOptions;
   rowsPerInsert: number;
   withDatabase: boolean;
@@ -275,8 +275,9 @@ export const resultsApi = {
     invoke<void>("load_structure", { conn, request, database, name, kind }),
   exportText: (request: ExportRequest) => invoke<string>("export_text", { request }),
 
-  /** The path written, or `null` when the user cancelled. */
-  exportFile: (request: ExportRequest) => invoke<string | null>("export_file", { request }),
+  /** The file written and how many texts were cut for Excel, or `null`
+   *  when the user cancelled. */
+  exportFile: (request: ExportRequest) => invoke<{ path: string; cut: number } | null>("export_file", { request }),
 };
 
 export type DumpContent = "structureAndData" | "structure" | "data";
@@ -294,7 +295,8 @@ export interface DumpOptions {
 /** An export of whole objects to a file, done by the core. */
 export type ExportJob =
   | { kind: "sql"; database: string; options: DumpOptions }
-  | { kind: "csv"; database: string; table: string; options: CsvOptions };
+  | { kind: "csv"; database: string; table: string; options: CsvOptions }
+  | { kind: "xlsx"; database: string; table: string };
 
 export const exportsApi = {
   /** The path chosen, or `null` when the save dialog was cancelled. */

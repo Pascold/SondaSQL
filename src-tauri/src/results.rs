@@ -6,7 +6,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
-use sondasql_core::edit::{primary_key, statement, Edits, Shown};
+use sondasql_core::edit::{primary_key, statement, Dialect, Edits, Shown};
 use sondasql_core::export::{self, ExportOptions};
 use sondasql_core::worker::{Command, ConnId, Event, RequestId};
 use sondasql_core::{clipboard, summary, Column, ResultSet, TableStructure, Value};
@@ -1275,12 +1275,17 @@ pub struct ExportRequest {
     driver: String,
 }
 
-fn render(store: &ResultStore, request: &ExportRequest) -> Result<String, String> {
+/// Hands the rows of `request` to `render`, as [`export::render`] takes them.
+fn render<T>(
+    store: &ResultStore,
+    request: &ExportRequest,
+    render: impl FnOnce(&ResultSet, &ExportOptions, &dyn Dialect, Option<&str>, &str) -> T,
+) -> Result<T, String> {
     let driver = crate::drivers::registry()
         .find(&request.driver)
         .ok_or_else(|| format!("unknown database type {}", request.driver))?;
     store.with(request.id, |rows| {
-        export::render(
+        render(
             rows,
             &request.options,
             driver.dialect(),
@@ -1290,27 +1295,41 @@ fn render(store: &ResultStore, request: &ExportRequest) -> Result<String, String
     })
 }
 
+/// A file with exported rows.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportedFile {
+    path: String,
+    /// Texts cut because a cell of Excel cannot hold them.
+    cut: u64,
+}
+
 /// The export as text, for the clipboard.
 #[tauri::command]
 pub fn export_text(
     store: State<'_, ResultStore>,
     request: ExportRequest,
 ) -> Result<String, String> {
-    render(&store, &request)
+    render(&store, &request, export::render)
 }
 
-/// Asks where to save the export and writes it. Returns the path, or
+/// Asks where to save the export and writes it. Returns the file, or
 /// `None` when the user cancelled.
 #[tauri::command]
-pub async fn export_file(app: AppHandle, request: ExportRequest) -> Result<Option<String>, String> {
+pub async fn export_file(
+    app: AppHandle,
+    request: ExportRequest,
+) -> Result<Option<ExportedFile>, String> {
     use tauri_plugin_dialog::DialogExt;
-    let text = render(&app.state::<ResultStore>(), &request)?;
+    let (bytes, cut) = render(&app.state::<ResultStore>(), &request, export::render_file)?
+        .map_err(|e| e.to_string())?;
     let format = request.options.format;
     let filter = match format {
         export::Format::Csv => "CSV",
         export::Format::Sql => "SQL",
         export::Format::Json => "JSON",
         export::Format::Markdown => "Markdown",
+        export::Format::Xlsx => "Excel",
     };
     let Some(path) = app
         .dialog()
@@ -1322,8 +1341,11 @@ pub async fn export_file(app: AppHandle, request: ExportRequest) -> Result<Optio
         return Ok(None);
     };
     let path = path.into_path().map_err(|e| e.to_string())?;
-    export::write_file(&path, text.as_bytes()).map_err(|e| e.to_string())?;
-    Ok(Some(path.display().to_string()))
+    export::write_file(&path, &bytes).map_err(|e| e.to_string())?;
+    Ok(Some(ExportedFile {
+        path: path.display().to_string(),
+        cut,
+    }))
 }
 
 #[cfg(test)]

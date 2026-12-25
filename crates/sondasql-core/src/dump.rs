@@ -86,6 +86,18 @@ pub enum ExportJob {
         table: String,
         options: CsvOptions,
     },
+    /// Every row of one table or view as an Excel workbook.
+    Xlsx { database: String, table: String },
+}
+
+impl ExportJob {
+    fn database(&self) -> &str {
+        match self {
+            ExportJob::Sql { database, .. }
+            | ExportJob::Csv { database, .. }
+            | ExportJob::Xlsx { database, .. } => database,
+        }
+    }
 }
 
 /// How far an export is.
@@ -107,6 +119,9 @@ pub struct ExportProgress {
 pub struct ExportSummary {
     pub objects: usize,
     pub rows: u64,
+    /// Texts cut because a cell of Excel cannot hold them.
+    #[serde(default)]
+    pub cut: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -151,7 +166,7 @@ pub async fn run(
     };
     // Everything is read as it is now, so rows of one table fit those of
     // another when people work in the database meanwhile.
-    let (ExportJob::Sql { database, .. } | ExportJob::Csv { database, .. }) = job;
+    let database = job.database();
     let snapshot = export.connection.begin_snapshot(database).await;
     if let Err(error) = &snapshot {
         tracing::warn!("the export reads without a snapshot: {error}");
@@ -163,6 +178,7 @@ pub async fn run(
             table,
             options,
         } => export.csv(database, table, options).await,
+        ExportJob::Xlsx { database, table } => export.xlsx(database, table).await,
     };
     if snapshot.is_ok() {
         if let Err(error) = export.connection.end_snapshot(database).await {
@@ -325,6 +341,7 @@ impl Export<'_> {
         Ok(ExportSummary {
             objects: self.done,
             rows: self.rows,
+            cut: 0,
         })
     }
 
@@ -640,6 +657,22 @@ impl Export<'_> {
         .await?;
         self.done = 1;
         self.summary()
+    }
+
+    async fn xlsx(&mut self, database: &str, table: &str) -> Result<ExportSummary, ExportError> {
+        self.total = 1;
+        self.report(table)?;
+        let mut book = crate::xlsx::Workbook::new(table);
+        self.rows_of(database, table, None, |mut out, _, rows| {
+            book.add(&mut out, rows)
+        })
+        .await?;
+        let cut = book.finish(&mut self.out)?;
+        self.done = 1;
+        Ok(ExportSummary {
+            cut,
+            ..self.summary()?
+        })
     }
 
     /// Reads every row of `table` a chunk at a time, in the order of its
@@ -1040,7 +1073,8 @@ mod tests {
             result.unwrap(),
             ExportSummary {
                 objects: 4,
-                rows: 2500
+                rows: 2500,
+                cut: 0
             }
         );
         assert!(text.starts_with("-- SondaSQL export of the database `db`"));
@@ -1224,7 +1258,8 @@ mod tests {
             result.unwrap(),
             ExportSummary {
                 objects: 2,
-                rows: 2500
+                rows: 2500,
+                cut: 0
             }
         );
         assert!(!text.contains("CREATE"));

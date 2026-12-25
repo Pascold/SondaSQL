@@ -15,10 +15,10 @@ import { useApp } from "@/stores/app";
 type Message = { ok: boolean; text: string };
 
 /** How the formats are named on their buttons. */
-const FORMAT_NAMES = { csv: "CSV", sql: "SQL INSERT", json: "JSON", markdown: "Markdown" } as const;
+const FORMAT_NAMES = { csv: "CSV", xlsx: "Excel", sql: "SQL INSERT", json: "JSON", markdown: "Markdown" } as const;
 
-/** Shown rows as CSV, `INSERT` statements, JSON or Markdown, to a file or
- *  the clipboard. The choices stay for the next export. */
+/** Shown rows as CSV, an Excel file, `INSERT` statements, JSON or Markdown,
+ *  to a file or the clipboard. The choices stay for the next export. */
 export function ExportDialog() {
   const { t, tf } = useI18n();
   const source = useApp((s) => s.exportSource);
@@ -48,8 +48,11 @@ export function ExportDialog() {
   const toFile = async () => {
     setBusy(true);
     try {
-      const path = await resultsApi.exportFile(request());
-      if (path) setMessage({ ok: true, text: tf("export.saved", { rows, path }) });
+      const file = await resultsApi.exportFile(request());
+      if (file) {
+        const cut = file.cut > 0 ? ` ${tf("export.cut", { count: file.cut })}` : "";
+        setMessage({ ok: true, text: tf("export.saved", { rows, path: file.path }) + cut });
+      }
     } catch (error) {
       setMessage({ ok: false, text: String(error) });
     } finally {
@@ -79,13 +82,13 @@ export function ExportDialog() {
         <div className="grid grid-cols-[9rem_1fr] items-center gap-x-4 gap-y-3">
           <Label>{t("export.format")}</Label>
           <div className="flex rounded-md border p-0.5">
-            {(["csv", "sql", "json", "markdown"] as const).map((format) => (
+            {(["csv", "xlsx", "sql", "json", "markdown"] as const).map((format) => (
               <button
                 key={format}
                 type="button"
                 onClick={() => change({ format })}
                 className={cn(
-                  "flex-1 rounded px-3 py-1 text-xs",
+                  "flex-1 rounded px-2 py-1 text-xs whitespace-nowrap",
                   options.format === format ? "bg-accent font-medium" : "text-muted-foreground hover:text-foreground",
                 )}
               >
@@ -137,7 +140,7 @@ export function ExportDialog() {
                 />
               </div>
             </>
-          ) : options.format === "json" || options.format === "markdown" ? (
+          ) : options.format !== "sql" ? (
             <>
               <span />
               <p className="text-xs text-muted-foreground">{t(`export.hint_${options.format}`)}</p>
@@ -183,10 +186,12 @@ export function ExportDialog() {
         )}
 
         <div className="flex justify-end gap-2">
-          <Button variant="outline" onClick={toClipboard}>
-            <Clipboard className="size-4" />
-            {t("export.to_clipboard")}
-          </Button>
+          {options.format !== "xlsx" && (
+            <Button variant="outline" onClick={toClipboard}>
+              <Clipboard className="size-4" />
+              {t("export.to_clipboard")}
+            </Button>
+          )}
           <Button onClick={toFile} disabled={busy}>
             <Save className="size-4" />
             {t("export.to_file")}

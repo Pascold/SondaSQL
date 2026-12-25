@@ -236,6 +236,8 @@ pub enum Format {
     Sql,
     Json,
     Markdown,
+    /// An Excel workbook: a file only, never text.
+    Xlsx,
 }
 
 impl Format {
@@ -246,6 +248,7 @@ impl Format {
             Format::Sql => "sql",
             Format::Json => "json",
             Format::Markdown => "md",
+            Format::Xlsx => "xlsx",
         }
     }
 }
@@ -272,8 +275,8 @@ impl Default for ExportOptions {
     }
 }
 
-/// `result` in the chosen format. `database` and `table` name the target
-/// of `INSERT` statements.
+/// `result` as the text of the chosen format, empty for a workbook.
+/// `database` and `table` name the target of `INSERT` statements.
 pub fn render(
     result: &ResultSet,
     options: &ExportOptions,
@@ -285,6 +288,7 @@ pub fn render(
         Format::Csv => csv(result, &options.csv),
         Format::Json => json(result),
         Format::Markdown => markdown(result),
+        Format::Xlsx => String::new(),
         Format::Sql => {
             let database = database.filter(|_| options.with_database);
             inserts(
@@ -295,6 +299,24 @@ pub fn render(
                 options.rows_per_insert,
             )
         }
+    }
+}
+
+/// `result` as a file of the chosen format, and how many texts were cut
+/// because a cell of Excel cannot hold them. See [`render`].
+pub fn render_file(
+    result: &ResultSet,
+    options: &ExportOptions,
+    dialect: &dyn Dialect,
+    database: Option<&str>,
+    table: &str,
+) -> std::io::Result<(Vec<u8>, u64)> {
+    match options.format {
+        Format::Xlsx => crate::xlsx::workbook(result, table),
+        _ => Ok((
+            render(result, options, dialect, database, table).into_bytes(),
+            0,
+        )),
     }
 }
 

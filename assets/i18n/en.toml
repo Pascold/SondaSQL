@@ -422,7 +422,7 @@ result_unsaved = "The results have changes that are not saved. Save or discard t
 
 [export]
 open = "Export…"
-open_hint = "Save the shown rows as CSV or SQL INSERT statements, or copy them."
+open_hint = "Save the shown rows as CSV, an Excel file or SQL INSERT statements, or copy them."
 title = "Export"
 what_page = "{table}, rows {from}–{to}"
 what_result = "Query result {number}"
@@ -439,6 +439,8 @@ bom_hint = "Excel needs this mark to read accented letters in a CSV file correct
 formulas = "Protect against formulas"
 formulas_hint = "Texts that start with =, +, - or @ get an apostrophe in front, so that Excel does not run them. The file then no longer holds exactly what the database does."
 hint_json = "An array with one object per row; numbers stay numbers, binary values are hex and NULL is null."
+hint_xlsx = "Numbers, dates and times stay such in Excel, and texts stay texts: nothing is guessed. Numbers of more than 15 digits are written as text, because Excel would round them."
+cut = "Texts cut to the 32767 characters a cell of Excel can hold: {count}."
 hint_markdown = "A table for README files, issues and chats; line breaks become <br>."
 table = "Table"
 rows_per_insert = "Rows per INSERT"

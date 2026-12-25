@@ -21,7 +21,7 @@ type Running = { request: number; path: string; progress: ExportProgress | null 
 type Outcome = { ok: boolean; text: string };
 
 /** Exports a whole database, or a whole table or view, to a file: SQL with
- *  structure, data or both, or one table as CSV. The core writes the file
+ *  structure, data or both, or one table as CSV or an Excel file. The core writes the file
  *  in the background and reports its progress. */
 export function ObjectExportDialog() {
   const { t, tf } = useI18n();
@@ -33,7 +33,7 @@ export function ObjectExportDialog() {
     return databases?.state === "loaded" ? databases.value.find((d) => d.name === target.database) : undefined;
   });
 
-  const [format, setFormat] = useState<"sql" | "csv">("sql");
+  const [format, setFormat] = useState<"sql" | "csv" | "xlsx">("sql");
   const [content, setContent] = useState<DumpContent>("structureAndData");
   const [chosen, setChosen] = useState<Set<string>>(new Set());
   const [routines, setRoutines] = useState(true);
@@ -76,8 +76,9 @@ export function ObjectExportDialog() {
           setRunning((r) => {
             if (!r || r.request !== event.request) return r;
             if ("Ok" in event.result) {
-              const { objects, rows } = event.result.Ok;
-              setOutcome({ ok: true, text: tf("dump.done", { objects, rows, path: r.path }) });
+              const { objects, rows, cut } = event.result.Ok;
+              const note = cut > 0 ? ` ${tf("export.cut", { count: cut })}` : "";
+              setOutcome({ ok: true, text: tf("dump.done", { objects, rows, path: r.path }) + note });
             } else {
               setOutcome({
                 ok: false,
@@ -114,7 +115,9 @@ export function ObjectExportDialog() {
             rowsPerInsert,
           },
         }
-      : { kind: "csv", database: target.database, table: single!, options: csvDefaults };
+      : format === "csv"
+        ? { kind: "csv", database: target.database, table: single!, options: csvDefaults }
+        : { kind: "xlsx", database: target.database, table: single! };
     const request = requestId();
     setOutcome(null);
     try {
@@ -154,10 +157,11 @@ export function ObjectExportDialog() {
               <Label>{t("export.format")}</Label>
               <Segments
                 value={format}
-                onChange={(v) => setFormat(v as "sql" | "csv")}
+                onChange={(v) => setFormat(v as "sql" | "csv" | "xlsx")}
                 items={[
                   ["sql", "SQL"],
                   ["csv", "CSV"],
+                  ["xlsx", "Excel"],
                 ]}
               />
             </>
@@ -239,7 +243,7 @@ export function ObjectExportDialog() {
           ) : (
             <>
               <span />
-              <p className="text-xs text-muted-foreground">{t("dump.csv_hint")}</p>
+              <p className="text-xs text-muted-foreground">{t(format === "csv" ? "dump.csv_hint" : "export.hint_xlsx")}</p>
             </>
           )}
         </fieldset>
