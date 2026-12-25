@@ -2140,6 +2140,58 @@ async fn mysql_user_manager_round_trip() {
     user_manager_round_trip("mysql").await;
 }
 
+/// The accounts of MariaDB with an ed25519 password. The server has the
+/// plugin, but does not always load it.
+#[tokio::test]
+#[ignore = "needs the DBDock MariaDB database"]
+async fn mariadb_logs_in_with_ed25519() {
+    let target = target("mariadb");
+    let Some(root) = root_params(&target) else {
+        eprintln!("mariadb: no root password in DBDock, skipped");
+        return;
+    };
+    let mut c = MySqlDriver.connect(&root).await.expect("connect as root");
+    // An error says that it is loaded already.
+    let loaded = c.execute("INSTALL SONAME 'auth_ed25519'", 0).await.is_ok();
+    run_all(
+        c.as_mut(),
+        &["CREATE OR REPLACE USER sonda_ed25519@'%' \
+             IDENTIFIED VIA ed25519 USING PASSWORD('zażółć 1''2')"
+            .into()],
+    )
+    .await;
+    for tls in [TlsMode::Disabled, TlsMode::Unverified] {
+        // Images of MariaDB 10 have no certificate.
+        if tls != TlsMode::Disabled && MySqlDriver.connect(&params(&target, tls)).await.is_err() {
+            continue;
+        }
+        let login = |password: &str| ConnectParams {
+            user: "sonda_ed25519".into(),
+            password: password.into(),
+            database: None,
+            ..params(&target, tls)
+        };
+        let user = MySqlDriver
+            .connect(&login("zażółć 1'2"))
+            .await
+            .unwrap_or_else(|e| panic!("{tls:?}: {e}"));
+        user.close().await.expect("close");
+        let refused = MySqlDriver.connect(&login("wrong")).await.err();
+        assert!(
+            matches!(
+                refused,
+                Some(sondasql_core::Error::Server { code: 1045, .. })
+            ),
+            "{tls:?}: {refused:?}"
+        );
+    }
+    run_all(c.as_mut(), &["DROP USER sonda_ed25519@'%'".into()]).await;
+    if loaded {
+        run_all(c.as_mut(), &["UNINSTALL SONAME 'auth_ed25519'".into()]).await;
+    }
+    c.close().await.expect("close");
+}
+
 /// An event made, read back, altered and renamed with the statements of
 /// its editor.
 async fn events_round_trip(engine: &str) {

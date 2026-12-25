@@ -412,9 +412,9 @@ którego użytkownik może się łączyć (`'tester'@'%'` albo
 różne hosty.
 
 **„Authentication plugin is not supported”** — SondaSQL obsługuje
-`mysql_native_password` i `caching_sha2_password` (domyślny w MySQL 8), z
-TLS i bez. Inne wtyczki, takie jak `ed25519` w MariaDB, nie są jeszcze
-obsługiwane; użyj użytkownika z jedną z tych dwóch.
+`mysql_native_password`, `caching_sha2_password` (domyślny w MySQL 8) i
+`ed25519` (MariaDB), z TLS i bez. Inne wtyczki, takie jak `parsec` w
+MariaDB, nie są jeszcze obsługiwane; użyj użytkownika z jedną z tych trzech.
 
 **„Connection refused” albo „brak odpowiedzi w ciągu 10 sekund”** — serwer
 nie jest osiągalny pod tym hostem i portem. Sprawdź, czy działa, czy

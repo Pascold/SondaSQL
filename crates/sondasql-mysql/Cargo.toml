@@ -10,7 +10,7 @@ authors.workspace = true
 publish.workspace = true
 
 [dependencies]
-mysql_async = { version = "0.37", default-features = false, features = ["default-rustls-ring"] }
+mysql_async = { version = "0.37", default-features = false, features = ["client_ed25519", "default-rustls-ring"] }
 sondasql-core = { version = "0.4.2", path = "../sondasql-core" }
 tokio = { version = "1", features = ["time"] }
 tracing = "0.1.41"

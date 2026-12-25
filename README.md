@@ -413,9 +413,9 @@ host the user is allowed to connect from (`'tester'@'%'` or
 different hosts.
 
 **"Authentication plugin is not supported"** — SondaSQL supports
-`mysql_native_password` and `caching_sha2_password` (the MySQL 8 default),
-with and without TLS. Other plugins, such as `ed25519` on MariaDB, are not
-supported yet; use a user with one of the two.
+`mysql_native_password`, `caching_sha2_password` (the MySQL 8 default) and
+`ed25519` (MariaDB), with and without TLS. Other plugins, such as `parsec`
+on MariaDB, are not supported yet; use a user with one of the three.
 
 **"Connection refused" or "no answer within 10 seconds"** — the server is
 not reachable on that host and port. Check that it runs, that it listens on
