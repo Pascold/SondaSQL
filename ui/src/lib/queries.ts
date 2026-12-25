@@ -79,7 +79,9 @@ export const queriesApi = {
    *  changes whole. */
   check: (driver: string, script: string, mode: RunMode, from: number, to: number) =>
     invoke<{ parameters: string[]; everyRow: string[] }>("check_query", { driver, script, mode, from, to }),
-  /** `other`: a database or schema the text names before a dot, and its namespace. */
+  /** The databases or schemas the tables of the statement around `cursor` are in. */
+  spacesUsed: (driver: string, text: string, cursor: number) => invoke<string[]>("spaces_used", { driver, text, cursor }),
+  /** `others`: databases or schemas the text names before a dot, each with its namespace. */
   complete: (
     conn: ConnId,
     database: string | null,
@@ -87,8 +89,8 @@ export const queriesApi = {
     cursor: number,
     explicit: boolean,
     driver: string,
-    other: [string, string] | null,
-  ) => invoke<Completions | null>("complete", { conn, database, text, cursor, explicit, driver, other }),
+    others: [string, string][],
+  ) => invoke<Completions | null>("complete", { conn, database, text, cursor, explicit, driver, others }),
   append: (text: string, sql: string) => invoke<string>("append_statement", { text, sql }),
   /** True if a result of `sql` shows one row of its table per row. */
   selectsOneTable: (driver: string, sql: string) => invoke<boolean>("selects_one_table", { driver, sql }),

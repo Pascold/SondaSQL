@@ -125,11 +125,15 @@ interface QueryStore {
   append: (id: string, sql: string) => void;
   /** Reads the names of the tab's database (again with `force`). */
   loadNames: (id: string, force?: boolean) => void;
-  /** Reads the names of another database of a connection, once. */
-  loadNamesOf: (conn: ConnId, database: string) => void;
+  /** Reads the names of another database of a connection, once; done when
+   *  they are there, or after a while without them. */
+  loadNamesOf: (conn: ConnId, database: string) => Promise<void>;
   close: (id: string) => void;
   handle: (event: WorkerEvent) => void;
 }
+
+/** How long a completion waits for the names of another database, in ms. */
+const NAMES_WAIT = 2000;
 
 const namesKey = (conn: ConnId, database: string) => `${conn}/${database}`;
 
@@ -279,7 +283,20 @@ export const useQueries = create<QueryStore>((set, get) => {
       if (!tab?.database) return;
       load(tab.conn, tab.database, force);
     },
-    loadNamesOf: (conn, database) => load(conn, database, false),
+    loadNamesOf(conn, database) {
+      load(conn, database, false);
+      const loading = () => get().names[namesKey(conn, database)]?.state === "loading";
+      if (!loading()) return Promise.resolve();
+      return new Promise((resolve) => {
+        const finish = () => {
+          stop();
+          clearTimeout(timer);
+          resolve();
+        };
+        const stop = useQueries.subscribe(() => !loading() && finish());
+        const timer = setTimeout(finish, NAMES_WAIT);
+      });
+    },
 
     close(id) {
       const tab = get().tabs[id];

@@ -411,10 +411,20 @@ pub struct Completions {
     items: Vec<Suggestion>,
 }
 
+/// The databases or schemas that the tables of the statement around
+/// `cursor` (UTF-16 units) are in, as it names them.
+#[tauri::command]
+pub fn spaces_used(driver: String, text: String, cursor: usize) -> Vec<String> {
+    let syntax = crate::drivers::registry()
+        .find(&driver)
+        .map_or_else(Default::default, |driver| driver.dialect().syntax());
+    complete::spaces_used(&text, run::byte_offset(&text, cursor), syntax)
+}
+
 /// Tables, columns, functions and keywords for the word before `cursor`
 /// (UTF-16 units) in the SQL of `driver`; after `table.` that table's
-/// columns, after `other.` the tables of `other` (a database or schema
-/// and its namespace). Without a word only when `explicit` (Ctrl+Space).
+/// columns, after `other.` the tables of one of `others` (databases or
+/// schemas, each with its namespace). Without a word only when `explicit` (Ctrl+Space).
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub fn complete(
@@ -425,25 +435,30 @@ pub fn complete(
     cursor: usize,
     explicit: bool,
     driver: String,
-    other: Option<(String, String)>,
+    others: Vec<(String, String)>,
 ) -> Option<Completions> {
     let all = lock(&queries.names);
     let empty = Names::default();
     let names = database
         .and_then(|database| all.get(&(conn, database)))
         .unwrap_or(&empty);
-    // A database or schema the text names before a dot, by its namespace.
-    let other = other.as_ref().and_then(|(qualifier, namespace)| {
-        all.get(&(conn, namespace.clone()))
-            .map(|names| (qualifier.as_str(), names))
-    });
+    // Databases or schemas the text names before a dot, by their namespace.
+    // One whose names are not read yet has none: those of the tab would be
+    // of other tables.
+    let others: Vec<(&str, &Names)> = others
+        .iter()
+        .map(|(qualifier, namespace)| {
+            let names = all.get(&(conn, namespace.clone())).unwrap_or(&empty);
+            (qualifier.as_str(), names)
+        })
+        .collect();
     let syntax = crate::drivers::registry()
         .find(&driver)
         .map_or_else(Default::default, |driver| driver.dialect().syntax());
     let context = complete::Context {
         names,
         syntax,
-        other,
+        others: &others,
     };
     let cursor = run::byte_offset(&text, cursor);
     let suggestions = complete::suggest_in(&text, cursor, &context, explicit)?;

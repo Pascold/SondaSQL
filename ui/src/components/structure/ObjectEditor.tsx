@@ -56,7 +56,7 @@ export function ObjectEditor({ tab, conn, database, kind, name, table, onSaved, 
   );
   const complete = useCallback(
     (text: string, cursor: number, explicit: boolean) =>
-      queriesApi.complete(conn, database, text, cursor, explicit, connection?.session.driver ?? "", null).then((found) =>
+      queriesApi.complete(conn, database, text, cursor, explicit, connection?.session.driver ?? "", []).then((found) =>
         found
           ? {
               from: found.from,

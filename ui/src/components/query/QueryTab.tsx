@@ -40,16 +40,21 @@ function lastName(text: string): [string, string] | null {
 }
 
 /** The database or schema that the text before the cursor names before a
- *  dot (`audit.` or `audit.logs.`), and its namespace, if the connection
- *  has it and it is not the one of the tab. */
-function otherNamespace(head: string, connection: Connection | undefined, database: string | null): [string, string] | null {
+ *  dot: `audit.` or `audit.logs.`. */
+function typedSpace(head: string): string | null {
   const typed = head.replace(/[\p{L}\p{N}_$]*$/u, "");
-  if (!typed.endsWith(".") || connection?.databases.state !== "loaded") return null;
+  if (!typed.endsWith(".")) return null;
   let found = lastName(typed.slice(0, -1));
   if (!found) return null;
   // `db.table.`: the database is the name before the table.
   if (found[1].endsWith(".")) found = lastName(found[1].slice(0, -1)) ?? found;
-  const name = found[0];
+  return found[0];
+}
+
+/** The database or schema `name` and its namespace, if the connection has
+ *  it and it is not the one of the tab. */
+function otherNamespace(name: string, connection: Connection | undefined, database: string | null): [string, string] | null {
+  if (connection?.databases.state !== "loaded") return null;
   const nodes = connection.databases.value;
   const own = nodes.find((d) => d.name === database);
   // A schema of the same database, or another database.
@@ -91,10 +96,15 @@ export function QueryTab({ id }: { id: string }) {
       const current = useQueries.getState().tabs[id];
       if (!current) return null;
       const connection = connectionOf(useConnections.getState().list, current.conn);
-      const other = otherNamespace(text.slice(0, cursor), connection, current.database);
-      if (other) useQueries.getState().loadNamesOf(current.conn, other[1]);
       const driver = connection?.session.driver ?? "";
-      const found = await queriesApi.complete(current.conn, current.database, text, cursor, explicit, driver, other);
+      const spaces = new Set(await queriesApi.spacesUsed(driver, text, cursor));
+      const typed = typedSpace(text.slice(0, cursor));
+      if (typed) spaces.add(typed);
+      const others = [...spaces]
+        .map((name) => otherNamespace(name, connection, current.database))
+        .filter((other) => other !== null);
+      await Promise.all(others.map((other) => useQueries.getState().loadNamesOf(current.conn, other[1])));
+      const found = await queriesApi.complete(current.conn, current.database, text, cursor, explicit, driver, others);
       if (!found) return null;
       return {
         from: found.from,

@@ -57,9 +57,10 @@ pub struct Context<'a> {
     /// Tables and columns of the database the editor runs in.
     pub names: &'a Names,
     pub syntax: SqlSyntax,
-    /// Another database (or schema) the text names before a dot, and its
-    /// names, for `other.table` and `other.table.column`.
-    pub other: Option<(&'a str, &'a Names)>,
+    /// Other databases (or schemas) the text names before a dot, and their
+    /// names, for `other.table`, `other.table.column` and the columns of
+    /// `FROM other.table alias`.
+    pub others: &'a [(&'a str, &'a Names)],
 }
 
 /// Functions offered after a few letters, by database. Only those that
@@ -663,18 +664,33 @@ fn token_name(text: &str, token: &Token) -> String {
     }
 }
 
-/// The table that the statement around `cursor` names `alias`, as in
-/// `FROM customers c`, `JOIN orders AS o` or `UPDATE items i`.
-fn table_of_alias(text: &str, cursor: usize, alias: &str, syntax: SqlSyntax) -> Option<String> {
-    statement_tables(text, cursor, syntax)
-        .into_iter()
-        .find(|(_, a)| a.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(alias)))
-        .map(|(table, _)| table)
+/// A table as a statement names it: `database.table alias`.
+struct UsedTable {
+    /// The database or schema before the dot.
+    space: Option<String>,
+    table: String,
+    alias: Option<String>,
 }
 
-/// The tables of the statement around `cursor` and their aliases, in the
-/// order the statement names them.
-fn statement_tables(text: &str, cursor: usize, syntax: SqlSyntax) -> Vec<(String, Option<String>)> {
+/// The databases or schemas that the statement around `cursor` names before
+/// its tables, as in `FROM audit.logs l`, each once.
+pub fn spaces_used(text: &str, cursor: usize, syntax: SqlSyntax) -> Vec<String> {
+    let mut spaces: Vec<String> = Vec::new();
+    for space in statement_tables(text, cursor, syntax)
+        .into_iter()
+        .filter_map(|used| used.space)
+    {
+        if !spaces.contains(&space) {
+            spaces.push(space);
+        }
+    }
+    spaces
+}
+
+/// The tables of the statement around `cursor`, as in `FROM customers c`,
+/// `JOIN orders AS o` or `UPDATE items i`, in the order the statement names
+/// them.
+fn statement_tables(text: &str, cursor: usize, syntax: SqlSyntax) -> Vec<UsedTable> {
     let statements = split_with(text, syntax);
     let range = statement_at(&statements, cursor).map_or(0..text.len(), |s| s.start..s.end);
     let sql = &text[range];
@@ -707,10 +723,12 @@ fn statement_tables(text: &str, cursor: usize, syntax: SqlSyntax) -> Vec<(String
             if !is_name(i) {
                 break;
             }
+            let mut space = None;
             let mut table = token_name(sql, &tokens[i]);
             i += 1;
             // `database.table`
             if word(i) == Some(".") && is_name(i + 1) {
+                space = Some(table);
                 table = token_name(sql, &tokens[i + 1]);
                 i += 2;
             }
@@ -722,7 +740,11 @@ fn statement_tables(text: &str, cursor: usize, syntax: SqlSyntax) -> Vec<(String
                 alias = Some(token_name(sql, &tokens[i]));
                 i += 1;
             }
-            found.push((table, alias));
+            found.push(UsedTable {
+                space,
+                table,
+                alias,
+            });
             if word(i) != Some(",") {
                 break;
             }
@@ -739,7 +761,7 @@ pub fn suggest(text: &str, cursor: usize, names: &Names, explicit: bool) -> Opti
     let context = Context {
         names,
         syntax: SqlSyntax::MySql,
-        other: None,
+        others: &[],
     };
     suggest_in(text, cursor, &context, explicit)
 }
@@ -796,10 +818,13 @@ pub fn suggest_in(
     };
     let other = |q: &str| {
         context
-            .other
-            .filter(|(o, _)| o.eq_ignore_ascii_case(q))
-            .map(|(_, n)| n)
+            .others
+            .iter()
+            .find(|(o, _)| o.eq_ignore_ascii_case(q))
+            .map(|(_, n)| *n)
     };
+    // The names of the database a table of the statement is in.
+    let home = |used: &UsedTable| used.space.as_deref().and_then(other).unwrap_or(names);
     let columns_of = |names: &Names, table: &str, items: &mut Vec<Suggestion>| {
         for (_, column) in names
             .columns
@@ -834,23 +859,29 @@ pub fn suggest_in(
                     }
                 }
             }
-            let table = if is_table {
-                qualifier
-            } else {
-                table_of_alias(text, cursor, &qualifier, syntax).unwrap_or(qualifier)
-            };
-            columns_of(names, &table, &mut items);
+            let used = statement_tables(text, cursor, syntax);
+            let alias = used.iter().find(|used| {
+                (used.alias.as_deref()).is_some_and(|a| a.eq_ignore_ascii_case(&qualifier))
+            });
+            // `FROM other.logs WHERE logs.`
+            let named = used
+                .iter()
+                .find(|used| used.alias.is_none() && used.table.eq_ignore_ascii_case(&qualifier));
+            match alias.filter(|_| !is_table).or(named) {
+                Some(used) => columns_of(home(used), &used.table, &mut items),
+                None => columns_of(names, &qualifier, &mut items),
+            }
         }
         None => {
             // Columns of the tables the statement uses come first.
             let used = statement_tables(text, cursor, syntax);
             let several = used.len() > 1;
             let mut seen: Vec<String> = Vec::new();
-            for (table, _) in &used {
-                for (t, column) in names
+            for used in &used {
+                for (t, column) in home(used)
                     .columns
                     .iter()
-                    .filter(|(t, _)| t.eq_ignore_ascii_case(table))
+                    .filter(|(t, _)| t.eq_ignore_ascii_case(&used.table))
                 {
                     if matches(column) && !seen.iter().any(|s| s.eq_ignore_ascii_case(column)) {
                         seen.push(column.clone());
@@ -1060,12 +1091,50 @@ mod tests {
     }
 
     #[test]
+    fn columns_of_an_alias_from_another_database() {
+        let audit = Names::from_columns(vec![
+            ("logs".into(), "level".into()),
+            ("orders".into(), "changed_by".into()),
+        ]);
+        let context = Context {
+            names: &names(),
+            syntax: SqlSyntax::MySql,
+            others: &[("audit", &audit)],
+        };
+        let at = |text: &str| {
+            let cursor = text.find('|').unwrap();
+            let found = suggest_in(&text.replace('|', ""), cursor, &context, false);
+            labels(&found).join(" ")
+        };
+        assert_eq!(at("SELECT l.| FROM audit.logs l"), "level");
+        assert_eq!(at("SELECT l.| FROM `audit`.logs AS l"), "level");
+        assert_eq!(at("SELECT * FROM audit.logs WHERE logs.|"), "level");
+        // A table of the same name in both: the one the statement names.
+        assert_eq!(at("SELECT o.| FROM audit.orders o"), "changed_by");
+        assert_eq!(at("SELECT o.| FROM orders o"), "customer_id total");
+        assert_eq!(at("SELECT orders.| FROM audit.orders"), "changed_by");
+        assert_eq!(at("SELECT lev| FROM audit.logs"), "level");
+        assert_eq!(
+            at("SELECT o.|, a.level FROM orders o JOIN audit.logs a"),
+            "customer_id total"
+        );
+        assert_eq!(
+            spaces_used(
+                "SELECT 1 FROM x.y; SELECT * FROM audit.logs, a, audit.b JOIN `c d`.e",
+                25,
+                SqlSyntax::MySql
+            ),
+            ["audit", "c d"]
+        );
+    }
+
+    #[test]
     fn functions_of_the_database() {
         let empty = Names::default();
         let context = |syntax| Context {
             names: &empty,
             syntax,
-            other: None,
+            others: &[],
         };
         let labels_in = |text: &str, syntax| {
             labels(&suggest_in(text, text.len(), &context(syntax), false))
@@ -1124,7 +1193,7 @@ mod tests {
         let context = Context {
             names: &names,
             syntax: SqlSyntax::Postgres,
-            other: None,
+            others: &[],
         };
         let text = "SELECT o. FROM \"Orders\" o";
         let found = suggest_in(text, 9, &context, false).unwrap();
@@ -1149,7 +1218,7 @@ mod tests {
         let context = Context {
             names: &names(),
             syntax: SqlSyntax::MySql,
-            other: Some(("audit", &other)),
+            others: &[("audit", &other)],
         };
         let text = "SELECT * FROM audit.";
         let found = suggest_in(text, text.len(), &context, false).unwrap();

@@ -142,6 +142,7 @@ pub fn run() {
             tools::save_favorites,
             queries::load_structure,
             queries::complete,
+            queries::spaces_used,
             queries::append_statement,
             queries::selects_one_table,
             queries::check_query,
