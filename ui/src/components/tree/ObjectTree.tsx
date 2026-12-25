@@ -1,4 +1,4 @@
-import { Activity, CalendarClock, ChevronRight, Copy, Database, DatabaseZap, Download, Eraser, Eye, FileCode2, FolderTree, FunctionSquare, Gauge, GitCompareArrows, ListOrdered, Loader2, PenLine, Plus, Puzzle, RefreshCw, Search, Shapes, SquareFunction, SquareTerminal, Table2, TableProperties, Trash2, Unplug, Upload, UsersRound, Wrench, Zap } from "lucide-react";
+import { Activity, CalendarClock, ChevronRight, Copy, CopyPlus, Database, DatabaseZap, Download, Eraser, Eye, FileCode2, FolderTree, FunctionSquare, Gauge, GitCompareArrows, ListOrdered, Loader2, PenLine, Plus, Puzzle, RefreshCw, Search, Shapes, SquareFunction, SquareTerminal, Table2, TableProperties, Trash2, Unplug, Upload, UsersRound, Wrench, Zap } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
 
@@ -201,6 +201,10 @@ function DatabaseRow({ conn, database, depth = 1 }: { conn: number; database: Da
               <ContextMenuItem onSelect={() => useApp.setState({ objectExport: { conn, database: database.name } })}>
                 <Download />
                 {t("dump.menu_database")}
+              </ContextMenuItem>
+              <ContextMenuItem onSelect={() => useApp.setState({ copyTables: { conn, database: database.name, table: null } })}>
+                <CopyPlus />
+                {t("copy.menu")}
               </ContextMenuItem>
               <ContextMenuItem disabled={readOnly} onSelect={() => useApp.setState({ importTarget: { conn, database: database.name } })}>
                 <Upload />
@@ -490,6 +494,10 @@ function ObjectRow({ node, depth = 2 }: { node: Extract<Node, { kind: "object" }
         <ContextMenuItem onSelect={open}>
           <Download />
           {t("dump.menu_table")}
+        </ContextMenuItem>
+        <ContextMenuItem onSelect={() => useApp.setState({ copyTables: { conn, database, table: name } })}>
+          <CopyPlus />
+          {t("copy.menu")}
         </ContextMenuItem>
         <ContextMenuSeparator />
         {kind === "table" ? (

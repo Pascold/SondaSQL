@@ -568,6 +568,7 @@ async fn dumps_come_back_and_csv_files_go_in() {
             database: None,
             stop_on_error: true,
             syntax: SqlSyntax::Sqlite,
+            ..ImportOptions::default()
         },
         &mut |_| {},
         &AtomicBool::new(false),
@@ -940,6 +941,7 @@ async fn import(
             database: None,
             stop_on_error,
             syntax: SqlSyntax::Sqlite,
+            ..Default::default()
         },
         &mut |_| {},
         &AtomicBool::new(false),
@@ -1113,6 +1115,7 @@ async fn hard_databases_come_back() {
             database: None,
             stop_on_error: false,
             syntax: SqlSyntax::Sqlite,
+            ..ImportOptions::default()
         },
         &mut |_| {},
         &AtomicBool::new(false),
@@ -1167,4 +1170,87 @@ async fn rows_of_nothing_but_defaults() {
         .unwrap();
     let all = rows(c.as_mut(), "SELECT id, a FROM t").await;
     assert_eq!(all, [[Value::Int(1), Value::Int(7)]]);
+}
+
+/// Tables go from one file to another; nothing is replaced unasked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tables_are_copied_to_another_file() {
+    use sondasql_core::copy::{self, CopyError, CopyJob};
+    use sondasql_core::dump::DumpContent;
+
+    let (from, to) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut source = open(&from).await;
+    run_script(source.as_mut(), SCHEMA).await;
+    let job = |content, objects: &[&str], replace| CopyJob {
+        database: "main".into(),
+        to_database: "main".into(),
+        content,
+        objects: objects.iter().map(|o| (*o).to_owned()).collect(),
+        routines: true,
+        replace,
+    };
+    let copy = |job: CopyJob| async {
+        let (source, target) = (open(&from).await, open(&to).await);
+        copy::run(
+            source,
+            target,
+            SqliteDriver.dialect(),
+            job,
+            |_| {},
+            Default::default(),
+        )
+        .await
+    };
+    let both = DumpContent::StructureAndData;
+    let done = copy(job(both, &[], false)).await.unwrap();
+    assert_eq!(done.rows, 6);
+    assert!(done.issues.is_empty());
+    let mut target = open(&to).await;
+    let all = "SELECT * FROM orders ORDER BY id";
+    assert_eq!(
+        rows(target.as_mut(), all).await,
+        rows(source.as_mut(), all).await
+    );
+    assert_eq!(
+        source.list_objects("main").await.unwrap(),
+        target.list_objects("main").await.unwrap()
+    );
+
+    let failed = |result: Result<_, CopyError>| match result {
+        Err(CopyError::Failed(issue)) => issue,
+        other => panic!("{other:?}"),
+    };
+    let there = failed(copy(job(both, &["orders"], false)).await);
+    assert_eq!(there.message, "the target already has orders");
+    run_script(
+        target.as_mut(),
+        "DELETE FROM orders; DROP VIEW big_orders; ALTER TABLE customers RENAME TO clients",
+    )
+    .await;
+    let missing = failed(copy(job(DumpContent::Data, &["customers"], false)).await);
+    assert_eq!(missing.message, "the target does not have customers");
+    // The rows alone go into the table that is there.
+    let done = copy(job(DumpContent::Data, &["orders"], false))
+        .await
+        .unwrap();
+    assert_eq!((done.objects, done.rows), (1, 3));
+    // The same rows again break the key: the copy stops and says where.
+    let twice = failed(copy(job(DumpContent::Data, &["orders"], false)).await);
+    assert!(twice.message.contains("UNIQUE"), "{twice:?}");
+    assert!(twice.statement.unwrap().starts_with("INSERT INTO"));
+    assert_eq!(rows(target.as_mut(), all).await.len(), 3);
+    copy(job(both, &["orders"], true)).await.unwrap();
+    assert_eq!(rows(target.as_mut(), all).await.len(), 3);
+
+    let cancelled = copy::run(
+        open(&from).await,
+        open(&to).await,
+        SqliteDriver.dialect(),
+        job(both, &["orders"], true),
+        |_| {},
+        std::sync::Arc::new(AtomicBool::new(true)),
+    )
+    .await;
+    assert_eq!(cancelled.unwrap_err(), CopyError::Cancelled);
+    assert_eq!(rows(target.as_mut(), all).await.len(), 3);
 }

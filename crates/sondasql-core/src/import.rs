@@ -38,6 +38,10 @@ pub struct ImportOptions {
     /// The first failed statement ends the import; otherwise it is listed
     /// and the import goes on.
     pub stop_on_error: bool,
+    /// A foreign key the server refuses is listed and does not end the
+    /// import, whatever `stop_on_error` says.
+    #[serde(skip)]
+    pub keys_may_fail: bool,
     /// How the script is split; set from the database type.
     #[serde(default)]
     pub syntax: crate::sql::SqlSyntax,
@@ -515,7 +519,10 @@ impl Import<'_> {
             statement: Some(preview(&statement.text)),
             message: error.to_string(),
         };
-        if self.options.stop_on_error {
+        let key = self.options.keys_may_fail
+            && statement.text.starts_with("ALTER TABLE")
+            && statement.text.contains(" FOREIGN KEY ");
+        if self.options.stop_on_error && !key {
             return Err(ImportError::Failed(issue));
         }
         if self.summary.issues.len() < MAX_ISSUES {

@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc as tokio_mpsc;
 use tokio::task::JoinSet;
 
+use crate::copy::{self, CopyError, CopyJob, CopySummary};
 use crate::csv_import::{self, CsvImport};
 use crate::drivers::Drivers;
 use crate::dump::{self, ExportError, ExportJob, ExportProgress, ExportSummary};
@@ -171,6 +172,16 @@ pub enum Command {
         request: RequestId,
         job: ExportJob,
         path: PathBuf,
+    },
+    /// Copies tables of the connection `conn` to a database of the
+    /// connection `to`, which has the same driver, over connections of its
+    /// own. Progress comes as for [`Command::Export`], and
+    /// [`Command::CancelExport`] stops it.
+    Copy {
+        conn: ConnId,
+        request: RequestId,
+        to: ConnId,
+        job: CopyJob,
     },
     /// Stops the export `request`; the file it began is removed.
     CancelExport {
@@ -341,6 +352,13 @@ pub enum Event {
         result: Result<ExportSummary, String>,
         cancelled: bool,
     },
+    /// A [`Command::Copy`] is over; what was copied before a failure or a
+    /// cancel stays.
+    Copied {
+        request: RequestId,
+        result: Result<CopySummary, ImportIssue>,
+        cancelled: bool,
+    },
     /// An [`Command::Import`] moved on.
     ImportProgress {
         request: RequestId,
@@ -390,6 +408,11 @@ impl Event {
                 Err(EditError::RowCount { .. } | EditError::Changed { .. }) | Ok(_) => {}
             },
             Self::Imported { result, .. } => {
+                if let Err(issue) = result {
+                    tell(&mut issue.message);
+                }
+            }
+            Self::Copied { result, .. } => {
                 if let Err(issue) = result {
                     tell(&mut issue.message);
                 }
@@ -1165,8 +1188,9 @@ async fn dispatch(
                     let running = Arc::new(RunningJob {
                         driver: handle.driver.clone(),
                         route: handle.route.clone(),
-                        cancelled: AtomicBool::new(false),
+                        cancelled: Arc::default(),
                         server_id: AtomicU64::new(0),
+                        target: None,
                     });
                     lock(&exports).insert(request, running.clone());
                     tasks.spawn(export(
@@ -1185,8 +1209,48 @@ async fn dispatch(
                     cancelled: false,
                 }),
             },
+            Command::Copy {
+                conn,
+                request,
+                to,
+                job,
+            } => match (connections.get(&conn), connections.get(&to)) {
+                (Some(source), Some(target)) => {
+                    let cancelled: Arc<AtomicBool> = Arc::default();
+                    let side = |handle: &ConnHandle, target| {
+                        Arc::new(RunningJob {
+                            driver: handle.driver.clone(),
+                            route: handle.route.clone(),
+                            cancelled: cancelled.clone(),
+                            server_id: AtomicU64::new(0),
+                            target,
+                        })
+                    };
+                    let running = side(source, Some(side(target, None)));
+                    lock(&exports).insert(request, running.clone());
+                    tasks.spawn(copy_tables(
+                        drivers.clone(),
+                        request,
+                        job,
+                        running,
+                        exports.clone(),
+                        emitter.clone(),
+                    ));
+                }
+                _ => emitter.emit(Event::Copied {
+                    request,
+                    result: Err(ImportIssue {
+                        line: None,
+                        statement: None,
+                        message: NOT_CONNECTED.into(),
+                    }),
+                    cancelled: false,
+                }),
+            },
             Command::CancelExport { request } | Command::CancelImport { request } => {
-                if let Some(running) = lock(&exports).get(&request).cloned() {
+                let job = lock(&exports).get(&request).cloned();
+                let target = job.as_ref().and_then(|job| job.target.clone());
+                for running in job.into_iter().chain(target) {
                     running.cancelled.store(true, Ordering::SeqCst);
                     let server_id = running.server_id.load(Ordering::SeqCst);
                     if server_id != 0 {
@@ -2218,6 +2282,7 @@ async fn handle(
         | Command::SetManualCommit { .. }
         | Command::EndTransaction { .. }
         | Command::Export { .. }
+        | Command::Copy { .. }
         | Command::CancelExport { .. }
         | Command::Import { .. }
         | Command::ImportCsv { .. }
@@ -2318,9 +2383,11 @@ async fn test_connection(
 struct RunningJob {
     driver: String,
     route: Arc<Route>,
-    cancelled: AtomicBool,
+    cancelled: Arc<AtomicBool>,
     /// Server-side id of the export's own connection (0 before).
     server_id: AtomicU64,
+    /// The other side of a copy.
+    target: Option<Arc<RunningJob>>,
 }
 
 type Jobs = Arc<std::sync::Mutex<HashMap<RequestId, Arc<RunningJob>>>>;
@@ -2391,6 +2458,80 @@ async fn export(
     });
 }
 
+/// One copy of tables: a connection of its own on each side.
+async fn copy_tables(
+    drivers: Drivers,
+    request: RequestId,
+    job: CopyJob,
+    running: Arc<RunningJob>,
+    exports: Jobs,
+    emitter: Emitter,
+) {
+    let result = async {
+        let target = running.target.as_ref().expect("a copy has two sides");
+        if target.route.params.read_only {
+            return Err(CopyError::because(READ_ONLY));
+        }
+        if running.driver != target.driver {
+            return Err(CopyError::because(
+                "both connections need the same type of database",
+            ));
+        }
+        let driver = drivers.find(&running.driver).ok_or_else(|| {
+            CopyError::because(format!("unknown database type {}", running.driver))
+        })?;
+        if driver.kind() == crate::DriverKind::File
+            && copy::same_file(&running.route.params.host, &target.route.params.host)
+        {
+            return Err(CopyError::because(
+                "the tables would be copied onto themselves",
+            ));
+        }
+        let mut sides = Vec::new();
+        for side in [&running, target] {
+            let connection = connect(&drivers, &side.driver, &side.route)
+                .await
+                .map_err(CopyError::because)?;
+            side.server_id
+                .store(connection.connection_id(), Ordering::SeqCst);
+            sides.push(connection);
+        }
+        let (to, from) = (sides.pop(), sides.pop());
+        let progress = {
+            let emitter = emitter.clone();
+            move |progress| emitter.emit(Event::ExportProgress { request, progress })
+        };
+        copy::run(
+            from.expect("opened"),
+            to.expect("opened"),
+            driver.dialect(),
+            job,
+            progress,
+            running.cancelled.clone(),
+        )
+        .await
+    }
+    .await;
+    lock(&exports).remove(&request);
+    let (result, cancelled) = match result {
+        Ok(summary) => (Ok(summary), false),
+        Err(CopyError::Failed(issue)) => (Err(issue), false),
+        Err(CopyError::Cancelled) => (
+            Err(ImportIssue {
+                line: None,
+                statement: None,
+                message: "cancelled".into(),
+            }),
+            true,
+        ),
+    };
+    emitter.emit(Event::Copied {
+        request,
+        result,
+        cancelled,
+    });
+}
+
 /// What an import runs: an SQL script or the rows of a CSV file.
 enum ImportJob {
     Sql(ImportOptions),
@@ -2426,8 +2567,9 @@ fn start_import(
     let running = Arc::new(RunningJob {
         driver: handle.driver.clone(),
         route: handle.route.clone(),
-        cancelled: AtomicBool::new(false),
+        cancelled: Arc::default(),
         server_id: AtomicU64::new(0),
+        target: None,
     });
     lock(exports).insert(request, running.clone());
     tasks.spawn(import_file(

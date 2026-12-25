@@ -4122,3 +4122,124 @@ async fn mariadb_exports_keep_the_mode_of_code() {
 async fn mysql_exports_keep_the_mode_of_code() {
     exports_keep_the_mode_of_code("mysql").await;
 }
+
+/// Tables go to another database of the server, and never onto themselves.
+async fn tables_are_copied(engine: &str) {
+    use sondasql_core::copy::{self, CopyError, CopyJob};
+    use sondasql_core::dump::DumpContent;
+
+    let target = target(engine);
+    let Some(root) = root_params(&target) else {
+        eprintln!("{engine}: no root password in DBDock, skipped");
+        return;
+    };
+    let mut c = MySqlDriver.connect(&root).await.expect("connect as root");
+    let clean = [
+        "DROP DATABASE IF EXISTS sondasql_copy_a".to_owned(),
+        "DROP DATABASE IF EXISTS sondasql_copy_b".to_owned(),
+    ];
+    run_all(c.as_mut(), &clean).await;
+    let blob = "REPEAT(UNHEX('00FF275C'), 50000)";
+    run_all(
+        c.as_mut(),
+        &[
+            "CREATE DATABASE sondasql_copy_a".into(),
+            "CREATE DATABASE sondasql_copy_b".into(),
+            "CREATE TABLE sondasql_copy_a.parent (id INT PRIMARY KEY AUTO_INCREMENT, big LONGBLOB, t TIMESTAMP(6) NULL)".into(),
+            "CREATE TABLE sondasql_copy_a.child (id INT PRIMARY KEY, p INT, note TEXT, l VARCHAR(9) CHARACTER SET latin1 COLLATE latin1_bin, u CHAR(3) CHARACTER SET ucs2, \
+             FOREIGN KEY (p) REFERENCES sondasql_copy_a.parent (id))"
+                .into(),
+            format!(
+                "INSERT INTO sondasql_copy_a.parent (big, t) VALUES {}",
+                vec![format!("({blob}, '2024-05-06 07:08:09.123456')"); 60].join(", ")
+            ),
+            "INSERT INTO sondasql_copy_a.child (id, p, note) VALUES (1, 1, 'Zażółć ''\\\\ 😀'), (2, NULL, NULL)".into(),
+            "CREATE TABLE sondasql_copy_b.other (id INT)".into(),
+        ],
+    )
+    .await;
+    let job = |to: &str, content, objects: &[&str], replace| CopyJob {
+        database: "sondasql_copy_a".into(),
+        to_database: to.into(),
+        content,
+        objects: objects.iter().map(|o| (*o).to_owned()).collect(),
+        routines: false,
+        replace,
+    };
+    let copy = |job: CopyJob| async {
+        // Another name of the same server.
+        let elsewhere = ConnectParams {
+            host: "localhost".into(),
+            ..root.clone()
+        };
+        copy::run(
+            MySqlDriver.connect(&root).await.expect("source"),
+            MySqlDriver.connect(&elsewhere).await.expect("target"),
+            MySqlDriver.dialect(),
+            job,
+            |_| {},
+            Default::default(),
+        )
+        .await
+    };
+    let both = DumpContent::StructureAndData;
+    for name in ["sondasql_copy_a", "Sondasql_Copy_A"] {
+        match copy(job(name, both, &["child"], true)).await {
+            Err(CopyError::Failed(issue)) => assert!(
+                issue.message.contains("onto themselves")
+                    || issue.message.contains("nknown database"),
+                "{issue:?}"
+            ),
+            other => panic!("{other:?}"),
+        }
+    }
+    let count = "SELECT COUNT(*) FROM sondasql_copy_a.child";
+    assert_eq!(rows_of(c.as_mut(), count).await[0][0].to_text(), "2");
+
+    let done = copy(job("sondasql_copy_b", both, &[], false))
+        .await
+        .unwrap();
+    assert_eq!((done.objects, done.rows), (2, 62), "{:?}", done.issues);
+    for table in ["parent", "child"] {
+        let sum = |db: &str| {
+            format!(
+                "SELECT COUNT(*), SUM(CRC32(CONCAT_WS('|', t.id, {}))) FROM {db}.{table} t",
+                if table == "parent" {
+                    "t.big, t.t"
+                } else {
+                    "t.p, t.note"
+                }
+            )
+        };
+        assert_eq!(
+            rows_of(c.as_mut(), &sum("sondasql_copy_a")).await,
+            rows_of(c.as_mut(), &sum("sondasql_copy_b")).await,
+        );
+    }
+    match copy(job("sondasql_copy_b", both, &["child"], false)).await {
+        Err(CopyError::Failed(issue)) => {
+            assert_eq!(issue.message, "the target already has child");
+        }
+        other => panic!("{other:?}"),
+    }
+    copy(job("sondasql_copy_b", both, &["child"], true))
+        .await
+        .unwrap();
+    // What was not chosen stays.
+    let names = c.list_objects("sondasql_copy_b").await.unwrap();
+    assert_eq!(names.len(), 3);
+    run_all(c.as_mut(), &clean).await;
+    c.close().await.expect("close");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the DBDock MariaDB database"]
+async fn mariadb_copies_tables() {
+    tables_are_copied("mariadb").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the DBDock MySQL database"]
+async fn mysql_copies_tables() {
+    tables_are_copied("mysql").await;
+}

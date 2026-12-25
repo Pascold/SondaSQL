@@ -30,6 +30,7 @@ import { CsvImportDialog } from "@/components/export/CsvImportDialog";
 import { ImportDialog } from "@/components/export/ImportDialog";
 import { MaintenanceDialog } from "@/components/tree/MaintenanceDialog";
 import { OperationDialog } from "@/components/tree/OperationDialog";
+import { CopyTablesDialog } from "@/components/export/CopyTablesDialog";
 import { ObjectExportDialog } from "@/components/export/ObjectExportDialog";
 import { FavoritesDialog, NewFavoriteDialog } from "@/components/query/FavoritesDialog";
 import { HistoryDialog } from "@/components/query/HistoryDialog";
@@ -497,6 +498,7 @@ function Shell({ startup }: { startup: Startup }) {
       <SessionManager />
       <ExportDialog />
       <ObjectExportDialog />
+      <CopyTablesDialog />
       <ImportDialog />
       <CsvImportDialog />
       <OperationDialog />

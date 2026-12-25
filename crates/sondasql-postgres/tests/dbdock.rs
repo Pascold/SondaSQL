@@ -677,6 +677,7 @@ async fn tools_dumps_and_imports() {
             database: Some(ns.clone()),
             stop_on_error: true,
             syntax: SqlSyntax::Postgres,
+            ..ImportOptions::default()
         },
         &mut |_| {},
         &AtomicBool::new(false),
@@ -1116,6 +1117,7 @@ async fn extensions() {
             database: Some(ns.clone()),
             stop_on_error: true,
             syntax: SqlSyntax::Postgres,
+            ..ImportOptions::default()
         },
         &mut |_| {},
         &AtomicBool::new(false),
@@ -1341,6 +1343,7 @@ async fn sequences_types_and_extensions() {
                 database: Some(ns.clone()),
                 stop_on_error: true,
                 syntax: SqlSyntax::Postgres,
+                ..ImportOptions::default()
             },
             &mut |_| {},
             &AtomicBool::new(false),
@@ -1504,6 +1507,7 @@ async fn overloaded_routines() {
                 database: Some(ns.clone()),
                 stop_on_error: true,
                 syntax: SqlSyntax::Postgres,
+                ..ImportOptions::default()
             },
             &mut |_| {},
             &AtomicBool::new(false),
@@ -2367,6 +2371,7 @@ DROP TABLE base;
                 database: Some(there.clone()),
                 stop_on_error: false,
                 syntax: SqlSyntax::Postgres,
+                ..ImportOptions::default()
             },
             &mut |_| {},
             &AtomicBool::new(false),
@@ -2819,4 +2824,109 @@ async fn triggers_of_the_same_name_are_told_apart() {
     c.execute(&drop("on_parts"), 1).await.unwrap();
     assert_eq!(triggers(c.as_mut(), &ns).await, ["single"]);
     run_script(c.as_mut(), &format!("DROP SCHEMA {name} CASCADE")).await;
+}
+
+/// Tables go to another schema, and never onto themselves; a foreign key to
+/// a table that is not there is told and stops nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the DBDock PostgreSQL database"]
+async fn tables_are_copied() {
+    use sondasql_core::copy::{self, CopyError, CopyJob};
+    use sondasql_core::dump::DumpContent;
+
+    let (target, mut c) = connect().await;
+    schema(c.as_mut(), "sondasql_copy_b", "").await;
+    schema(
+        c.as_mut(),
+        "sondasql_copy_a",
+        "CREATE TABLE sondasql_parent (id int GENERATED ALWAYS AS IDENTITY PRIMARY KEY, big bytea);
+         CREATE TABLE child (id serial PRIMARY KEY, p int REFERENCES sondasql_parent (id), note text);
+         INSERT INTO sondasql_parent (big) SELECT decode(repeat('00ff275c', 50000), 'hex') FROM generate_series(1, 60);
+         INSERT INTO child (p, note) VALUES (1, 'Zażółć ''\\ 😀'), (NULL, NULL);
+         ALTER TABLE child ENABLE ROW LEVEL SECURITY; GRANT SELECT ON child TO PUBLIC;
+         RESET search_path",
+    )
+    .await;
+    let ns = |name: &str| namespace(&target.database, name);
+    let job = |to: &str, content, objects: &[&str], replace| CopyJob {
+        database: ns("sondasql_copy_a"),
+        to_database: ns(to),
+        content,
+        objects: objects.iter().map(|o| (*o).to_owned()).collect(),
+        routines: false,
+        replace,
+    };
+    let copy = |job: CopyJob| async {
+        // Another name of the same server.
+        let elsewhere = ConnectParams {
+            host: "localhost".into(),
+            ..params(&target)
+        };
+        copy::run(
+            PostgresDriver.connect(&params(&target)).await.unwrap(),
+            PostgresDriver.connect(&elsewhere).await.unwrap(),
+            PostgresDriver.dialect(),
+            job,
+            |_| {},
+            Default::default(),
+        )
+        .await
+    };
+    let failed = |result: Result<_, CopyError>| match result {
+        Err(CopyError::Failed(issue)) => issue.message,
+        other => panic!("{other:?}"),
+    };
+    let both = DumpContent::StructureAndData;
+    let itself = failed(copy(job("sondasql_copy_a", both, &["child"], true)).await);
+    assert!(itself.contains("onto themselves"), "{itself}");
+
+    // Without its parent.
+    let done = copy(job("sondasql_copy_b", both, &["child"], false))
+        .await
+        .unwrap();
+    assert_eq!((done.objects, done.rows, done.issues.len()), (1, 2, 1));
+    assert!(done.issues[0].message.contains("sondasql_parent"));
+    let there = failed(copy(job("sondasql_copy_b", both, &[], false)).await);
+    assert_eq!(there, "the target already has child");
+    let done = copy(job("sondasql_copy_b", both, &[], true)).await.unwrap();
+    assert_eq!((done.objects, done.rows, done.issues.len()), (2, 62, 0));
+    let state = |s: &str| {
+        format!(
+            "SELECT (SELECT md5(string_agg(x::text, '' ORDER BY id)) FROM {s}.sondasql_parent x), \
+             (SELECT string_agg(x::text, '' ORDER BY id) FROM {s}.child x), \
+             (SELECT last_value FROM {s}.child_id_seq), (SELECT relrowsecurity::text FROM pg_class WHERE oid = '{s}.child'::regclass)"
+        )
+    };
+    assert_eq!(
+        rows(c.as_mut(), &state("sondasql_copy_a")).await,
+        rows(c.as_mut(), &state("sondasql_copy_b")).await
+    );
+    let granted = "SELECT count(*) FROM pg_class WHERE oid = 'sondasql_copy_b.child'::regclass AND relacl IS NOT NULL";
+    assert_eq!(int(&rows(c.as_mut(), granted).await[0][0]), 0);
+
+    // Rows alone, into an empty table: the counter goes on after them.
+    run_script(
+        c.as_mut(),
+        "TRUNCATE sondasql_copy_b.child RESTART IDENTITY; ALTER TABLE sondasql_copy_b.child DISABLE ROW LEVEL SECURITY",
+    )
+    .await;
+    copy(job("sondasql_copy_b", DumpContent::Data, &["child"], false))
+        .await
+        .unwrap();
+    run_script(
+        c.as_mut(),
+        "INSERT INTO sondasql_copy_b.child (note) VALUES ('next')",
+    )
+    .await;
+    let last = rows(
+        c.as_mut(),
+        "SELECT max(id), count(*) FROM sondasql_copy_b.child",
+    )
+    .await;
+    assert_eq!((int(&last[0][0]), int(&last[0][1])), (3, 3));
+    run_script(
+        c.as_mut(),
+        "DROP SCHEMA sondasql_copy_a CASCADE; DROP SCHEMA sondasql_copy_b CASCADE",
+    )
+    .await;
 }

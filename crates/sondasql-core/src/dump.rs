@@ -29,11 +29,11 @@ pub enum DumpContent {
 }
 
 impl DumpContent {
-    fn structure(self) -> bool {
+    pub(crate) fn structure(self) -> bool {
         self != DumpContent::Data
     }
 
-    fn data(self) -> bool {
+    pub(crate) fn data(self) -> bool {
         self != DumpContent::Structure
     }
 }

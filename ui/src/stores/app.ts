@@ -59,6 +59,8 @@ interface AppStore {
   quickOpen: boolean;
   /** The structure comparison window, from a table or a database. */
   compare: { conn: number; database: string; table: string | null } | null;
+  /** The window that copies tables elsewhere, from a table or a database. */
+  copyTables: { conn: number; database: string; table: string | null } | null;
   /** The page of the settings window that is open, if it is. */
   settingsPage: SettingsPage | null;
 
@@ -106,6 +108,7 @@ export const useApp = create<AppStore>((set) => ({
   quickOpen: false,
   settingsPage: null,
   compare: null,
+  copyTables: null,
   quitAsked: false,
 
   notice: null,

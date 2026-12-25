@@ -8,6 +8,7 @@
 
 pub mod clipboard;
 pub mod config;
+pub mod copy;
 pub mod csv_import;
 pub mod design;
 pub mod drivers;

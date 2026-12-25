@@ -109,6 +109,7 @@ pub fn run() {
             queries::run_query,
             exports::export_objects,
             exports::cancel_export,
+            exports::copy_tables,
             imports::pick_import_file,
             imports::import_file,
             imports::cancel_import,

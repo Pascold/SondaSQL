@@ -63,7 +63,31 @@ pub async fn export_objects(
     }
 }
 
-/// Stops a running export; the file it began is removed.
+/// Copies tables of `conn` to a database of `to`; the end comes as the
+/// event `copied`.
+#[tauri::command]
+pub fn copy_tables(
+    app: AppHandle,
+    conn: ConnId,
+    request: RequestId,
+    to: ConnId,
+    job: sondasql_core::copy::CopyJob,
+) -> Result<(), String> {
+    let command = Command::Copy {
+        conn,
+        request,
+        to,
+        job,
+    };
+    if app.state::<WorkerState>().send(command) {
+        Ok(())
+    } else {
+        let language = app.state::<AppState>().language();
+        Err(text_with(language, "status.worker_missing", &[]))
+    }
+}
+
+/// Stops a running export or copy; the file an export began is removed.
 #[tauri::command]
 pub fn cancel_export(app: AppHandle, request: RequestId) {
     app.state::<WorkerState>()

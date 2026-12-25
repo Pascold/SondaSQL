@@ -77,6 +77,7 @@ export type WorkerEvent =
   | { type: "completions"; conn: ConnId; request: RequestId; database: string; result: Result<number> }
   | { type: "exportProgress"; request: RequestId; progress: ExportProgress }
   | { type: "exported"; request: RequestId; result: Result<ExportSummary>; cancelled: boolean }
+  | { type: "copied"; request: RequestId; result: { Ok: CopySummary } | { Err: ImportIssue }; cancelled: boolean }
   | { type: "importProgress"; request: RequestId; progress: ImportProgress }
   | { type: "imported"; request: RequestId; result: { Ok: ImportSummary } | { Err: ImportIssue }; cancelled: boolean }
   | { type: "cancelFailed"; conn: ConnId; error: string };
@@ -93,6 +94,13 @@ export interface ExportSummary {
   rows: number;
   /** Texts cut because a cell of Excel cannot hold them. */
   cut: number;
+}
+
+export interface CopySummary {
+  objects: number;
+  rows: number;
+  /** Foreign keys the target refused. */
+  issues: ImportIssue[];
 }
 
 export interface ImportProgress {

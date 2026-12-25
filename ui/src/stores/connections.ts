@@ -364,3 +364,25 @@ export function reloadObjects(conn: ConnId, database: string, wait = 10_000): Pr
     useConnections.getState().loadObjects(conn, database);
   });
 }
+
+/** The databases (or schemas) of a connection that can hold tables. */
+export function tableDatabases(connection: Connection | undefined): { name: string; label: string }[] {
+  if (connection?.databases.state !== "loaded") return [];
+  // A database with schemas holds its tables in them.
+  const withSchemas = hasSchemas(connection);
+  return connection.databases.value
+    .filter((d) => !withSchemas || d.parent)
+    .map((d) => ({ name: d.name, label: d.parent ? `${d.parent} / ${d.label ?? d.name}` : d.name }));
+}
+
+/** The databases of a connection whose schemas are not read yet. */
+export function unreadDatabases(connection: Connection | undefined): { name: string; idle: boolean; loading: boolean }[] {
+  if (connection?.databases.state !== "loaded" || !hasSchemas(connection)) return [];
+  return connection.databases.value
+    .filter((d) => !d.parent && d.schemas?.state !== "loaded")
+    .map((d) => ({
+      name: d.name,
+      idle: !d.schemas || d.schemas.state === "idle",
+      loading: d.schemas?.state === "loading",
+    }));
+}

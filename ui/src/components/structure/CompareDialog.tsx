@@ -13,7 +13,7 @@ import { releaseLists, resultsApi } from "@/lib/results";
 import { compareApi, type Comparison } from "@/lib/tools";
 import { onWorkerEvent, requestId, type ConnId, type DbObject } from "@/lib/worker";
 import { showError, useApp } from "@/stores/app";
-import { connectionOf, useConnections, type Connection } from "@/stores/connections";
+import { connectionOf, tableDatabases, useConnections } from "@/stores/connections";
 import { useTabs } from "@/stores/tabs";
 
 /** The `CREATE` statement of a table, or `null` when it cannot be read. */
@@ -63,17 +63,6 @@ function tablesOf(conn: ConnId, database: string): Promise<string[]> {
   });
 }
 
-/** The databases (or schemas) of a connection that can hold tables. */
-function databasesOf(connection: Connection | undefined): { name: string; label: string }[] {
-  if (connection?.databases.state !== "loaded") return [];
-  const nodes = connection.databases.value;
-  // A database with schemas holds its tables in them.
-  const parents = new Set(nodes.map((d) => d.parent).filter(Boolean));
-  return nodes
-    .filter((d) => !parents.has(d.name))
-    .map((d) => ({ name: d.name, label: d.parent ? `${d.parent} / ${d.label ?? d.name}` : d.name }));
-}
-
 /** Compares the structure of a table or a database with another one and
  *  writes what makes the other one the same. */
 export function CompareDialog() {
@@ -103,7 +92,7 @@ export function CompareDialog() {
   }, [source]);
 
   const targetConnection = conn !== null ? connectionOf(list, conn) : undefined;
-  const databases = useMemo(() => databasesOf(targetConnection), [targetConnection]);
+  const databases = useMemo(() => tableDatabases(targetConnection), [targetConnection]);
 
   // The tables of the target database, to choose the one to compare with.
   useEffect(() => {

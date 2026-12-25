@@ -123,6 +123,26 @@ USE {name};
         String::new()
     }
 
+    /// How to tell whether two connections reach the same place: a
+    /// statement that takes a lock with the number `key`, and one that
+    /// tells another connection, with 1, that it is taken. `None` where a
+    /// connection is a file.
+    fn lock_probe(&self, _key: u64) -> Option<(String, String)> {
+        None
+    }
+
+    /// A query for the collations that the tables of `database` use, as
+    /// rows of table and collation. `None` where servers do not differ in
+    /// them.
+    fn collations_used(&self, _database: &str) -> Option<String> {
+        None
+    }
+
+    /// A query that fails on a server without this collation.
+    fn collation_probe(&self, _collation: &str) -> String {
+        String::new()
+    }
+
     /// What the connection of a dump runs before it reads.
     fn dump_session(&self) -> &'static [&'static str] {
         &[]

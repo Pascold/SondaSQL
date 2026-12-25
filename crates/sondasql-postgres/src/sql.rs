@@ -708,6 +708,13 @@ impl Dialect for PostgresDialect {
         " OVERRIDING SYSTEM VALUE"
     }
 
+    fn lock_probe(&self, key: u64) -> Option<(String, String)> {
+        Some((
+            format!("SELECT pg_advisory_lock({key})"),
+            format!("SELECT (NOT pg_try_advisory_lock_shared({key}))::int"),
+        ))
+    }
+
     fn dump_prologue(&self) -> String {
         "SET client_encoding = 'UTF8';\nSET standard_conforming_strings = on;\n\
          SET check_function_bodies = off;\n"

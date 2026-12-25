@@ -300,9 +300,23 @@ export type ExportJob =
   | { kind: "csv"; database: string; table: string; options: CsvOptions }
   | { kind: "xlsx"; database: string; table: string };
 
+/** Tables copied to a database of another connection, or of the same. */
+export interface CopyJob {
+  database: string;
+  toDatabase: string;
+  content: DumpContent;
+  /** Tables and views; empty means all. */
+  objects: string[];
+  routines: boolean;
+  replace: boolean;
+}
+
 export const exportsApi = {
   /** The path chosen, or `null` when the save dialog was cancelled. */
   start: (conn: number, request: number, job: ExportJob) =>
     invoke<string | null>("export_objects", { conn, request, job }),
+  /** Copies tables of `conn` to `to`; the end comes as the event `copied`. */
+  copyTables: (conn: number, request: number, to: number, job: CopyJob) =>
+    invoke<void>("copy_tables", { conn, request, to, job }),
   cancel: (request: number) => invoke<void>("cancel_export", { request }),
 };
