@@ -138,7 +138,7 @@ oglądasz jej dane albo piszesz SQL i go uruchamiasz.
 - **Eksport**: wiersze karty Dane albo wynik zapytania do CSV (przecinek,
   średnik albo tabulator, opcjonalnie z BOM dla Excela i zabezpieczeniem
   przed formułami), poleceń SQL `INSERT`, JSON albo tabeli Markdown, do
-  pliku albo do schowka.
+  pliku albo do schowka; do Excela (`.xlsx`) jako plik.
 - **Operacje z drzewa**: nowa baza, usunięcie bazy; zmiana nazwy,
   duplikowanie (z wierszami albo bez), opróżnienie albo usunięcie tabeli;
   usunięcie widoku, procedury, wyzwalacza albo zdarzenia. Polecenie jest najpierw
@@ -191,10 +191,17 @@ oglądasz jej dane albo piszesz SQL i go uruchamiasz.
   kluczowych.
 - **Eksport bazy**: prawy klik na bazie w drzewie eksportuje jej tabele i
   widoki, z procedurami, funkcjami i wyzwalaczami, jako skrypt SQL: strukturę, dane albo
-  jedno i drugie. Prawy klik na tabeli eksportuje całą tabelę jako SQL albo
-  CSV. Duże tabele są czytane porcjami, z postępem i możliwością anulowania.
+  jedno i drugie. Prawy klik na tabeli eksportuje całą tabelę jako SQL,
+  CSV albo plik Excela. Duże tabele są czytane porcjami, z postępem i możliwością anulowania.
   Plik pokazuje bazę z chwili rozpoczęcia eksportu, także gdy inni w niej
-  pracują (nie dotyczy tabel MyISAM).
+  pracują (nie dotyczy tabel MyISAM). Eksport z PostgreSQL może objąć też
+  uprawnienia.
+- **Kopiowanie tabel do innej bazy** (prawy klik na tabeli albo bazie):
+  tabele i widoki trafiają prosto do innego otwartego połączenia tego
+  samego typu, bez pliku po drodze. Tabele, które już tam są, zastępuje
+  dopiero po potwierdzeniu.
+- **Przejście do obiektu** (Ctrl+P): wpisz część nazwy tabeli, widoku albo
+  procedury, aby otworzyć.
 - **Import plików SQL**: Plik > Importuj plik SQL… albo prawy klik na
   serwerze lub bazie wykonuje skrypt albo zrzut (z SondaSQL, `mysqldump`
   albo innego klienta, także spakowany jako `.sql.gz`) polecenie po
@@ -377,6 +384,7 @@ zgodnie z ustawieniami prywatności Windows.
 | **F5** | Odśwież kartę Dane albo Struktura, nazwy do podpowiadania w karcie zapytania albo zaznaczony węzeł drzewa |
 | **Ctrl+Spacja** | Podpowiedz nazwę tabeli, kolumny albo słowo kluczowe w edytorze; **Enter** albo **Tab** ją wstawia |
 | **Ctrl+T** | Nowa karta zapytania dla bieżącego połączenia |
+| **Ctrl+P** | Przejdź do tabeli, widoku albo procedury po nazwie; **Enter** otwiera, **Ctrl+Enter** otwiera strukturę |
 | **Ctrl+Shift+O** | Otwórz plik SQL w karcie zapytania |
 | **Ctrl+S** | Zapisz kartę zapytania do jej pliku SQL; **Ctrl+Shift+S** zapisuje do innego pliku |
 | **Ctrl+W** | Zamknij kartę (najpierw pyta, jeśli ma niezapisane zmiany) |
@@ -553,6 +561,8 @@ działają. Zobacz [CONTRIBUTING.md](CONTRIBUTING.md).
 - [x] PostgreSQL i SQLite, import sesji z HeidiSQL
 - [x] Narzędzia siatki, plany i parametry zapytań, porównanie struktury
 - [x] Ręczne zatwierdzanie z Zatwierdź i Wycofaj
+- [x] Kopiowanie tabel między serwerami, eksport do Excela, przejście do
+      obiektu po nazwie
 
 Później: MS SQL Server, Firebird / InterBase, MongoDB,
 Redis.

@@ -7,6 +7,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Copy tables to another database** (a right click on a table or a
+  database): tables and views go straight to another open connection of
+  the same type, or to another database of the same one, without a file
+  between. Tables that are already there are replaced only after a yes,
+  and a copy onto itself is refused.
+- **Go to an object** (Ctrl+P): type a part of the name of a table, view or
+  routine and open it with Enter; Ctrl+Enter opens its structure.
+- **Export to Excel**: results and whole tables as an `.xlsx` file, with
+  numbers and dates as such. Numbers too long for Excel stay text, so no
+  digit is lost.
+- **MariaDB accounts with `ed25519` passwords** can log in.
+
+### Changed
+
+- **PostgreSQL exports** have row security with its policies, triggers
+  that are switched off, the options of sequences and identity columns,
+  and, if you want, the privileges. Exports of the data alone set the
+  counters too, so new rows get free numbers.
+- Exports begin a new `INSERT` after about 1 MB, so large values no longer
+  make a statement that the server refuses to import.
+
+### Fixed
+
+- An import of a PostgreSQL export into another schema dropped tables of
+  the same names in `public`. Exports made by older versions still do, so
+  export again before such an import.
+- **Compare structure** offers the schemas of a PostgreSQL connection also
+  when they are not open in the tree.
+- Shortcuts such as Ctrl+W no longer reach the tab behind an open window.
+- Name completion knows the columns behind an alias of a table in another
+  database.
+
 ## [0.4.2] - 2026-12-23
 
 SondaSQL is more careful with your data: it asks before a statement

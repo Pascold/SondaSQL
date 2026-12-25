@@ -142,7 +142,7 @@ and run it.
 - **Export**: the rows of the Data tab or a query result to CSV (comma,
   semicolon or tab, optionally with a BOM for Excel and protected against
   formulas), SQL `INSERT` statements, JSON or a Markdown table, as a file
-  or to the clipboard.
+  or to the clipboard; to Excel (`.xlsx`) as a file.
 - **Operations from the tree**: new database, drop a database; rename,
   duplicate (with or without its rows), empty or drop a table; drop a view,
   routine, trigger or event. The statement is shown first, and what deletes data
@@ -192,9 +192,16 @@ and run it.
 - **Database export**: a right click on a database in the tree exports its
   tables and views, with procedures, functions and triggers, as an SQL script:
   structure, data or both. A right click on a table exports the whole
-  table as SQL or CSV. Large tables are read in chunks, with progress and
+  table as SQL, CSV or Excel. Large tables are read in chunks, with progress and
   cancel. The file shows the database as it was when the export began, also
-  when others work in it (not for MyISAM tables).
+  when others work in it (not for MyISAM tables). Exports of PostgreSQL
+  can have the privileges too.
+- **Copy tables to another database** (a right click on a table or a
+  database): tables and views go straight to another open connection of
+  the same type, without a file between. Tables that are already there are
+  replaced only after a yes.
+- **Go to an object** (Ctrl+P): type a part of the name of a table, view
+  or routine to open it.
 - **Import of SQL files**: File > Import SQL file…, or a right click on a
   server or database, runs a script or dump (from SondaSQL, `mysqldump` or
   another client, also compressed as `.sql.gz`) statement by statement
@@ -378,6 +385,7 @@ as set in the privacy settings of Windows.
 | **F5** | Refresh the Data or Structure tab, the names for completion in a query tab, or the selected tree node |
 | **Ctrl+Space** | Complete a table, column or keyword name in the editor; **Enter** or **Tab** takes it |
 | **Ctrl+T** | New query tab for the current connection |
+| **Ctrl+P** | Go to a table, view or routine by its name; **Enter** opens it, **Ctrl+Enter** its structure |
 | **Ctrl+Shift+O** | Open an SQL file in a query tab |
 | **Ctrl+S** | Save the query tab to its SQL file; **Ctrl+Shift+S** saves to another file |
 | **Ctrl+W** | Close the tab (asks first if it has unsaved changes) |
@@ -552,6 +560,8 @@ too. See [CONTRIBUTING.md](CONTRIBUTING.md).
 - [x] PostgreSQL and SQLite, import of HeidiSQL sessions
 - [x] Grid tools, query plans and parameters, structure comparison
 - [x] Manual commit with Commit and Rollback
+- [x] Copying tables between servers, export to Excel, going to an object
+      by its name
 
 Later: MS SQL Server, Firebird / InterBase, MongoDB,
 Redis.
