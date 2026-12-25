@@ -451,15 +451,25 @@ fn trigger_named(name: &str) -> String {
 
 /// A block that drops the type `name` of the schema `schema_sql`, with
 /// `DROP DOMAIN` for a domain.
-fn drop_type(schema_sql: &str, name: &str, target: &str, if_exists: bool) -> String {
-    let exists = if if_exists { "IF EXISTS " } else { "" };
+fn drop_type(schema_sql: &str, name: &str, target: &str) -> String {
     let target = target.replace('\'', "''");
     format!(
         "DO $sondasql$ BEGIN IF EXISTS (SELECT 1 FROM pg_type t \
          JOIN pg_namespace n ON n.oid = t.typnamespace \
          WHERE n.nspname = {schema_sql} AND t.typname = {} AND t.typtype = 'd') \
-         THEN EXECUTE 'DROP DOMAIN {exists}{target}'; \
-         ELSE EXECUTE 'DROP TYPE {exists}{target}'; END IF; END $sondasql$",
+         THEN EXECUTE 'DROP DOMAIN {target}'; \
+         ELSE EXECUTE 'DROP TYPE {target}'; END IF; END $sondasql$",
+        quote_text(name)
+    )
+}
+
+/// A block that drops `name` of the first schema of the search path if it
+/// is there, with the `words` before the name and those after it. A bare
+/// name would also find one of the schema `public`.
+fn drop_here(words: &str, name: &str, after: &str) -> String {
+    format!(
+        "DO $sondasql$ BEGIN EXECUTE format('DROP {words} IF EXISTS %I.%I{after}', \
+         current_schema(), {}); END $sondasql$",
         quote_text(name)
     )
 }
@@ -736,9 +746,7 @@ impl Dialect for PostgresDialect {
             ObjectKind::Type => drop_type(
                 &quote_text(&schema),
                 name,
-                &self.qualify(database, name),
-                false,
-            ),
+                &self.qualify(database, name)),
             ObjectKind::Extension => format!("DROP EXTENSION {}", quote_ident(name)),
             // A trigger is dropped on its table, never on one of several.
             ObjectKind::Trigger => format!(
@@ -770,16 +778,14 @@ impl Dialect for PostgresDialect {
         match kind {
             // Tables and views that others depend on go with them; the dump
             // makes them again.
-            ObjectKind::Table => format!("DROP TABLE IF EXISTS {} CASCADE", quote_ident(name)),
+            ObjectKind::Table => drop_here("TABLE", name, " CASCADE"),
             ObjectKind::View => {
-                let target = quote_ident(name);
+                let name = quote_text(name);
                 format!(
-                    "DO $sondasql$ BEGIN IF EXISTS (SELECT 1 FROM pg_matviews \
-                     WHERE schemaname = current_schema() AND matviewname = {}) \
-                     THEN EXECUTE {}; ELSE EXECUTE {}; END IF; END $sondasql$",
-                    quote_text(name),
-                    quote_text(&format!("DROP MATERIALIZED VIEW {target} CASCADE")),
-                    quote_text(&format!("DROP VIEW IF EXISTS {target} CASCADE"))
+                    "DO $sondasql$ BEGIN EXECUTE format(CASE WHEN EXISTS (SELECT 1 FROM pg_matviews \
+                     WHERE schemaname = current_schema() AND matviewname = {name}) \
+                     THEN 'DROP MATERIALIZED VIEW %I.%I CASCADE' ELSE 'DROP VIEW IF EXISTS %I.%I CASCADE' END, \
+                     current_schema(), {name}); END $sondasql$"
                 )
             }
             ObjectKind::Trigger => format!(
@@ -795,8 +801,17 @@ impl Dialect for PostgresDialect {
             ObjectKind::Function | ObjectKind::Event => {
                 drop_routines("current_schema()", name, false)
             }
-            ObjectKind::Sequence => format!("DROP SEQUENCE IF EXISTS {}", quote_ident(name)),
-            ObjectKind::Type => drop_type("current_schema()", name, &quote_ident(name), true),
+            ObjectKind::Sequence => drop_here("SEQUENCE", name, ""),
+            ObjectKind::Type => {
+                let name = quote_text(name);
+                format!(
+                    "DO $sondasql$ BEGIN EXECUTE format(CASE WHEN EXISTS (SELECT 1 FROM pg_type t \
+                     JOIN pg_namespace n ON n.oid = t.typnamespace \
+                     WHERE n.nspname = current_schema() AND t.typname = {name} AND t.typtype = 'd') \
+                     THEN 'DROP DOMAIN %I.%I' ELSE 'DROP TYPE IF EXISTS %I.%I' END, \
+                     current_schema(), {name}); END $sondasql$"
+                )
+            }
             ObjectKind::Extension => format!("DROP EXTENSION IF EXISTS {}", quote_ident(name)),
         }
     }
