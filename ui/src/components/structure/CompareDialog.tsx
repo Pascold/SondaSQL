@@ -1,6 +1,7 @@
 import { Copy, GitCompareArrows, Loader2, SquareTerminal } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 
+import { DatabaseSelect } from "@/components/shell/DatabaseSelect";
 import { SqlViewer } from "@/components/query/SqlViewer";
 import { SyntaxOf } from "@/components/query/syntax";
 import { Button } from "@/components/ui/button";
@@ -13,7 +14,7 @@ import { releaseLists, resultsApi } from "@/lib/results";
 import { compareApi, type Comparison } from "@/lib/tools";
 import { onWorkerEvent, requestId, type ConnId, type DbObject } from "@/lib/worker";
 import { showError, useApp } from "@/stores/app";
-import { connectionOf, tableDatabases, useConnections } from "@/stores/connections";
+import { connectionOf, useConnections } from "@/stores/connections";
 import { useTabs } from "@/stores/tabs";
 
 /** The `CREATE` statement of a table, or `null` when it cannot be read. */
@@ -92,7 +93,6 @@ export function CompareDialog() {
   }, [source]);
 
   const targetConnection = conn !== null ? connectionOf(list, conn) : undefined;
-  const databases = useMemo(() => tableDatabases(targetConnection), [targetConnection]);
 
   // The tables of the target database, to choose the one to compare with.
   useEffect(() => {
@@ -175,18 +175,7 @@ export function CompareDialog() {
             </SelectContent>
           </Select>
           <Label>{t("compare.database")}</Label>
-          <Select value={database} onValueChange={(v) => { setDatabase(v); setResult(null); }}>
-            <SelectTrigger className="h-8 w-full">
-              <SelectValue placeholder={t("compare.choose")} />
-            </SelectTrigger>
-            <SelectContent>
-              {databases.map((d) => (
-                <SelectItem key={d.name} value={d.name}>
-                  {d.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          <DatabaseSelect connection={targetConnection} value={database} onChange={(v) => { setDatabase(v); setResult(null); }} />
           {source.table ? (
             <>
               <Label>{t("compare.table")}</Label>
