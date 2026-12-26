@@ -830,7 +830,7 @@ const CANCEL_GRACE: Duration = if cfg!(test) {
 /// connection that broke meanwhile (sleep, a restart of the server) is
 /// opened again instead of failing the command.
 const IDLE_CHECK: Duration = if cfg!(test) {
-    Duration::from_millis(300)
+    Duration::from_secs(1)
 } else {
     Duration::from_secs(60)
 };
@@ -3017,7 +3017,8 @@ mod tests {
     struct Stuck {
         opened: Arc<AtomicUsize>,
         interrupt: Arc<tokio::sync::Notify>,
-        /// Every statement that reached a connection.
+        /// Every statement that reached a connection, without the checks
+        /// of an idle one.
         seen: Arc<std::sync::Mutex<Vec<String>>>,
     }
 
@@ -3133,11 +3134,15 @@ mod tests {
         fn execute<'a>(
             &'a mut self,
             sql: &'a str,
-            _max_rows: usize,
+            max_rows: usize,
         ) -> BoxFuture<'a, Result<Vec<QueryOutcome>, crate::Error>> {
             Box::pin(async move {
                 if !self.dead {
-                    lock(&self.seen).push(format!("{}: {sql}", self.number));
+                    // The check of an idle connection asks for one row; when it
+                    // runs depends on how fast the machine is.
+                    if (sql, max_rows) != ("SELECT 1", 1) {
+                        lock(&self.seen).push(format!("{}: {sql}", self.number));
+                    }
                     match sql {
                         "BEGIN" => {
                             self.transactions += 1;
