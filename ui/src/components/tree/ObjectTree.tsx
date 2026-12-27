@@ -1,4 +1,4 @@
-import { Activity, CalendarClock, ChevronRight, Copy, CopyPlus, Database, DatabaseZap, Download, Eraser, Eye, FileCode2, FolderTree, FunctionSquare, Gauge, GitCompareArrows, ListOrdered, Loader2, PenLine, Plus, Puzzle, RefreshCw, Search, Shapes, SquareFunction, SquareTerminal, Table2, TableProperties, Trash2, Unplug, Upload, UsersRound, Wrench, Zap } from "lucide-react";
+import { Activity, CalendarClock, ChevronRight, Copy, CopyPlus, Database, DatabaseZap, Download, Eraser, Eye, FileCode2, FolderTree, FunctionSquare, Gauge, GitCompareArrows, ListOrdered, Loader2, Network, PenLine, Plus, Puzzle, RefreshCw, Search, Shapes, SquareFunction, SquareTerminal, Table2, TableProperties, Trash2, Unplug, Upload, UsersRound, Wrench, Zap } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
 
@@ -213,6 +213,10 @@ function DatabaseRow({ conn, database, depth = 1 }: { conn: number; database: Da
               <ContextMenuItem onSelect={() => useTabs.getState().openSearch(conn, database.name)}>
                 <Search />
                 {t("search.menu")}
+              </ContextMenuItem>
+              <ContextMenuItem onSelect={() => useTabs.getState().openDiagram(conn, database.name, null)}>
+                <Network />
+                {t("diagram.menu")}
               </ContextMenuItem>
               <ContextMenuItem onSelect={() => useApp.setState({ compare: { conn, database: database.name, table: null } })}>
                 <GitCompareArrows />
@@ -516,6 +520,10 @@ function ObjectRow({ node, depth = 2 }: { node: Extract<Node, { kind: "object" }
             <ContextMenuItem disabled={readOnly} onSelect={() => useApp.setState({ csvImport: { conn, database, table: name } })}>
               <Upload />
               {t("csv.menu")}
+            </ContextMenuItem>
+            <ContextMenuItem onSelect={() => useTabs.getState().openDiagram(conn, database, name)}>
+              <Network />
+              {t("diagram.menu")}
             </ContextMenuItem>
             <ContextMenuItem onSelect={() => useApp.setState({ compare: { conn, database, table: name } })}>
               <GitCompareArrows />

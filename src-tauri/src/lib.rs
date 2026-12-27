@@ -3,6 +3,7 @@
 //! and hand the answers to the web view.
 
 mod commands;
+mod diagram;
 mod drivers;
 mod exports;
 mod files;
@@ -125,6 +126,8 @@ pub fn run() {
             tools::table_design,
             tools::design_statements,
             tools::compare_structures,
+            diagram::diagram_layout,
+            diagram::save_diagram,
             tools::design_choices,
             tools::kill_statement,
             tools::maintenance_statement,

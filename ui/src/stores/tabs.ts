@@ -8,6 +8,7 @@ import { nodeKey, type Node } from "./connections";
 import { useData } from "./data";
 import { useQueries, type EditorFile } from "./query";
 import { useDesigner } from "./designer";
+import { useDiagrams } from "./diagram";
 import { useObjectEditor } from "./objectEditor";
 import { useStructure } from "./structure";
 
@@ -32,6 +33,8 @@ export type Tab =
   | { id: string; kind: "newObject"; conn: ConnId; database: string; objectKind: ObjectKind; table: string; preview: false }
   /** Finding text in the tables of a database. */
   | { id: string; kind: "search"; conn: ConnId; database: string; preview: false }
+  /** The tables of a database and their relations. */
+  | { id: string; kind: "diagram"; conn: ConnId; database: string; preview: false }
   /** Accounts of a server and their privileges. */
   | { id: string; kind: "users"; conn: ConnId; preview: false };
 
@@ -46,6 +49,7 @@ export function tabConn(tab: Tab): ConnId | null {
     case "newTable":
     case "newObject":
     case "search":
+    case "diagram":
     case "users":
       return tab.conn;
     default:
@@ -75,6 +79,9 @@ interface TabsStore {
   openNewObject: (conn: ConnId, database: string, kind: ObjectKind, table?: string) => void;
   /** Shows the search of `database`, opening it once. */
   openSearch: (conn: ConnId, database: string) => void;
+  /** Shows the relation diagram of `database`, opening it once; with
+   *  `focus` only the relations of that table. */
+  openDiagram: (conn: ConnId, database: string, focus?: string | null) => void;
   /** Shows the accounts of `conn`, opening them once. */
   openUsers: (conn: ConnId) => void;
   keep: (id: string) => void;
@@ -143,6 +150,7 @@ export const useTabs = create<TabsStore>((set, get) => ({
     useStructure.getState().close(id);
     useDesigner.getState().close(id);
     useObjectEditor.getState().close(id);
+    useDiagrams.getState().close(id);
 
     set({
       tabs: rest,
@@ -200,6 +208,15 @@ export const useTabs = create<TabsStore>((set, get) => ({
     const id = `search:${conn}:${database}`;
     if (!get().tabs.some((t) => t.id === id)) {
       set((s) => ({ tabs: [...s.tabs, { id, kind: "search", conn, database, preview: false }] }));
+    }
+    set({ active: id });
+  },
+
+  openDiagram(conn, database, focus) {
+    const id = `diagram:${conn}:${database}`;
+    useDiagrams.getState().open(id, conn, database, focus);
+    if (!get().tabs.some((t) => t.id === id)) {
+      set((s) => ({ tabs: [...s.tabs, { id, kind: "diagram", conn, database, preview: false }] }));
     }
     set({ active: id });
   },

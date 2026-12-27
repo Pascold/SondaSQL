@@ -3,6 +3,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
+import type { Diagram } from "./diagram";
 import type { StatementError, StatementInfo } from "./queries";
 import type { PageInfo, StructureInfo } from "./results";
 import type { HostKey } from "./sessions";
@@ -58,6 +59,7 @@ export type WorkerEvent =
   | { type: "schemas"; conn: ConnId; request: RequestId; database: string; result: Result<SchemaInfo[]> }
   | { type: "page"; conn: ConnId; request: RequestId; result: Result<PageInfo> }
   | { type: "structure"; conn: ConnId; request: RequestId; result: Result<StructureInfo> }
+  | { type: "diagram"; conn: ConnId; request: RequestId; result: Result<Diagram> }
   | { type: "editsApplied"; conn: ConnId; request: RequestId; result: { Ok: number } | { Err: EditError } }
   | { type: "statement"; conn: ConnId; request: RequestId; index: number; result: { Ok: StatementInfo } | { Err: StatementError } }
   | { type: "executed"; conn: ConnId; request: RequestId; cancelled: boolean }
@@ -173,6 +175,7 @@ export type WorkerCommand =
   | { type: "listSchemas"; conn: ConnId; request: RequestId; database: string }
   | { type: "selectPage"; conn: ConnId; request: RequestId; query: PageQuery }
   | { type: "loadStructure"; conn: ConnId; request: RequestId; database: string; name: string; kind: ObjectKind }
+  | { type: "loadDiagram"; conn: ConnId; request: RequestId; database: string }
   | { type: "loadCompletions"; conn: ConnId; request: RequestId; database: string }
   | { type: "execute"; conn: ConnId; request: RequestId; database: string | null; statements: string[]; maxRows: number }
   /** With `request` only that command stops, not another that runs now. */

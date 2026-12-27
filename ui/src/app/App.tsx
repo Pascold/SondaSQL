@@ -9,7 +9,7 @@ import {
   Gauge,
   Home,
   Info,
-  ListOrdered,
+  ListOrdered, Network,
   PanelLeftOpen,
   Puzzle,
   Search,
@@ -54,6 +54,7 @@ import { InfoView } from "@/components/tabs/InfoView";
 import { ProcessesTab } from "@/components/tabs/ProcessesTab";
 import { SearchTab } from "@/components/tabs/SearchTab";
 import { UsersTab } from "@/components/tabs/UsersTab";
+import { DiagramTab } from "@/components/diagram/DiagramTab";
 import { VariablesTab } from "@/components/tabs/VariablesTab";
 import { CompareDialog } from "@/components/structure/CompareDialog";
 import { ObjectEditor } from "@/components/structure/ObjectEditor";
@@ -77,6 +78,7 @@ import { formatQuery } from "@/stores/tools";
 import { isModified, useQueries } from "@/stores/query";
 import { useStructure } from "@/stores/structure";
 import { tabConn, useTabs, type Tab } from "@/stores/tabs";
+import { useDiagrams } from "@/stores/diagram";
 import { useDrivers } from "@/stores/drivers";
 
 const SIDEBAR_KEY = "sondasql.sidebar";
@@ -129,7 +131,7 @@ function Shell({ startup }: { startup: Startup }) {
     () =>
       onWorkerEvent((event) => {
         // Each store gets the event, also when another one fails on it.
-        for (const store of [useConnections, useData, useQueries, useStructure, useTransactions]) {
+        for (const store of [useConnections, useData, useQueries, useStructure, useDiagrams, useTransactions]) {
           try {
             store.getState().handle(event);
           } catch (error) {
@@ -276,6 +278,8 @@ function Shell({ startup }: { startup: Startup }) {
     ? () => useData.getState().reload(dataTab)
     : structureTab
       ? () => useStructure.getState().reload(structureTab)
+    : activeTab?.kind === "diagram"
+      ? () => useDiagrams.getState().reload(activeTab.id)
     : queryTab
 
       ? () => useQueries.getState().loadNames(queryTab, true)
@@ -568,6 +572,8 @@ function TabContent({ tab, name, version }: { tab: Tab; name: string; version: s
       );
     case "search":
       return <SearchTab conn={tab.conn} database={tab.database} />;
+    case "diagram":
+      return <DiagramTab key={tab.id} tab={tab.id} conn={tab.conn} database={tab.database} />;
     case "users":
       return <UsersTab conn={tab.conn} />;
   }
@@ -667,6 +673,13 @@ function describeTab(
         id: tab.id,
         title: i18n.tf("search.tab", { database: tab.database }),
         icon: <Search className={icon} />,
+        hint: connectionOf(connections, tab.conn)?.session.name,
+      };
+    case "diagram":
+      return {
+        id: tab.id,
+        title: i18n.tf("diagram.tab", { database: tab.database }),
+        icon: <Network className={icon} />,
         hint: connectionOf(connections, tab.conn)?.session.name,
       };
     case "users":

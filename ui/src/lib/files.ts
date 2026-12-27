@@ -40,6 +40,7 @@ export type SavedTab =
   | { kind: "processes" }
   | { kind: "variables" }
   | { kind: "search"; database: string }
+  | { kind: "diagram"; database: string }
   | { kind: "users" };
 
 export interface SavedLayout {

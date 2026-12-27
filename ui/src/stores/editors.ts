@@ -131,6 +131,8 @@ function savedTab(tab: Tab): SavedTab | null {
       return { kind: tab.kind };
     case "search":
       return { kind: "search", database: tab.database };
+    case "diagram":
+      return { kind: "diagram", database: tab.database };
     default:
       return null;
   }
@@ -308,6 +310,9 @@ async function openSaved(conn: ConnId, saved: SavedTab, editors: SavedEditor[]):
       break;
     case "search":
       tabs.openSearch(conn, saved.database);
+      break;
+    case "diagram":
+      tabs.openDiagram(conn, saved.database);
       break;
   }
   return useTabs.getState().active;
