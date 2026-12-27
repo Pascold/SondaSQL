@@ -206,6 +206,43 @@ pub(crate) const REFERENCES_SQL: &str = "SELECT con.conname::text, \
      WHERE con.contype = 'f' AND fn.nspname = $1 AND ft.relname = $2 \
      ORDER BY n.nspname, t.relname, con.conname";
 
+/// The columns of every table of a schema, for the relation diagram; a table
+/// without columns has one row. Partitions show as the table they are of.
+pub(crate) const DIAGRAM_COLUMNS_SQL: &str = "SELECT c.relname::text, a.attname::text, \
+     format_type(a.atttypid, a.atttypmod), (NOT a.attnotnull)::text \
+     FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
+     LEFT JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped \
+     WHERE n.nspname = $1 AND c.relkind IN ('r', 'p', 'f') AND NOT c.relispartition \
+     ORDER BY c.relname, a.attnum";
+
+/// The unique indexes of a schema that are on columns and all rows.
+pub(crate) const DIAGRAM_UNIQUE_SQL: &str = "SELECT t.relname::text, i.relname::text, \
+     ix.indisprimary::text, \
+     (SELECT string_agg(a.attname::text, E'\\x1f' ORDER BY k) \
+      FROM generate_series(1, ix.indnkeyatts) k \
+      JOIN pg_attribute a ON a.attrelid = ix.indrelid AND a.attnum = ix.indkey[k - 1]) \
+     FROM pg_index ix JOIN pg_class i ON i.oid = ix.indexrelid \
+     JOIN pg_class t ON t.oid = ix.indrelid JOIN pg_namespace n ON n.oid = t.relnamespace \
+     WHERE n.nspname = $1 AND ix.indisunique AND ix.indpred IS NULL AND ix.indexprs IS NULL \
+     ORDER BY t.relname, i.relname";
+
+/// The foreign keys of a schema. Those PostgreSQL adds for each partition
+/// are left out.
+pub(crate) const DIAGRAM_KEYS_SQL: &str = "SELECT con.conname::text, \
+     (SELECT string_agg(a.attname::text, E'\\x1f' ORDER BY k.o) \
+      FROM unnest(con.conkey) WITH ORDINALITY k(n, o) \
+      JOIN pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = k.n), \
+     fn.nspname::text, ft.relname::text, \
+     (SELECT string_agg(a.attname::text, E'\\x1f' ORDER BY k.o) \
+      FROM unnest(con.confkey) WITH ORDINALITY k(n, o) \
+      JOIN pg_attribute a ON a.attrelid = con.confrelid AND a.attnum = k.n), \
+     con.confupdtype::text, con.confdeltype::text, t.relname::text \
+     FROM pg_constraint con JOIN pg_class t ON t.oid = con.conrelid \
+     JOIN pg_namespace n ON n.oid = t.relnamespace \
+     JOIN pg_class ft ON ft.oid = con.confrelid JOIN pg_namespace fn ON fn.oid = ft.relnamespace \
+     WHERE con.contype = 'f' AND con.conparentid = 0 AND n.nspname = $1 \
+     ORDER BY t.relname, con.conname";
+
 /// The rule of a foreign key action letter.
 pub(crate) fn action(code: Option<&str>) -> String {
     match code {

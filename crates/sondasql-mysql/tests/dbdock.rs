@@ -575,6 +575,25 @@ async fn reads_structure(engine: &str) {
     assert_eq!(references[0].columns, ["parent_id"]);
     assert_eq!(references[0].referenced_columns, ["id"]);
 
+    // The same in one go, for the relation diagram.
+    let tables = connection.database_tables(db).await.expect("tables");
+    assert!(!tables.contains_key("sondasql_v"));
+    let child = &tables["sondasql_child"];
+    assert_eq!(child.keys, keys);
+    assert_eq!(child.columns.len(), 4);
+    assert_eq!(child.columns[1].0, "parent_id");
+    assert!(!child.columns[0].2 && child.columns[1].2);
+    assert_eq!(child.unique.len(), 1);
+    assert!(child.unique[0].primary);
+    assert_eq!(tables["sondasql_parent"].unique.len(), 2);
+    let diagram = sondasql_core::diagram::Diagram::new(db, tables);
+    let child = diagram
+        .tables
+        .iter()
+        .find(|t| t.name == "sondasql_child")
+        .expect("in the diagram");
+    assert!(child.keys[0].optional && !child.keys[0].unique);
+
     let table = connection
         .create_statement(db, "sondasql_child", ObjectKind::Table)
         .await

@@ -1,6 +1,9 @@
 //! Columns, indexes, foreign keys and `CREATE` statements, read from
 //! `information_schema` and `SHOW CREATE`.
 
+use std::collections::{BTreeMap, HashMap};
+
+use sondasql_core::diagram::TableParts;
 use sondasql_core::{ColumnInfo, ForeignKeyInfo, IndexInfo, ObjectKind};
 
 pub(crate) const COLUMNS_SQL: &str =
@@ -42,6 +45,84 @@ pub(crate) const REFERENCES_SQL: &str = "SELECT k.CONSTRAINT_NAME, k.COLUMN_NAME
       AND r.TABLE_NAME = k.TABLE_NAME \
      WHERE k.REFERENCED_TABLE_SCHEMA = ? AND k.REFERENCED_TABLE_NAME = ? \
      ORDER BY k.TABLE_SCHEMA, k.TABLE_NAME, k.CONSTRAINT_NAME, k.ORDINAL_POSITION";
+
+/// Every column of a database, for the relation diagram.
+pub(crate) const DIAGRAM_COLUMNS_SQL: &str =
+    "SELECT TABLE_NAME, COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE \
+     FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? \
+     ORDER BY TABLE_NAME, ORDINAL_POSITION";
+
+/// The columns of the unique indexes of a database.
+pub(crate) const DIAGRAM_UNIQUE_SQL: &str =
+    "SELECT TABLE_NAME, INDEX_NAME, NON_UNIQUE, COLUMN_NAME, INDEX_TYPE, SUB_PART \
+     FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = ? AND NON_UNIQUE = 0 \
+     ORDER BY TABLE_NAME, INDEX_NAME, SEQ_IN_INDEX";
+
+/// The columns of the foreign keys of a database. Their rules are read on
+/// their own ([`DIAGRAM_RULES_SQL`]): joining the two is slow with many
+/// tables.
+pub(crate) const DIAGRAM_KEYS_SQL: &str = "SELECT TABLE_NAME, CONSTRAINT_NAME, COLUMN_NAME, \
+     REFERENCED_TABLE_SCHEMA, REFERENCED_TABLE_NAME, REFERENCED_COLUMN_NAME \
+     FROM information_schema.KEY_COLUMN_USAGE \
+     WHERE TABLE_SCHEMA = ? AND REFERENCED_TABLE_NAME IS NOT NULL \
+     ORDER BY TABLE_NAME, CONSTRAINT_NAME, ORDINAL_POSITION";
+
+pub(crate) const DIAGRAM_RULES_SQL: &str =
+    "SELECT TABLE_NAME, CONSTRAINT_NAME, UPDATE_RULE, DELETE_RULE \
+     FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = ?";
+
+/// Table, column, type and whether it can be `NULL`.
+pub(crate) type DiagramColumnRow = (String, String, String, String);
+/// A table and an [`IndexRow`].
+pub(crate) type DiagramUniqueRow = (String, String, i64, Option<String>, String, Option<i64>);
+/// A table and a [`ForeignKeyRow`] without its rules.
+pub(crate) type DiagramKeyRow = (String, String, String, String, String, String);
+
+/// Adds the columns, unique indexes and foreign keys to their tables; rows
+/// of others (views) are left out.
+pub(crate) fn fill_tables(
+    tables: &mut BTreeMap<String, TableParts>,
+    columns: Vec<DiagramColumnRow>,
+    unique: Vec<DiagramUniqueRow>,
+    keys: Vec<DiagramKeyRow>,
+    rules: Vec<(String, String, String, String)>,
+) {
+    for (table, name, data_type, nullable) in columns {
+        if let Some(parts) = tables.get_mut(&table) {
+            let nullable = nullable.eq_ignore_ascii_case("YES");
+            parts.columns.push((name, data_type, nullable));
+        }
+    }
+    let mut by_table: BTreeMap<String, Vec<IndexRow>> = BTreeMap::new();
+    for (table, name, non_unique, column, method, prefix) in unique {
+        let rows = by_table.entry(table).or_default();
+        rows.push((name, non_unique, column, method, prefix));
+    }
+    for (table, rows) in by_table {
+        if let Some(parts) = tables.get_mut(&table) {
+            parts.unique = indexes(rows);
+        }
+    }
+    let rules: HashMap<(String, String), (String, String)> = rules
+        .into_iter()
+        .map(|(table, name, on_update, on_delete)| ((table, name), (on_update, on_delete)))
+        .collect();
+    let mut by_table: BTreeMap<String, Vec<ForeignKeyRow>> = BTreeMap::new();
+    for (table, name, column, database, other, referenced) in keys {
+        let (on_update, on_delete) = rules
+            .get(&(table.clone(), name.clone()))
+            .cloned()
+            .unwrap_or_default();
+        by_table.entry(table).or_default().push((
+            name, column, database, other, referenced, on_update, on_delete,
+        ));
+    }
+    for (table, rows) in by_table {
+        if let Some(parts) = tables.get_mut(&table) {
+            parts.keys = foreign_keys(rows);
+        }
+    }
+}
 
 /// A row of [`COLUMNS_SQL`].
 pub(crate) type ColumnRow = (

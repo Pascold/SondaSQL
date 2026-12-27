@@ -2930,3 +2930,62 @@ async fn tables_are_copied() {
     )
     .await;
 }
+
+#[tokio::test]
+#[ignore = "needs the DBDock PostgreSQL database"]
+async fn tables_of_the_relation_diagram() {
+    let (target, mut c) = connect().await;
+    for s in [
+        "DROP SCHEMA IF EXISTS sondasql_erd CASCADE",
+        "DROP SCHEMA IF EXISTS sondasql_erd_b CASCADE",
+        "CREATE SCHEMA sondasql_erd",
+        "CREATE SCHEMA sondasql_erd_b",
+        "CREATE TABLE sondasql_erd_b.country (code text PRIMARY KEY)",
+        "CREATE TABLE sondasql_erd.users (id int PRIMARY KEY, \"E mail\" text UNIQUE, nick text, \
+         country text REFERENCES sondasql_erd_b.country, boss int REFERENCES sondasql_erd.users)",
+        "CREATE UNIQUE INDEX ON sondasql_erd.users (nick) WHERE nick <> ''",
+        "CREATE UNIQUE INDEX ON sondasql_erd.users (lower(nick))",
+        "CREATE TABLE sondasql_erd.profiles (user_id int PRIMARY KEY \
+         REFERENCES sondasql_erd.users ON DELETE CASCADE, bio varchar(20) NOT NULL)",
+        "CREATE TABLE sondasql_erd.nothing ()",
+        "CREATE VIEW sondasql_erd.nicks AS SELECT nick FROM sondasql_erd.users",
+        "CREATE TABLE sondasql_erd.logs (day date, no int, PRIMARY KEY (day, no)) \
+         PARTITION BY RANGE (day)",
+        "CREATE TABLE sondasql_erd.logs_a PARTITION OF sondasql_erd.logs \
+         FOR VALUES FROM ('2024-01-01') TO ('2025-01-01')",
+        "CREATE TABLE sondasql_erd.lines (day date NOT NULL, no int, \
+         FOREIGN KEY (day, no) REFERENCES sondasql_erd.logs (day, no))",
+    ] {
+        c.execute(s, 1).await.unwrap_or_else(|e| panic!("{s}\n{e}"));
+    }
+    let ns = format!("{}.sondasql_erd", target.database);
+    let tables = c.database_tables(&ns).await.unwrap();
+    let names: Vec<_> = tables.keys().map(String::as_str).collect();
+    assert_eq!(names, ["lines", "logs", "nothing", "profiles", "users"]);
+    assert!(tables["nothing"].columns.is_empty());
+    let users = &tables["users"];
+    assert_eq!(users.columns[1], ("E mail".into(), "text".into(), true));
+    assert_eq!(tables["profiles"].columns[1].1, "character varying(20)");
+    // Neither the partial index nor the one on an expression.
+    assert_eq!(users.unique.len(), 2, "{:?}", users.unique);
+    let by_table = c.table_foreign_keys(&ns, "users").await.unwrap();
+    assert_eq!(users.keys, by_table);
+    // Only the key itself, not those PostgreSQL keeps for the partitions.
+    assert_eq!(tables["lines"].keys.len(), 1);
+    assert_eq!(tables["lines"].keys[0].columns, ["day", "no"]);
+    assert_eq!(tables["lines"].keys[0].referenced_table, "logs");
+
+    let diagram = sondasql_core::diagram::Diagram::new(&ns, tables);
+    let keys = |k: usize| &diagram.tables[k].keys;
+    assert!(keys(3)[0].unique && !keys(3)[0].optional);
+    assert!(!keys(0)[0].unique && keys(0)[0].optional);
+    assert!(keys(4)
+        .iter()
+        .any(|k| k.key.referenced_database.ends_with(".sondasql_erd_b")));
+    for s in [
+        "DROP SCHEMA sondasql_erd CASCADE",
+        "DROP SCHEMA sondasql_erd_b CASCADE",
+    ] {
+        c.execute(s, 1).await.unwrap();
+    }
+}

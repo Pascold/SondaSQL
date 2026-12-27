@@ -12,12 +12,13 @@ mod sql;
 mod tls;
 mod users;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use futures_util::{pin_mut, TryStreamExt};
+use sondasql_core::diagram::TableParts;
 use sondasql_core::{
     BoxFuture, Column, ColumnInfo, ColumnSource, ConnectParams, Connection, DbObject, Driver,
     DumpExtras, Error, ForeignKeyInfo, IndexInfo, ObjectKind, Page, PageQuery, Product,
@@ -507,6 +508,20 @@ fn list(text: Option<&String>) -> Vec<String> {
     text.filter(|t| !t.is_empty())
         .map(|t| t.split(SEPARATOR).map(str::to_owned).collect())
         .unwrap_or_default()
+}
+
+/// A row of [`sql::FOREIGN_KEYS_SQL`] and the queries like it, in the
+/// database `db`.
+fn foreign_key(db: &str, r: &[Option<String>]) -> ForeignKeyInfo {
+    ForeignKeyInfo {
+        name: r[0].clone().unwrap_or_default(),
+        columns: list(r[1].as_ref()),
+        referenced_database: namespace::join(db, r[2].as_deref().unwrap_or_default()),
+        referenced_table: r[3].clone().unwrap_or_default(),
+        referenced_columns: list(r[4].as_ref()),
+        on_update: sql::action(r[5].as_deref()),
+        on_delete: sql::action(r[6].as_deref()),
+    }
 }
 
 impl PgConnection {
@@ -1247,18 +1262,7 @@ impl Connection for PgConnection {
             };
             let (client, schema) = self.at(database).await?;
             let rows = texts(client, sql::FOREIGN_KEYS_SQL, &[&schema, table], &address).await?;
-            Ok(rows
-                .into_iter()
-                .map(|r| ForeignKeyInfo {
-                    name: r[0].clone().unwrap_or_default(),
-                    columns: list(r[1].as_ref()),
-                    referenced_database: namespace::join(&db, r[2].as_deref().unwrap_or_default()),
-                    referenced_table: r[3].clone().unwrap_or_default(),
-                    referenced_columns: list(r[4].as_ref()),
-                    on_update: sql::action(r[5].as_deref()),
-                    on_delete: sql::action(r[6].as_deref()),
-                })
-                .collect())
+            Ok(rows.into_iter().map(|r| foreign_key(&db, &r)).collect())
         })
     }
 
@@ -1277,18 +1281,49 @@ impl Connection for PgConnection {
             };
             let (client, schema) = self.at(database).await?;
             let rows = texts(client, sql::REFERENCES_SQL, &[&schema, table], &address).await?;
-            Ok(rows
-                .into_iter()
-                .map(|r| ForeignKeyInfo {
-                    name: r[0].clone().unwrap_or_default(),
-                    columns: list(r[1].as_ref()),
-                    referenced_database: namespace::join(&db, r[2].as_deref().unwrap_or_default()),
-                    referenced_table: r[3].clone().unwrap_or_default(),
-                    referenced_columns: list(r[4].as_ref()),
-                    on_update: sql::action(r[5].as_deref()),
-                    on_delete: sql::action(r[6].as_deref()),
-                })
-                .collect())
+            Ok(rows.into_iter().map(|r| foreign_key(&db, &r)).collect())
+        })
+    }
+
+    fn database_tables<'a>(
+        &'a mut self,
+        database: &'a str,
+    ) -> BoxFuture<'a, Result<BTreeMap<String, TableParts>, Error>> {
+        Box::pin(async move {
+            let address = self.address.clone();
+            let (db, _) = namespace::split(database);
+            let db = if db.is_empty() {
+                self.current.clone()
+            } else {
+                db
+            };
+            let (client, schema) = self.at(database).await?;
+            let mut tables: BTreeMap<String, TableParts> = BTreeMap::new();
+            for r in texts(client, sql::DIAGRAM_COLUMNS_SQL, &[&schema], &address).await? {
+                let parts = tables.entry(r[0].clone().unwrap_or_default()).or_default();
+                if let Some(name) = r[1].clone() {
+                    let data_type = r[2].clone().unwrap_or_default();
+                    let nullable = r[3].as_deref() == Some("true");
+                    parts.columns.push((name, data_type, nullable));
+                }
+            }
+            for r in texts(client, sql::DIAGRAM_UNIQUE_SQL, &[&schema], &address).await? {
+                if let Some(parts) = r[0].as_ref().and_then(|table| tables.get_mut(table)) {
+                    parts.unique.push(IndexInfo {
+                        name: r[1].clone().unwrap_or_default(),
+                        primary: r[2].as_deref() == Some("true"),
+                        unique: true,
+                        method: String::new(),
+                        columns: list(r[3].as_ref()),
+                    });
+                }
+            }
+            for r in texts(client, sql::DIAGRAM_KEYS_SQL, &[&schema], &address).await? {
+                if let Some(parts) = r[7].as_ref().and_then(|table| tables.get_mut(table)) {
+                    parts.keys.push(foreign_key(&db, &r));
+                }
+            }
+            Ok(tables)
         })
     }
 

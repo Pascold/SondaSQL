@@ -11,6 +11,7 @@ pub mod config;
 pub mod copy;
 pub mod csv_import;
 pub mod design;
+pub mod diagram;
 pub mod drivers;
 pub mod dump;
 pub mod edit;
@@ -444,9 +445,11 @@ impl<'de> Deserialize<'de> for Value {
     }
 }
 
-pub(crate) fn from_hex(text: &str) -> Result<Vec<u8>, String> {
+/// The bytes of hexadecimal digits, as [`Value::Bytes`] is written.
+pub fn from_hex(text: &str) -> Result<Vec<u8>, String> {
     if !text.is_ascii() || !text.len().is_multiple_of(2) {
-        return Err(format!("not a hex byte string: {text}"));
+        let start: String = text.chars().take(40).collect();
+        return Err(format!("not a hex byte string: {start}"));
     }
     (0..text.len())
         .step_by(2)
@@ -865,6 +868,42 @@ pub trait Connection: Send {
         _table: &'a str,
     ) -> BoxFuture<'a, Result<Vec<ForeignKeyInfo>, Error>> {
         Box::pin(async { Ok(Vec::new()) })
+    }
+
+    /// The tables of `database` with their columns, unique indexes and
+    /// foreign keys, for the relation diagram. This reads one table after
+    /// another; drivers of servers read all at once.
+    fn database_tables<'a>(
+        &'a mut self,
+        database: &'a str,
+    ) -> BoxFuture<'a, Result<std::collections::BTreeMap<String, diagram::TableParts>, Error>> {
+        Box::pin(async move {
+            let mut tables = std::collections::BTreeMap::new();
+            for object in self.list_objects(database).await? {
+                if object.kind != ObjectKind::Table {
+                    continue;
+                }
+                let columns = self.table_columns(database, &object.name).await?;
+                let mut unique = self.table_indexes(database, &object.name).await?;
+                // A partial index leaves out rows.
+                unique.retain(|index| index.unique && index.method != "PARTIAL");
+                for column in unique.iter_mut().flat_map(|index| &mut index.columns) {
+                    if let Some(name) = column.strip_suffix(" DESC") {
+                        *column = name.to_owned();
+                    }
+                }
+                let parts = diagram::TableParts {
+                    columns: columns
+                        .into_iter()
+                        .map(|c| (c.name, c.data_type, c.nullable))
+                        .collect(),
+                    unique,
+                    keys: self.table_foreign_keys(database, &object.name).await?,
+                };
+                tables.insert(object.name, parts);
+            }
+            Ok(tables)
+        })
     }
 
     /// The `CREATE` statement of a table, view or routine.

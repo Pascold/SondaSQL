@@ -65,6 +65,9 @@ pub enum SavedTab {
     Search {
         database: String,
     },
+    Diagram {
+        database: String,
+    },
     Users,
 }
 
@@ -247,6 +250,9 @@ mod tests {
                 },
                 SavedTab::Query,
                 SavedTab::Search {
+                    database: "shop".into(),
+                },
+                SavedTab::Diagram {
                     database: "shop".into(),
                 },
             ],

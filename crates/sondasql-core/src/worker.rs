@@ -20,6 +20,7 @@ use tokio::task::JoinSet;
 
 use crate::copy::{self, CopyError, CopyJob, CopySummary};
 use crate::csv_import::{self, CsvImport};
+use crate::diagram::Diagram;
 use crate::drivers::Drivers;
 use crate::dump::{self, ExportError, ExportJob, ExportProgress, ExportSummary};
 use crate::edit::EditCheck;
@@ -135,6 +136,12 @@ pub enum Command {
         database: String,
         name: String,
         kind: ObjectKind,
+    },
+    /// The tables of `database` and the foreign keys between them.
+    LoadDiagram {
+        conn: ConnId,
+        request: RequestId,
+        database: String,
     },
     /// Tables and columns of `database`, for completing names.
     LoadCompletions {
@@ -323,6 +330,11 @@ pub enum Event {
         request: RequestId,
         result: Result<TableStructure, String>,
     },
+    Diagram {
+        conn: ConnId,
+        request: RequestId,
+        result: Result<Diagram, String>,
+    },
     Completions {
         conn: ConnId,
         request: RequestId,
@@ -397,6 +409,7 @@ impl Event {
             Self::Page { result, .. } => error_of!(result),
             Self::Statement { result, .. } => error_of!(result),
             Self::Structure { result, .. } => error_of!(result),
+            Self::Diagram { result, .. } => error_of!(result),
             Self::Completions { result, .. } => error_of!(result),
             Self::Exported { result, .. } => error_of!(result),
             Self::TransactionEnded { result, .. } => error_of!(result),
@@ -475,6 +488,10 @@ enum ConnCommand {
         name: String,
         kind: ObjectKind,
     },
+    LoadDiagram {
+        request: RequestId,
+        database: String,
+    },
     LoadCompletions {
         request: RequestId,
         database: String,
@@ -507,6 +524,7 @@ impl ConnCommand {
             Self::ListSchemas { .. } => "list schemas",
             Self::SelectPage { .. } => "select page",
             Self::LoadStructure { .. } => "load structure",
+            Self::LoadDiagram { .. } => "load diagram",
             Self::LoadCompletions { .. } => "load completions",
             Self::ApplyEdits { .. } => "apply edits",
             Self::Execute { .. } => "execute",
@@ -521,6 +539,7 @@ impl ConnCommand {
             | Self::ListSchemas { request, .. }
             | Self::SelectPage { request, .. }
             | Self::LoadStructure { request, .. }
+            | Self::LoadDiagram { request, .. }
             | Self::LoadCompletions { request, .. }
             | Self::ApplyEdits { request, .. }
             | Self::Execute { request, .. }
@@ -559,6 +578,7 @@ impl ConnCommand {
             | Self::ListObjects { .. }
             | Self::ListSchemas { .. }
             | Self::LoadStructure { .. }
+            | Self::LoadDiagram { .. }
             | Self::LoadCompletions { .. } => Some(METADATA_LIMIT),
             Self::SelectPage { .. }
             | Self::ApplyEdits { .. }
@@ -595,6 +615,11 @@ impl ConnCommand {
                 result: Err(error),
             }],
             Self::LoadStructure { request, .. } => vec![Event::Structure {
+                conn,
+                request: *request,
+                result: Err(error),
+            }],
+            Self::LoadDiagram { request, .. } => vec![Event::Diagram {
                 conn,
                 request: *request,
                 result: Err(error),
@@ -852,6 +877,7 @@ fn reports_broken(event: &Event) -> bool {
         Event::Statement { result: Err(e), .. }
         | Event::Page { result: Err(e), .. }
         | Event::Structure { result: Err(e), .. }
+        | Event::Diagram { result: Err(e), .. }
         | Event::Completions { result: Err(e), .. }
         | Event::Databases { result: Err(e), .. }
         | Event::Schemas { result: Err(e), .. }
@@ -1057,6 +1083,20 @@ async fn dispatch(
                 };
                 if !queue(&connections, conn, work) {
                     emitter.emit(Event::Structure {
+                        conn,
+                        request,
+                        result: Err(NOT_CONNECTED.into()),
+                    });
+                }
+            }
+            Command::LoadDiagram {
+                conn,
+                request,
+                database,
+            } => {
+                let work = ConnCommand::LoadDiagram { request, database };
+                if !queue(&connections, conn, work) {
+                    emitter.emit(Event::Diagram {
                         conn,
                         request,
                         result: Err(NOT_CONNECTED.into()),
@@ -1803,6 +1843,18 @@ async fn perform(
                 result,
             });
         }
+        ConnCommand::LoadDiagram { request, database } => {
+            let result = connection
+                .database_tables(database)
+                .await
+                .map(|tables| Diagram::new(database, tables))
+                .map_err(|e| e.to_string());
+            emitter.emit(Event::Diagram {
+                conn,
+                request: *request,
+                result,
+            });
+        }
         ConnCommand::EndTransaction { request, commit } => {
             let result = match connection.transaction() {
                 // Nothing to end: the server may have ended it already.
@@ -2276,6 +2328,7 @@ async fn handle(
         | Command::SelectPage { .. }
         | Command::Execute { .. }
         | Command::LoadStructure { .. }
+        | Command::LoadDiagram { .. }
         | Command::ApplyEdits { .. }
         | Command::LoadCompletions { .. }
         | Command::Cancel { .. }
@@ -2963,6 +3016,10 @@ mod tests {
                 ..
             }
         ));
+        let command: Command =
+            serde_json::from_str(r#"{"type":"loadDiagram","conn":1,"request":2,"database":"db"}"#)
+                .unwrap();
+        assert!(matches!(command, Command::LoadDiagram { request: 2, .. }));
         assert!(serde_json::from_str::<Command>(r#"{"type":"shutdown"}"#).is_err());
         let command: Command =
             serde_json::from_str(r#"{"type":"setManualCommit","conn":1,"manual":true}"#).unwrap();

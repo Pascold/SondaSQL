@@ -121,6 +121,12 @@ async fn browsing_and_running() {
         .await
         .unwrap()
         .is_empty());
+    let tables = c.database_tables("main").await.unwrap();
+    assert_eq!(tables["orders"].keys, keys);
+    assert_eq!(tables["orders"].columns.len(), 5);
+    // Only unique indexes: the primary key and the one on the name.
+    assert_eq!(tables["orders"].unique.len(), 1);
+    assert_eq!(tables["customers"].unique.len(), 2);
     let create = c
         .create_statement("main", "orders", ObjectKind::Table)
         .await

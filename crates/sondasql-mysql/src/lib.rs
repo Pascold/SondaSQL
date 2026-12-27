@@ -8,9 +8,11 @@ mod structure;
 mod users;
 mod values;
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use mysql_async::prelude::Queryable;
+use sondasql_core::diagram::TableParts;
 use sondasql_core::{
     BoxFuture, ColumnInfo, ConnectParams, Connection, DbObject, Driver, Error, ForeignKeyInfo,
     IndexInfo, ObjectKind, Page, PageQuery, Product, QueryOutcome, ResultSet, ServerInfo, TlsMode,
@@ -823,6 +825,46 @@ impl Connection for MySqlConnection {
                 .await
                 .map_err(|e| map_error(e, &self.address))?;
             Ok(structure::references(rows))
+        })
+    }
+
+    fn database_tables<'a>(
+        &'a mut self,
+        database: &'a str,
+    ) -> BoxFuture<'a, Result<BTreeMap<String, TableParts>, Error>> {
+        Box::pin(async move {
+            let names: Vec<(String, String)> = self
+                .conn
+                .exec(TABLES_SQL, (database,))
+                .await
+                .map_err(|e| map_error(e, &self.address))?;
+            let mut tables = names
+                .into_iter()
+                .filter(|(_, kind)| table_kind(kind) == ObjectKind::Table)
+                .map(|(name, _)| (name, TableParts::default()))
+                .collect();
+            let columns = self
+                .conn
+                .exec(structure::DIAGRAM_COLUMNS_SQL, (database,))
+                .await
+                .map_err(|e| map_error(e, &self.address))?;
+            let unique = self
+                .conn
+                .exec(structure::DIAGRAM_UNIQUE_SQL, (database,))
+                .await
+                .map_err(|e| map_error(e, &self.address))?;
+            let keys = self
+                .conn
+                .exec(structure::DIAGRAM_KEYS_SQL, (database,))
+                .await
+                .map_err(|e| map_error(e, &self.address))?;
+            let rules = self
+                .conn
+                .exec(structure::DIAGRAM_RULES_SQL, (database,))
+                .await
+                .map_err(|e| map_error(e, &self.address))?;
+            structure::fill_tables(&mut tables, columns, unique, keys, rules);
+            Ok(tables)
         })
     }
 
