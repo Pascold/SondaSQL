@@ -175,6 +175,8 @@ pub(crate) const INDEXES_SQL: &str = "SELECT i.relname::text, ix.indisprimary::t
      JOIN pg_am am ON am.oid = i.relam \
      WHERE n.nspname = $1 AND t.relname = $2 ORDER BY ix.indisprimary DESC, i.relname";
 
+/// A key on a partitioned table has one more constraint for each partition,
+/// which are left out; those of a partition itself stay.
 pub(crate) const FOREIGN_KEYS_SQL: &str = "SELECT con.conname::text, \
      (SELECT string_agg(a.attname::text, E'\\x1f' ORDER BY k.o) \
       FROM unnest(con.conkey) WITH ORDINALITY k(n, o) \
@@ -187,7 +189,10 @@ pub(crate) const FOREIGN_KEYS_SQL: &str = "SELECT con.conname::text, \
      FROM pg_constraint con JOIN pg_class t ON t.oid = con.conrelid \
      JOIN pg_namespace n ON n.oid = t.relnamespace \
      JOIN pg_class ft ON ft.oid = con.confrelid JOIN pg_namespace fn ON fn.oid = ft.relnamespace \
-     WHERE con.contype = 'f' AND n.nspname = $1 AND t.relname = $2 ORDER BY con.conname";
+     WHERE con.contype = 'f' AND n.nspname = $1 AND t.relname = $2 \
+       AND NOT EXISTS (SELECT 1 FROM pg_constraint whole \
+         WHERE whole.oid = con.conparentid AND whole.conrelid = con.conrelid) \
+     ORDER BY con.conname";
 
 /// Foreign keys of other tables that point at a table: the other table
 /// and its columns where [`FOREIGN_KEYS_SQL`] has the referenced ones.

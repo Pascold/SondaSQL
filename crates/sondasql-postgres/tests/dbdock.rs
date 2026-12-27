@@ -2974,6 +2974,8 @@ async fn tables_of_the_relation_diagram() {
     assert_eq!(tables["lines"].keys.len(), 1);
     assert_eq!(tables["lines"].keys[0].columns, ["day", "no"]);
     assert_eq!(tables["lines"].keys[0].referenced_table, "logs");
+    let by_table = c.table_foreign_keys(&ns, "lines").await.unwrap();
+    assert_eq!(tables["lines"].keys, by_table);
 
     let diagram = sondasql_core::diagram::Diagram::new(&ns, tables);
     let keys = |k: usize| &diagram.tables[k].keys;
