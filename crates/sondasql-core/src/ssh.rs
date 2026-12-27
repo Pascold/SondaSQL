@@ -126,12 +126,11 @@ impl client::Handler for Client {
 }
 
 fn config() -> Arc<client::Config> {
-    Arc::new(client::Config {
-        keepalive_interval: Some(KEEPALIVE),
-        keepalive_max: 4,
-        nodelay: true,
-        ..client::Config::default()
-    })
+    let mut config = client::Config::default();
+    config.keepalive_interval = Some(KEEPALIVE);
+    config.keepalive_max = 4;
+    config.nodelay = true;
+    Arc::new(config)
 }
 
 /// Connects to the SSH server, checking its key against `trusted`
@@ -524,12 +523,11 @@ mod tests {
                 });
             }
         });
-        let config = Arc::new(russh::server::Config {
-            keys: vec![key(1)],
-            auth_rejection_time: Duration::from_millis(10),
-            auth_rejection_time_initial: Some(Duration::ZERO),
-            ..russh::server::Config::default()
-        });
+        let mut config = russh::server::Config::default();
+        config.keys = vec![key(1)];
+        config.auth_rejection_time = Duration::from_millis(10);
+        config.auth_rejection_time_initial = Some(Duration::ZERO);
+        let config = Arc::new(config);
         let server = TestServer {
             client_key: key(2).public_key().clone(),
         };
@@ -572,6 +570,17 @@ mod tests {
         // Every connection to the local port goes through.
         assert_eq!(ask(tunnel.port(), "first").await, "FIRST");
         assert_eq!(ask(tunnel.port(), "second").await, "SECOND");
+        // More than the window of an SSH channel, both ways at once.
+        let (mut from, mut to) = TcpStream::connect(("127.0.0.1", tunnel.port()))
+            .await
+            .unwrap()
+            .into_split();
+        let sent = b"rows of a large table ".repeat(400_000);
+        let mut received = vec![0; sent.len()];
+        let (written, read) = tokio::join!(to.write_all(&sent), from.read_exact(&mut received));
+        written.unwrap();
+        read.unwrap();
+        assert!(received == sent.to_ascii_uppercase());
         assert!(!tunnel.is_closed());
         drop(tunnel);
 

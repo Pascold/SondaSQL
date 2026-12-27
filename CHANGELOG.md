@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **SSH tunnels** refuse a server that shows another key while the
+  connection is open, and a hostile server can no longer fill the memory
+  (russh 0.67).
+
 ## [0.5.0] - 2026-12-25
 
 Tables can be copied straight to another server, an object is found by
