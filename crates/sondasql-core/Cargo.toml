@@ -14,7 +14,7 @@ directories = "6.0.0"
 flate2 = "1.1.11"
 jiff = "1.1.0"
 keyring = "4.2"
-russh = { version = "0.66.1", default-features = false, features = [
+russh = { version = "0.67.1", default-features = false, features = [
   "cipher-aes-ctr",
   "cipher-aes-gcm",
   "flate2",
