@@ -15,6 +15,10 @@ ignore = [
     # built with stable. Remove this with the mysql_async release that uses
     # mysql_common 0.38 or newer.
     { id = "RUSTSEC-2026-0620", reason = "only in nightly builds with AVX-512; waits for mysql_async" },
+    # zbus 5 comes with keyring and tauri-plugin-opener, on Linux only. Another
+    # program of the same computer can cut SondaSQL off from D-Bus; no data
+    # leaks. The fix is only in zbus 6.9. Remove this once both use it.
+    { id = "RUSTSEC-2026-0724", reason = "local denial of service on Linux; waits for keyring and tauri-plugin-opener" },
 ]
 
 [licenses]
