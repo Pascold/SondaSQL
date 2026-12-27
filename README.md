@@ -158,6 +158,9 @@ and run it.
 - **Compare structure** (a right click on a table or a database): the
   statements that make a table or a whole database of the same type, on
   any open connection, look like this one, to copy or open in a query tab.
+- **Relation diagram** (a right click on a database or a table): the tables
+  and the foreign keys between them, to move around, search and save as a
+  PNG picture or an SVG drawing.
 - **Lost connections** are opened again by themselves (after sleep or a
   restart of the server); a command that only reads runs again on the new
   connection.
@@ -562,6 +565,7 @@ too. See [CONTRIBUTING.md](CONTRIBUTING.md).
 - [x] Manual commit with Commit and Rollback
 - [x] Copying tables between servers, export to Excel, going to an object
       by its name
+- [x] Relation diagram
 
 Later: MS SQL Server, Firebird / InterBase, MongoDB,
 Redis.

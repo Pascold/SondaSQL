@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Relation diagram** (a right click on a database, a schema or a table):
+  the tables with their columns and the foreign keys between them, arranged
+  by themselves. Tables can be dragged and keep their place; a click shows
+  what a table is related to, and a double click opens it. The diagram is
+  saved as a PNG picture or an SVG drawing.
+
+### Fixed
+
+- **PostgreSQL keys to partitioned tables** are listed once in the
+  Structure tab, not once more for every partition.
+
 ### Security
 
 - **SSH tunnels** refuse a server that shows another key while the

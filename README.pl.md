@@ -156,6 +156,9 @@ oglądasz jej dane albo piszesz SQL i go uruchamiasz.
   po których tabela albo cała baza tego samego typu, na dowolnym otwartym
   połączeniu, wygląda jak ta, do skopiowania albo otwarcia w karcie
   zapytania.
+- **Diagram relacji** (prawy klik na bazie albo tabeli): tabele i klucze
+  obce między nimi, do przesuwania, przeszukiwania i zapisania jako obraz
+  PNG albo rysunek SVG.
 - **Zerwane połączenia** otwierają się same ponownie (po uśpieniu albo
   restarcie serwera); polecenie, które tylko czyta, wykonuje się jeszcze
   raz na nowym połączeniu.
@@ -563,6 +566,7 @@ działają. Zobacz [CONTRIBUTING.md](CONTRIBUTING.md).
 - [x] Ręczne zatwierdzanie z Zatwierdź i Wycofaj
 - [x] Kopiowanie tabel między serwerami, eksport do Excela, przejście do
       obiektu po nazwie
+- [x] Diagram relacji
 
 Później: MS SQL Server, Firebird / InterBase, MongoDB,
 Redis.
