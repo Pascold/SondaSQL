@@ -1,5 +1,5 @@
 import { CircleCheck, CircleX, Loader2, Save, Square } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -10,7 +10,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { useI18n } from "@/lib/i18n";
 import { exportsApi, type DumpContent, type ExportJob } from "@/lib/results";
 import { cn } from "@/lib/utils";
-import { onWorkerEvent, requestId, type ExportProgress } from "@/lib/worker";
+import { onWorkerEvent, requestId, type ExportProgress, type WorkerEvent } from "@/lib/worker";
 import { useApp } from "@/stores/app";
 import { useDriver } from "@/stores/drivers";
 import { connectionOf, useConnections } from "@/stores/connections";
@@ -18,6 +18,7 @@ import { connectionOf, useConnections } from "@/stores/connections";
 import { TransactionNote } from "./TransactionNote";
 
 type Running = { request: number; path: string; progress: ExportProgress | null };
+type Exported = Extract<WorkerEvent, { type: "exported" }>;
 type Outcome = { ok: boolean; text: string };
 
 /** Exports a whole database, or a whole table or view, to a file: SQL with
@@ -45,6 +46,7 @@ export function ObjectExportDialog() {
   const driverInfo = useDriver(target?.conn);
   const [rowsPerInsert, setRowsPerInsert] = useState(100);
   const [running, setRunning] = useState<Running | null>(null);
+  const ended = useRef<Exported | null>(null);
   const [outcome, setOutcome] = useState<Outcome | null>(null);
 
   // Tables and views of the database, loaded if the tree has not yet.
@@ -68,29 +70,37 @@ export function ObjectExportDialog() {
   }, [target]);
   useEffect(() => setChosen(new Set(tables.map((o) => o.name))), [tables]);
 
+  const finish = useCallback(
+    (event: Exported, path: string) => {
+      if ("Ok" in event.result) {
+        const { objects, rows, cut } = event.result.Ok;
+        const note = cut > 0 ? ` ${tf("export.cut", { count: cut })}` : "";
+        setOutcome({ ok: true, text: tf("dump.done", { objects, rows, path }) + note });
+      } else {
+        setOutcome({
+          ok: false,
+          text: event.cancelled ? t("dump.cancelled") : tf("dump.failed", { error: event.result.Err }),
+        });
+      }
+    },
+    [t, tf],
+  );
+
   useEffect(
     () =>
       onWorkerEvent((event) => {
         if (event.type === "exportProgress") {
           setRunning((r) => (r && r.request === event.request ? { ...r, progress: event.progress } : r));
         } else if (event.type === "exported") {
+          ended.current = event;
           setRunning((r) => {
             if (!r || r.request !== event.request) return r;
-            if ("Ok" in event.result) {
-              const { objects, rows, cut } = event.result.Ok;
-              const note = cut > 0 ? ` ${tf("export.cut", { count: cut })}` : "";
-              setOutcome({ ok: true, text: tf("dump.done", { objects, rows, path: r.path }) + note });
-            } else {
-              setOutcome({
-                ok: false,
-                text: event.cancelled ? t("dump.cancelled") : tf("dump.failed", { error: event.result.Err }),
-              });
-            }
+            finish(event, r.path);
             return null;
           });
         }
       }),
-    [t, tf],
+    [finish],
   );
 
   if (!target) return null;
@@ -124,7 +134,10 @@ export function ObjectExportDialog() {
     setOutcome(null);
     try {
       const path = await exportsApi.start(target.conn, request, job);
-      if (path) setRunning({ request, path, progress: null });
+      if (!path) return;
+      // A short export is over before the call returns.
+      if (ended.current?.request === request) finish(ended.current, path);
+      else setRunning({ request, path, progress: null });
     } catch (error) {
       setOutcome({ ok: false, text: tf("dump.failed", { error: String(error) }) });
     }

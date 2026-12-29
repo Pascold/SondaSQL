@@ -96,10 +96,12 @@ export function ImportDialog() {
     const request = requestId();
     setOutcome(null);
     setError(null);
+    // Before the start: a short import is over before the call returns.
+    setRunning({ request, progress: null });
     try {
       await importsApi.start(target.conn, request, file.path, { database, stopOnError });
-      setRunning({ request, progress: null });
     } catch (e) {
+      setRunning(null);
       setError(String(e));
     }
   };
