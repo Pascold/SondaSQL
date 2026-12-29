@@ -1195,6 +1195,7 @@ async fn tables_are_copied_to_another_file() {
         objects: objects.iter().map(|o| (*o).to_owned()).collect(),
         routines: true,
         replace,
+        collations: Default::default(),
     };
     let copy = |job: CopyJob| async {
         let (source, target) = (open(&from).await, open(&to).await);

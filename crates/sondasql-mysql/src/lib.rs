@@ -1,6 +1,7 @@
 //! MariaDB and MySQL driver for SondaSQL, built on `mysql_async` with TLS
 //! through rustls.
 
+mod collation;
 mod design;
 mod objects;
 mod sql;

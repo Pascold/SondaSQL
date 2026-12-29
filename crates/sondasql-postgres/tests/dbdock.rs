@@ -2857,6 +2857,7 @@ async fn tables_are_copied() {
         objects: objects.iter().map(|o| (*o).to_owned()).collect(),
         routines: false,
         replace,
+        collations: Default::default(),
     };
     let copy = |job: CopyJob| async {
         // Another name of the same server.

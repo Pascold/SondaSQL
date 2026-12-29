@@ -4186,6 +4186,7 @@ async fn tables_are_copied(engine: &str) {
         objects: objects.iter().map(|o| (*o).to_owned()).collect(),
         routines: false,
         replace,
+        collations: Default::default(),
     };
     let copy = |job: CopyJob| async {
         // Another name of the same server.
@@ -4263,4 +4264,201 @@ async fn mariadb_copies_tables() {
 #[ignore = "needs the DBDock MySQL database"]
 async fn mysql_copies_tables() {
     tables_are_copied("mysql").await;
+}
+
+/// A table exported to Excel comes back the same from its sheet.
+async fn excel_goes_out_and_in(engine: &str) {
+    use sondasql_core::csv_import::{self, CsvImport, InsertMode};
+
+    let target = target(engine);
+    let mut c = MySqlDriver
+        .connect(&params(&target, TlsMode::Disabled))
+        .await
+        .expect("connect");
+    let columns = "id INT PRIMARY KEY, name VARCHAR(40), price DECIMAL(12,4), part DOUBLE, \
+                   born DATE, at DATETIME(3), took TIME, yes TINYINT(1)";
+    let drop = "DROP TABLE IF EXISTS excel_out, excel_in";
+    run_all(
+        c.as_mut(),
+        &[
+            drop.into(),
+            format!("CREATE TABLE excel_out ({columns}) DEFAULT CHARSET = utf8mb4"),
+            format!("CREATE TABLE excel_in ({columns}) DEFAULT CHARSET = utf8mb4"),
+            "INSERT INTO excel_out VALUES \
+             (1, 'Zażółć 😀', 12345678.1234, 0.1e0 + 0.2e0, '2024-02-29', '2024-02-29 13:05:09.250', '26:05:09', 1), \
+             (2, '0012', -0.5, 1e300, '1999-12-31', '2024-02-29 00:00:00', '00:00:00', 0), \
+             (3, NULL, NULL, NULL, NULL, NULL, NULL, NULL)"
+                .into(),
+        ],
+    )
+    .await;
+    let outcome = c.execute("SELECT * FROM excel_out", 100).await.unwrap();
+    let Some(sondasql_core::QueryOutcome::Rows { rows, .. }) = outcome.into_iter().next() else {
+        panic!("no rows");
+    };
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("out.xlsx");
+    let (bytes, _) = sondasql_core::xlsx::workbook(&rows, "excel_out").unwrap();
+    std::fs::write(&file, bytes).unwrap();
+
+    let preview = csv_import::preview(&file, None, Default::default()).unwrap();
+    let plan = CsvImport {
+        columns: preview.header.unwrap().into_iter().map(Some).collect(),
+        format: preview.format,
+        database: target.database.clone(),
+        table: "excel_in".into(),
+        empty_as_null: true,
+        null_text: String::new(),
+        mode: InsertMode::Insert,
+        stop_on_error: true,
+    };
+    let mut last = None;
+    let summary = csv_import::run_sheet(
+        c.as_mut(),
+        MySqlDriver.dialect(),
+        &file,
+        &plan,
+        &mut |progress| last = Some(progress),
+        &Default::default(),
+    )
+    .await
+    .unwrap_or_else(|e| panic!("{engine}: {e:?}"));
+    assert_eq!((summary.rows, summary.errors), (3, 0));
+    let last = last.expect("progress");
+    assert_eq!((last.bytes, last.rows), (last.total, 3));
+    let all = |table: &str| format!("SELECT * FROM {table} ORDER BY id");
+    assert_eq!(
+        rows_of(c.as_mut(), &all("excel_out")).await,
+        rows_of(c.as_mut(), &all("excel_in")).await
+    );
+    // The same keys again: the row of the sheet is told.
+    let error = csv_import::run_sheet(
+        c.as_mut(),
+        MySqlDriver.dialect(),
+        &file,
+        &plan,
+        &mut |_| {},
+        &Default::default(),
+    )
+    .await
+    .unwrap_err();
+    assert!(format!("{error:?}").contains("line: Some(2)"), "{error:?}");
+    run_all(c.as_mut(), &[drop.into()]).await;
+}
+
+#[tokio::test]
+#[ignore = "needs the DBDock MariaDB database"]
+async fn mariadb_excel_goes_out_and_in() {
+    excel_goes_out_and_in("mariadb").await;
+}
+
+#[tokio::test]
+#[ignore = "needs the DBDock MySQL database"]
+async fn mysql_excel_goes_out_and_in() {
+    excel_goes_out_and_in("mysql").await;
+}
+
+/// Tables with a collation of MariaDB go to MySQL, or to the server at
+/// SONDASQL_TEST_COPY_PORT, such as an older MariaDB: only after a yes, and
+/// with every row.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the DBDock MariaDB and MySQL databases"]
+async fn mariadb_copies_unknown_collations() {
+    use sondasql_core::copy::{self, CopyError, CopyJob};
+    use sondasql_core::dump::DumpContent;
+
+    let source = root_params(&target("mariadb"));
+    let mut other = root_params(&target("mysql"));
+    let port = std::env::var("SONDASQL_TEST_COPY_PORT").ok();
+    if let (Some(other), Some(port)) = (&mut other, &port) {
+        other.port = port.parse().expect("a port");
+        if let Ok(password) = std::env::var("SONDASQL_TEST_COPY_PASSWORD") {
+            other.password = password;
+        }
+    } else if std::env::var("SONDASQL_TEST_PORT").is_ok() {
+        eprintln!("one server only, skipped");
+        return;
+    }
+    let (Some(source), Some(other)) = (source, other) else {
+        eprintln!("no root password in DBDock, skipped");
+        return;
+    };
+    let mut from = MySqlDriver.connect(&source).await.expect("source");
+    let mut to = MySqlDriver.connect(&other).await.expect("target");
+    let known = "SELECT _utf8mb4'' COLLATE utf8mb4_uca1400_ai_ci";
+    if from.execute(known, 1).await.is_err() || to.execute(known, 1).await.is_ok() {
+        eprintln!("both servers have the same collations, skipped");
+        return;
+    }
+    let drop = "DROP DATABASE IF EXISTS sondasql_collations".to_owned();
+    let create = "CREATE DATABASE sondasql_collations CHARACTER SET utf8mb4".to_owned();
+    run_all(from.as_mut(), &[drop.clone(), create.clone()]).await;
+    run_all(to.as_mut(), &[drop.clone(), create]).await;
+    from.use_database("sondasql_collations").await.unwrap();
+    run_all(
+        from.as_mut(),
+        &[
+            "CREATE TABLE words (w VARCHAR(20) COLLATE utf8mb4_uca1400_polish_as_cs UNIQUE, \
+             note TEXT) COLLATE utf8mb4_uca1400_ai_ci COMMENT 'utf8mb4_uca1400_ai_ci'"
+                .into(),
+            "INSERT INTO words VALUES ('a', 'utf8mb4_uca1400_ai_ci'), ('A', '😀'), ('ą', NULL)"
+                .into(),
+            "CREATE VIEW some AS SELECT w FROM words WHERE note COLLATE utf8mb4_uca1400_ai_ci <> ''"
+                .into(),
+            "CREATE FUNCTION same(t VARCHAR(9) CHARSET utf8mb4 COLLATE utf8mb4_uca1400_ai_ci) \
+             RETURNS VARCHAR(9) CHARSET utf8mb4 COLLATE utf8mb4_uca1400_ai_ci DETERMINISTIC \
+             RETURN t"
+                .into(),
+        ],
+    )
+    .await;
+    let mut job = CopyJob {
+        database: "sondasql_collations".into(),
+        to_database: "sondasql_collations".into(),
+        content: DumpContent::StructureAndData,
+        objects: Vec::new(),
+        routines: true,
+        replace: true,
+        collations: Default::default(),
+    };
+    let copy = |job: CopyJob| async {
+        copy::run(
+            MySqlDriver.connect(&source).await.expect("source"),
+            MySqlDriver.connect(&other).await.expect("target"),
+            MySqlDriver.dialect(),
+            job,
+            |_| {},
+            Default::default(),
+        )
+        .await
+    };
+    let changes = match copy(job.clone()).await {
+        Err(CopyError::Collations(changes)) => changes,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(changes.len(), 2, "{changes:?}");
+    assert_eq!(changes[0].from, "utf8mb4_uca1400_ai_ci");
+    assert_eq!(changes[0].objects, ["same", "words"]);
+    let there = to.list_objects("sondasql_collations").await.unwrap();
+    assert!(there.is_empty(), "nothing is written before a yes");
+    job.collations = changes.into_iter().map(|c| (c.from, c.to)).collect();
+    println!("{:?}", job.collations);
+    let done = copy(job).await.unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!((done.objects, done.rows), (3, 3), "{:?}", done.issues);
+    let rows = "SELECT HEX(w), note, (SELECT COUNT(*) FROM sondasql_collations.some) \
+                FROM sondasql_collations.words ORDER BY HEX(w)";
+    assert_eq!(
+        rows_of(from.as_mut(), rows).await,
+        rows_of(to.as_mut(), rows).await
+    );
+    let create = to
+        .create_statement("sondasql_collations", "words", ObjectKind::Table)
+        .await
+        .unwrap();
+    assert!(
+        create.contains("COMMENT='utf8mb4_uca1400_ai_ci'"),
+        "{create}"
+    );
+    run_all(from.as_mut(), std::slice::from_ref(&drop)).await;
+    run_all(to.as_mut(), &[drop]).await;
 }

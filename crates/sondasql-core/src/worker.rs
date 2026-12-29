@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc as tokio_mpsc;
 use tokio::task::JoinSet;
 
-use crate::copy::{self, CopyError, CopyJob, CopySummary};
+use crate::copy::{self, CollationChange, CopyError, CopyJob, CopySummary};
 use crate::csv_import::{self, CsvImport};
 use crate::diagram::Diagram;
 use crate::drivers::Drivers;
@@ -370,6 +370,9 @@ pub enum Event {
         request: RequestId,
         result: Result<CopySummary, ImportIssue>,
         cancelled: bool,
+        /// The copy did not start: the target needs these other collations,
+        /// and the job did not say so.
+        collations: Vec<CollationChange>,
     },
     /// An [`Command::Import`] moved on.
     ImportProgress {
@@ -1285,6 +1288,7 @@ async fn dispatch(
                         message: NOT_CONNECTED.into(),
                     }),
                     cancelled: false,
+                    collations: Vec::new(),
                 }),
             },
             Command::CancelExport { request } | Command::CancelImport { request } => {
@@ -2566,9 +2570,21 @@ async fn copy_tables(
     }
     .await;
     lock(&exports).remove(&request);
+    let mut collations = Vec::new();
     let (result, cancelled) = match result {
         Ok(summary) => (Ok(summary), false),
         Err(CopyError::Failed(issue)) => (Err(issue), false),
+        Err(CopyError::Collations(changes)) => {
+            let issue = ImportIssue {
+                line: None,
+                statement: None,
+                message: changes.first().map_or_else(String::new, |c| {
+                    copy::unknown_collation(&c.from, &c.objects)
+                }),
+            };
+            collations = changes;
+            (Err(issue), false)
+        }
         Err(CopyError::Cancelled) => (
             Err(ImportIssue {
                 line: None,
@@ -2582,6 +2598,7 @@ async fn copy_tables(
         request,
         result,
         cancelled,
+        collations,
     });
 }
 

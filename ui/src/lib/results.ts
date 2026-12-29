@@ -309,6 +309,8 @@ export interface CopyJob {
   objects: string[];
   routines: boolean;
   replace: boolean;
+  /** Collations the target does not have, and what is used instead. */
+  collations: Record<string, string>;
 }
 
 export const exportsApi = {

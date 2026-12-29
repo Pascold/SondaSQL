@@ -11,7 +11,15 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { useI18n } from "@/lib/i18n";
 import { exportsApi, type CopyJob, type DumpContent } from "@/lib/results";
 import { cn } from "@/lib/utils";
-import { onWorkerEvent, requestId, type ConnId, type DbObject, type ExportProgress, type ImportIssue } from "@/lib/worker";
+import {
+  onWorkerEvent,
+  requestId,
+  type CollationChange,
+  type ConnId,
+  type DbObject,
+  type ExportProgress,
+  type ImportIssue,
+} from "@/lib/worker";
 import { useApp } from "@/stores/app";
 import { connectionOf, tableDatabases, useConnections, type Connection } from "@/stores/connections";
 import { useDriver } from "@/stores/drivers";
@@ -54,13 +62,18 @@ function CopyWindow({ source }: { source: { conn: number; database: string; tabl
   const [replace, setReplace] = useState(false);
   const [running, setRunning] = useState<Running | null>(null);
   const [outcome, setOutcome] = useState<Outcome | null>(null);
+  /** Collations the target does not have: the copy waits for a yes. */
+  const [changes, setChanges] = useState<CollationChange[]>([]);
 
   const to = conn !== null ? connectionOf(list, conn) : undefined;
   const ours = useMemo(() => tablesOf(from, source.database), [from, source.database]);
   const theirs = useMemo(() => tablesOf(to, database), [to, database]);
 
   // What a finished copy says is about that choice only.
-  useEffect(() => setOutcome(null), [conn, database, content, chosen]);
+  useEffect(() => {
+    setOutcome(null);
+    setChanges([]);
+  }, [conn, database, content, chosen, routines]);
 
   // The tree may not have read the source yet; the target is read anew.
   useEffect(() => {
@@ -78,6 +91,11 @@ function CopyWindow({ source }: { source: { conn: number; database: string; tabl
         } else if (event.type === "copied") {
           setRunning((r) => {
             if (!r || r.request !== event.request) return r;
+            if (event.collations.length > 0) {
+              // What was chosen stays: it goes on after a yes.
+              setChanges(event.collations);
+              return null;
+            }
             if ("Ok" in event.result) {
               const { objects, rows, issues } = event.result.Ok;
               setOutcome({ ok: true, text: tf("copy.done", { objects, rows }), issues });
@@ -126,9 +144,11 @@ function CopyWindow({ source }: { source: { conn: number; database: string; tabl
       objects: all ? [] : copied.map((o) => o.name),
       routines: all && structure && routines,
       replace: structure && replace,
+      collations: Object.fromEntries(changes.map((c) => [c.from, c.to])),
     };
     const request = requestId();
     setOutcome(null);
+    setChanges([]);
     setRunning({ request, conn, database, progress: null });
     try {
       await exportsApi.copyTables(source.conn, request, conn, job);
@@ -274,6 +294,24 @@ function CopyWindow({ source }: { source: { conn: number; database: string; tabl
           </div>
         )}
 
+        {!running && changes.length > 0 && (
+          <div className="flex flex-col gap-1.5 rounded-md bg-warning/10 px-3 py-2 text-xs">
+            <p className="flex items-start gap-1.5">
+              <TriangleAlert className="mt-px size-3.5 shrink-0 text-warning" />
+              {t("copy.collations")}
+            </p>
+            <div className="selectable max-h-32 overflow-y-auto pl-5">
+              {changes.map((c) => (
+                <div key={c.from} className="py-0.5 break-words">
+                  <p className="font-mono text-[11px]">{tf("copy.collation_use", { from: c.from, to: c.to })}</p>
+                  <p className="text-muted-foreground">{tf("copy.collation_objects", { names: names(c.objects) })}</p>
+                </div>
+              ))}
+            </div>
+            <p className="pl-5">{t("copy.collations_hint")}</p>
+          </div>
+        )}
+
         {running && (
           <div className="flex flex-col gap-1.5">
             <div className="h-1.5 overflow-hidden rounded-full bg-muted">
@@ -316,7 +354,7 @@ function CopyWindow({ source }: { source: { conn: number; database: string; tabl
           ) : (
             <Button onClick={start} disabled={!ready} variant={there.length > 0 ? "destructive" : "default"}>
               <ArrowRight className="size-4" />
-              {t(there.length > 0 ? "copy.start_replace" : "copy.start")}
+              {t(changes.length > 0 ? "copy.collations_agree" : there.length > 0 ? "copy.start_replace" : "copy.start")}
             </Button>
           )}
         </div>

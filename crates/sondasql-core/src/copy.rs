@@ -35,6 +35,22 @@ pub struct CopyJob {
     /// Drops what the target has under the same names. Without it, a copy
     /// with the structure does not start if there is anything.
     pub replace: bool,
+    /// Collations that the target does not have, and what is used instead.
+    /// A copy that needs others does not start; it says which ones (see
+    /// [`CopyError::Collations`]).
+    #[serde(default)]
+    pub collations: BTreeMap<String, String>,
+}
+
+/// A collation that the target does not have.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CollationChange {
+    pub from: String,
+    /// The most similar one that the target has.
+    pub to: String,
+    /// The tables, views and routines that use it.
+    pub objects: Vec<String>,
 }
 
 /// What a finished copy did.
@@ -51,6 +67,9 @@ pub struct CopySummary {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CopyError {
     Cancelled,
+    /// Nothing was written: the target does not have these collations, and
+    /// the job does not say to use others.
+    Collations(Vec<CollationChange>),
     /// The copy stopped here; the tables before it stay.
     Failed(ImportIssue),
 }
@@ -167,45 +186,84 @@ fn listed(names: &[String]) -> String {
     }
 }
 
+/// True if the target has `collation`.
+async fn has_collation(
+    target: &mut dyn Connection,
+    dialect: &dyn Dialect,
+    collation: &str,
+) -> Result<bool, CopyError> {
+    let probe = dialect.collation_probe(collation);
+    match target.execute(&probe, 1).await {
+        Ok(_) => Ok(true),
+        Err(Error::Server { .. }) => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
 /// Refuses tables with a collation that the target does not have, as an
-/// older server may: their `CREATE TABLE` would fail after the old table
-/// was dropped.
+/// older server may, unless `job` says what to use instead: their
+/// `CREATE TABLE` would fail after the old table was dropped.
 async fn known_collations(
     source: &mut dyn Connection,
     target: &mut dyn Connection,
     dialect: &dyn Dialect,
-    database: &str,
+    job: &CopyJob,
     names: &[String],
 ) -> Result<(), CopyError> {
-    let Some(query) = dialect.collations_used(database) else {
+    let Some(query) = dialect.collations_used(&job.database) else {
         return Ok(());
     };
     let answer = source.execute(&query, usize::MAX).await?;
     let mut used: BTreeMap<String, Vec<String>> = BTreeMap::new();
     if let Some(QueryOutcome::Rows { rows, .. }) = answer.first() {
         for row in &rows.rows {
-            if let [table, collation, ..] = row.as_slice() {
-                let table = table.to_text();
-                if names.contains(&table) {
-                    used.entry(collation.to_text()).or_default().push(table);
+            if let [name, collation, routine, ..] = row.as_slice() {
+                let name = name.to_text();
+                let copied = if routine.to_text() == "1" {
+                    job.routines
+                } else {
+                    names.contains(&name)
+                };
+                let users = used.entry(collation.to_text()).or_default();
+                if copied && !users.contains(&name) {
+                    users.push(name);
                 }
             }
         }
     }
-    for (collation, tables) in used {
-        let probe = dialect.collation_probe(&collation);
-        match target.execute(&probe, 1).await {
-            Ok(_) => {}
-            Err(Error::Server { .. }) => {
-                return Err(CopyError::because(format!(
-                    "the target does not know the collation {collation} of {}",
-                    listed(&tables)
-                )))
-            }
-            Err(error) => return Err(error.into()),
+    used.retain(|_, users| !users.is_empty());
+    let mut changes = Vec::new();
+    for (from, mut objects) in used {
+        objects.sort_unstable();
+        if has_collation(target, dialect, &from).await? {
+            continue;
         }
+        let mut similar = None;
+        for other in dialect.similar_collations(&from) {
+            if has_collation(target, dialect, &other).await? {
+                similar = Some(other);
+                break;
+            }
+        }
+        let Some(to) = similar else {
+            return Err(CopyError::because(unknown_collation(&from, &objects)));
+        };
+        changes.push(CollationChange { from, to, objects });
     }
-    Ok(())
+    // What was agreed to is what the copy does.
+    let agreed = |change: &CollationChange| job.collations.get(&change.from) == Some(&change.to);
+    if changes.iter().all(agreed) {
+        Ok(())
+    } else {
+        Err(CopyError::Collations(changes))
+    }
+}
+
+pub(crate) fn unknown_collation(collation: &str, objects: &[String]) -> String {
+    format!(
+        "the target does not know the collation {collation} of {}",
+        listed(objects)
+    )
 }
 
 /// Looks before anything is written: a copy never goes onto itself, and
@@ -251,7 +309,7 @@ async fn check(
         return Err(CopyError::because("there is nothing to copy"));
     }
     if structure {
-        known_collations(source, target, dialect, &job.database, &names).await?;
+        known_collations(source, target, dialect, job, &names).await?;
     }
     let there = target.list_objects(&job.to_database).await?;
     let has = |name: &String| {
@@ -302,6 +360,7 @@ pub async fn run(
             create_database: false,
             // Roles of another server are other people.
             privileges: false,
+            collations: job.collations,
             rows_per_insert: DumpOptions::default().rows_per_insert,
         },
     };

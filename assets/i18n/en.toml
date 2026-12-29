@@ -1223,6 +1223,11 @@ failed = "The copy stopped: {error}"
 partial = "Tables copied before that stay in the target. The one it stopped at may be missing there or have no rows."
 cancelled = "The copy was cancelled. Tables copied before that stay in the target."
 keys = "Everything is there except these foreign keys:"
+collations = "The target is a server that does not have these collations. Nothing was copied yet."
+collation_use = "{to} instead of {from}"
+collation_objects = "used by: {names}"
+collations_hint = "The rows stay the same. Sorting and comparing texts there can treat some letters, capitals or spaces differently."
+collations_agree = "Copy with these collations"
 
 [transaction]
 auto = "Auto-commit"

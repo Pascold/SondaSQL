@@ -139,10 +139,12 @@ impl Dialect for MySqlDialect {
     fn collations_used(&self, database: &str) -> Option<String> {
         let database = self.literal(&Value::Text(database.to_owned()));
         Some(format!(
-            "SELECT TABLE_NAME, TABLE_COLLATION FROM information_schema.TABLES \
+            "SELECT TABLE_NAME, TABLE_COLLATION, 0 FROM information_schema.TABLES \
              WHERE TABLE_SCHEMA = {database} AND TABLE_COLLATION IS NOT NULL \
-             UNION SELECT TABLE_NAME, COLLATION_NAME FROM information_schema.COLUMNS \
-             WHERE TABLE_SCHEMA = {database} AND COLLATION_NAME IS NOT NULL"
+             UNION SELECT TABLE_NAME, COLLATION_NAME, 0 FROM information_schema.COLUMNS \
+             WHERE TABLE_SCHEMA = {database} AND COLLATION_NAME IS NOT NULL \
+             UNION SELECT SPECIFIC_NAME, COLLATION_NAME, 1 FROM information_schema.PARAMETERS \
+             WHERE SPECIFIC_SCHEMA = {database} AND COLLATION_NAME IS NOT NULL"
         ))
     }
 
@@ -150,6 +152,10 @@ impl Dialect for MySqlDialect {
         // The name begins with its character set.
         let charset = collation.split('_').next().unwrap_or(collation);
         format!("SELECT _{charset}'' COLLATE {collation}")
+    }
+
+    fn similar_collations(&self, collation: &str) -> Vec<String> {
+        crate::collation::similar(collation)
     }
 
     fn dump_prologue(&self) -> String {

@@ -2,7 +2,7 @@
 //! and written at once, so a large database never sits in memory; the
 //! export reports its progress and stops when it is cancelled.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -54,6 +54,8 @@ pub struct DumpOptions {
     /// Write who may do what with the objects, where the database can say
     /// (see [`crate::Driver::dumps_privileges`]).
     pub privileges: bool,
+    /// Collations written as others, for a server that does not have them.
+    pub collations: BTreeMap<String, String>,
     pub rows_per_insert: usize,
 }
 
@@ -66,6 +68,7 @@ impl Default for DumpOptions {
             drop_objects: true,
             create_database: false,
             privileges: true,
+            collations: BTreeMap::new(),
             rows_per_insert: 100,
         }
     }
@@ -295,6 +298,28 @@ fn with_parts(tables: &mut Vec<DbObject>, all: &[DbObject], parts: &[(String, St
     tables.sort_by_cached_key(|t| depth(&t.name, parts, parts.len()));
 }
 
+/// The statement `create` with other `collations`. Only their names change,
+/// not texts, comments or quoted names that look like them.
+fn with_collations(
+    create: String,
+    collations: &BTreeMap<String, String>,
+    syntax: SqlSyntax,
+) -> String {
+    use crate::sql::tokens::{tokenize_with, TokenKind};
+    if collations.is_empty() {
+        return create;
+    }
+    let mut changed = String::with_capacity(create.len());
+    for token in tokenize_with(&create, syntax) {
+        let text = &create[token.start..token.end];
+        let other = (token.kind == TokenKind::Identifier)
+            .then(|| collations.iter().find(|c| c.0.eq_ignore_ascii_case(text)))
+            .flatten();
+        changed.push_str(other.map_or(text, |(_, to)| to));
+    }
+    changed
+}
+
 /// The names in `sql`, without their quotes.
 fn names_in(sql: &str, syntax: SqlSyntax) -> BTreeSet<String> {
     use crate::sql::tokens::{tokenize_with, TokenKind};
@@ -494,7 +519,9 @@ impl Export<'_> {
                 .connection
                 .dump_statement(database, &object.name, object.kind)
                 .await?;
-            code.add(object, create, self.dialect.syntax());
+            let syntax = self.dialect.syntax();
+            let create = with_collations(create, &options.collations, syntax);
+            code.add(object, create, syntax);
         }
 
         let mut deferred: Vec<String> = Vec::new();
@@ -507,6 +534,7 @@ impl Export<'_> {
             } else {
                 String::new()
             };
+            let create = with_collations(create, &options.collations, self.dialect.syntax());
             if self.dialect.tables_use_functions() {
                 for at in code.needed(&create, self.dialect.syntax()) {
                     self.write_code(&code.objects[at], options.drop_objects, &extras.settings)?;
@@ -569,7 +597,7 @@ impl Export<'_> {
                 .await?;
             let object = CodeObject {
                 object: routine.clone(),
-                create,
+                create: with_collations(create, &options.collations, self.dialect.syntax()),
                 uses: BTreeSet::new(),
             };
             self.write_code(&object, options.drop_objects, &extras.settings)?;
@@ -1145,6 +1173,27 @@ mod tests {
     }
 
     #[test]
+    fn collations_change_only_as_names() {
+        let new = "utf8mb4_uca1400_ai_ci";
+        let collations = BTreeMap::from([(new.to_owned(), "utf8mb4_unicode_520_ci".to_owned())]);
+        let create = |collation: &str| {
+            format!(
+                "CREATE TABLE `{new}` (a TEXT COLLATE {collation} DEFAULT '{new}' /* {new} */) \
+                 COLLATE={collation} COMMENT='ą {new}'"
+            )
+        };
+        let syntax = SqlSyntax::default();
+        assert_eq!(
+            with_collations(create(new), &collations, syntax),
+            create("utf8mb4_unicode_520_ci")
+        );
+        assert_eq!(
+            with_collations(create(new), &BTreeMap::new(), syntax),
+            create(new)
+        );
+    }
+
+    #[test]
     fn a_name_never_ends_a_comment() {
         let job = ExportJob::Sql {
             database: "db\nDROP TABLE a;\r\n-- ".into(),
@@ -1270,6 +1319,7 @@ mod tests {
                 drop_objects: false,
                 create_database: true,
                 privileges: true,
+                collations: BTreeMap::new(),
                 rows_per_insert: 100,
             },
         };

@@ -1223,6 +1223,11 @@ failed = "Kopiowanie przerwane: {error}"
 partial = "Tabele skopiowane wcześniej zostają w bazie docelowej. Tej, na której kopiowanie się zatrzymało, może tam brakować albo nie mieć wierszy."
 cancelled = "Kopiowanie anulowane. Tabele skopiowane wcześniej zostają w bazie docelowej."
 keys = "Jest wszystko oprócz tych kluczy obcych:"
+collations = "Serwer docelowy nie zna tych porównywań znaków. Nic jeszcze nie zostało skopiowane."
+collation_use = "{to} zamiast {from}"
+collation_objects = "używane przez: {names}"
+collations_hint = "Wiersze pozostaną takie same. Sortowanie i porównywanie tekstów może tam inaczej traktować niektóre litery, ich wielkość lub spacje."
+collations_agree = "Kopiuj z tymi porównywaniami"
 
 [transaction]
 auto = "Autocommit"

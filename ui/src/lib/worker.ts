@@ -79,10 +79,26 @@ export type WorkerEvent =
   | { type: "completions"; conn: ConnId; request: RequestId; database: string; result: Result<number> }
   | { type: "exportProgress"; request: RequestId; progress: ExportProgress }
   | { type: "exported"; request: RequestId; result: Result<ExportSummary>; cancelled: boolean }
-  | { type: "copied"; request: RequestId; result: { Ok: CopySummary } | { Err: ImportIssue }; cancelled: boolean }
+  | {
+      type: "copied";
+      request: RequestId;
+      result: { Ok: CopySummary } | { Err: ImportIssue };
+      cancelled: boolean;
+      /** Not started: the target needs these other collations. */
+      collations: CollationChange[];
+    }
   | { type: "importProgress"; request: RequestId; progress: ImportProgress }
   | { type: "imported"; request: RequestId; result: { Ok: ImportSummary } | { Err: ImportIssue }; cancelled: boolean }
   | { type: "cancelFailed"; conn: ConnId; error: string };
+
+/** A collation the target of a copy does not have. */
+export interface CollationChange {
+  from: string;
+  /** The most similar one that it has. */
+  to: string;
+  /** The tables, views and routines that use it. */
+  objects: string[];
+}
 
 export interface ExportProgress {
   object: string;

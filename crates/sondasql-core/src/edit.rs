@@ -131,9 +131,9 @@ USE {name};
         None
     }
 
-    /// A query for the collations that the tables of `database` use, as
-    /// rows of table and collation. `None` where servers do not differ in
-    /// them.
+    /// A query for the collations that the tables and routines of
+    /// `database` use, as rows of name, collation, and 1 for a routine.
+    /// `None` where servers do not differ in them.
     fn collations_used(&self, _database: &str) -> Option<String> {
         None
     }
@@ -141,6 +141,12 @@ USE {name};
     /// A query that fails on a server without this collation.
     fn collation_probe(&self, _collation: &str) -> String {
         String::new()
+    }
+
+    /// Collations to use on a server that does not have `collation`, the
+    /// most similar first; the server may not have all of them.
+    fn similar_collations(&self, _collation: &str) -> Vec<String> {
+        Vec::new()
     }
 
     /// What the connection of a dump runs before it reads.
