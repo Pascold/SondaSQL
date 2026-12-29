@@ -1,6 +1,7 @@
 //! Import of a CSV file into a table: the file is read in chunks, its
 //! records parsed and sent as `INSERT` statements of many rows each, over
-//! a connection of its own, so files larger than the memory work too.
+//! a connection of its own, so files larger than the memory work too. The
+//! sheets of Excel files (see [`crate::excel`]) go the same way.
 
 use std::io::Read;
 use std::path::Path;
@@ -10,6 +11,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::edit::Dialect;
+use crate::excel;
 use crate::import::{self, ImportError, ImportIssue, ImportProgress, ImportSummary, Source};
 use crate::{ColumnInfo, Connection, Value};
 
@@ -81,6 +83,10 @@ pub struct CsvFormat {
     /// The first record names the columns and is not imported.
     pub header: bool,
     pub encoding: Encoding,
+    /// The sheet read of an Excel file, which has no separators, quotes or
+    /// encoding to choose; `None` for a CSV file.
+    #[serde(default)]
+    pub sheet: Option<String>,
 }
 
 impl Default for CsvFormat {
@@ -90,6 +96,7 @@ impl Default for CsvFormat {
             quote: Some('"'),
             header: true,
             encoding: Encoding::Utf8,
+            sheet: None,
         }
     }
 }
@@ -131,6 +138,8 @@ impl UnevenRows {
 pub struct CsvPreview {
     /// The format read: as given, or as found in the file.
     pub format: CsvFormat,
+    /// Names of the sheets of an Excel file.
+    pub sheets: Vec<String>,
     /// Names of the file's columns: the header, or `None` without one.
     pub header: Option<Vec<String>>,
     /// The first records after the header.
@@ -360,10 +369,10 @@ static ISO_8859_2: [char; 128] = [
 
 /// One record of the file.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Record {
-    /// Line it starts on, counted from 1.
-    line: usize,
-    fields: Vec<String>,
+pub(crate) struct Record {
+    /// Line it starts on, or its row in a sheet, counted from 1.
+    pub(crate) line: usize,
+    pub(crate) fields: Vec<String>,
 }
 
 /// Splits text into records; a record may go on in the next chunk.
@@ -532,6 +541,11 @@ pub fn preview(
     format: Option<CsvFormat>,
     fallback: Encoding,
 ) -> std::io::Result<CsvPreview> {
+    let sheet = format.as_ref().and_then(|f| f.sheet.clone());
+    if sheet.is_some() || (format.is_none() && excel::is_workbook(path)?) {
+        let header = format.is_none_or(|f| f.header);
+        return excel::preview(path, sheet, header).map_err(std::io::Error::other);
+    }
     let mut source = Source::open(path)?;
     let size = source.total;
     let mut bytes = Vec::with_capacity(PREVIEW_BYTES);
@@ -566,24 +580,36 @@ pub fn preview(
     }
     let mut uneven = UnevenRows::default();
     records.iter().for_each(|r| uneven.check(r));
-    let mut records = records.into_iter().map(|r| r.fields);
-    let header = if format.header { records.next() } else { None };
-    let rows: Vec<Vec<String>> = records.take(PREVIEW_ROWS).collect();
-    let columns = rows
-        .iter()
-        .chain(header.iter())
-        .map(Vec::len)
-        .max()
-        .unwrap_or(0);
     Ok(CsvPreview {
-        format,
-        header,
-        rows,
-        columns,
-        size,
         decode_error,
         uneven,
+        ..CsvPreview::of(format, records, size)
     })
+}
+
+impl CsvPreview {
+    /// A preview of the first `records` of a file.
+    pub(crate) fn of(format: CsvFormat, records: Vec<Record>, size: u64) -> Self {
+        let mut records = records.into_iter().map(|r| r.fields);
+        let header = if format.header { records.next() } else { None };
+        let rows: Vec<Vec<String>> = records.take(PREVIEW_ROWS).collect();
+        let columns = rows
+            .iter()
+            .chain(header.iter())
+            .map(Vec::len)
+            .max()
+            .unwrap_or(0);
+        Self {
+            format,
+            sheets: Vec::new(),
+            header,
+            rows,
+            columns,
+            size,
+            decode_error: None,
+            uneven: UnevenRows::default(),
+        }
+    }
 }
 
 /// Builds the `INSERT` statements of many rows each.
@@ -682,7 +708,120 @@ impl<'a> Batch<'a> {
     }
 }
 
-/// Imports the rows of `source` into the table of `plan` over
+fn failed(message: String) -> ImportError {
+    ImportError::Failed(ImportIssue {
+        line: None,
+        statement: None,
+        message,
+    })
+}
+
+/// Sends records to the table as they come.
+struct Loader<'a> {
+    connection: &'a mut dyn Connection,
+    plan: &'a CsvImport,
+    batch: Batch<'a>,
+    state: ImportProgress,
+    summary: ImportSummary,
+    /// The next record is the header.
+    header: bool,
+    progress: &'a mut (dyn FnMut(ImportProgress) + Send),
+    last_progress: Instant,
+    cancelled: &'a AtomicBool,
+}
+
+impl<'a> Loader<'a> {
+    fn new(
+        connection: &'a mut dyn Connection,
+        dialect: &'a dyn Dialect,
+        plan: &'a CsvImport,
+        columns: &[ColumnInfo],
+        total: u64,
+        progress: &'a mut (dyn FnMut(ImportProgress) + Send),
+        cancelled: &'a AtomicBool,
+    ) -> Result<Self, ImportError> {
+        let state = ImportProgress {
+            total,
+            ..ImportProgress::default()
+        };
+        progress(state.clone());
+        Ok(Self {
+            connection,
+            plan,
+            batch: Batch::new(dialect, plan, columns).map_err(failed)?,
+            state,
+            summary: ImportSummary::default(),
+            header: plan.format.header,
+            progress,
+            last_progress: Instant::now(),
+            cancelled,
+        })
+    }
+
+    fn check_cancelled(&self) -> Result<(), ImportError> {
+        if self.cancelled.load(Ordering::SeqCst) {
+            Err(ImportError::Cancelled)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Tells how much of the file is read, now and then.
+    fn read(&mut self, bytes: u64) {
+        self.state.bytes = bytes.min(self.state.total);
+        if self.last_progress.elapsed() >= PROGRESS_EVERY {
+            self.last_progress = Instant::now();
+            (self.progress)(self.state.clone());
+        }
+    }
+
+    async fn add(&mut self, record: &Record) -> Result<(), ImportError> {
+        if std::mem::take(&mut self.header) {
+            return Ok(());
+        }
+        self.batch.add(record);
+        if self.batch.full() {
+            self.send().await?;
+            self.read(self.state.bytes);
+        }
+        Ok(())
+    }
+
+    async fn send(&mut self) -> Result<(), ImportError> {
+        send(
+            self.connection,
+            &mut self.batch,
+            self.plan,
+            &mut self.state,
+            &mut self.summary,
+            self.cancelled,
+        )
+        .await
+    }
+
+    async fn finish(mut self) -> Result<ImportSummary, ImportError> {
+        if self.batch.rows > 0 {
+            self.send().await?;
+        }
+        self.state.bytes = self.state.total;
+        (self.progress)(self.state.clone());
+        self.summary.statements = self.state.statements;
+        self.summary.errors = self.state.errors;
+        self.summary.rows = self.state.rows;
+        Ok(self.summary)
+    }
+}
+
+/// The columns of the table of `plan`. Without them every field goes to
+/// the server as text.
+async fn columns_of(connection: &mut dyn Connection, plan: &CsvImport) -> Vec<ColumnInfo> {
+    connection
+        .table_columns(&plan.database, &plan.table)
+        .await
+        .unwrap_or_default()
+}
+
+/// Imports the rows of the CSV file `source` into the table of `plan` over
 /// `connection`. `progress` hears about it now and then; `cancelled` stops
 /// it before the next statement (the running one is stopped by the
 /// caller).
@@ -694,34 +833,16 @@ pub async fn run(
     progress: &mut (dyn FnMut(ImportProgress) + Send),
     cancelled: &AtomicBool,
 ) -> Result<ImportSummary, ImportError> {
-    let failed = |message: String| {
-        ImportError::Failed(ImportIssue {
-            line: None,
-            statement: None,
-            message,
-        })
-    };
-    // Without the types every field goes to the server as text.
-    let columns = connection
-        .table_columns(&plan.database, &plan.table)
-        .await
-        .unwrap_or_default();
-    let mut batch = Batch::new(dialect, plan, &columns).map_err(failed)?;
-    let mut state = ImportProgress {
-        total: source.total,
-        ..ImportProgress::default()
-    };
-    let mut summary = ImportSummary::default();
+    let columns = columns_of(connection, plan).await;
+    let total = source.total;
+    let mut loader = Loader::new(
+        connection, dialect, plan, &columns, total, progress, cancelled,
+    )?;
     let mut decoder = TextDecoder::new(plan.format.encoding);
     let mut parser = Parser::new(&plan.format);
-    let mut header = plan.format.header;
     let mut buffer = vec![0; CHUNK];
-    let mut last_progress = Instant::now();
-    progress(state.clone());
     loop {
-        if cancelled.load(Ordering::SeqCst) {
-            return Err(ImportError::Cancelled);
-        }
+        loader.check_cancelled()?;
         let read = source.reader.read(&mut buffer)?;
         if parser.pending() > import::MAX_STATEMENT {
             return Err(import::too_long());
@@ -739,49 +860,58 @@ pub async fn run(
             }
             records.extend(parser.finish());
         }
-        state.bytes = source.read.load(Ordering::Relaxed).min(state.total);
+        loader.read(source.read.load(Ordering::Relaxed));
         for record in records {
-            summary.uneven.check(&record);
-            if std::mem::take(&mut header) {
-                continue;
-            }
-            batch.add(&record);
-            if batch.full() {
-                send(
-                    connection,
-                    &mut batch,
-                    plan,
-                    &mut state,
-                    &mut summary,
-                    cancelled,
-                )
-                .await?;
-                if last_progress.elapsed() >= PROGRESS_EVERY {
-                    last_progress = Instant::now();
-                    progress(state.clone());
+            loader.summary.uneven.check(&record);
+            loader.add(&record).await?;
+        }
+        if read == 0 {
+            return loader.finish().await;
+        }
+    }
+}
+
+/// Imports a sheet of the Excel file at `path`, as [`run`] does a CSV
+/// file.
+pub async fn run_sheet(
+    connection: &mut dyn Connection,
+    dialect: &dyn Dialect,
+    path: &Path,
+    plan: &CsvImport,
+    progress: &mut (dyn FnMut(ImportProgress) + Send),
+    cancelled: &AtomicBool,
+) -> Result<ImportSummary, ImportError> {
+    let columns = columns_of(connection, plan).await;
+    let targets = plan
+        .columns
+        .iter()
+        .map(|name| {
+            let name = name.as_ref()?;
+            let column = columns.iter().find(|c| &c.name == name);
+            Some(excel::Target::of(column.map_or("", |c| &c.data_type)))
+        })
+        .collect();
+    let sheet = plan.format.sheet.clone().unwrap_or_default();
+    let mut rows = excel::Rows::read(path, sheet, targets).map_err(failed)?;
+    let mut loader = Loader::new(
+        connection, dialect, plan, &columns, rows.total, progress, cancelled,
+    )?;
+    loop {
+        // A large workbook takes a while before its first row.
+        let next = tokio::time::timeout(PROGRESS_EVERY, rows.next()).await;
+        loader.check_cancelled()?;
+        loader.read(rows.bytes());
+        match next {
+            Err(_) => {}
+            Ok(Err(message)) => return Err(failed(message)),
+            Ok(Ok(None)) => return loader.finish().await,
+            Ok(Ok(Some(records))) => {
+                for record in &records {
+                    loader.add(record).await?;
                 }
             }
         }
-        if read == 0 {
-            break;
-        }
     }
-    if batch.rows > 0 {
-        send(
-            connection,
-            &mut batch,
-            plan,
-            &mut state,
-            &mut summary,
-            cancelled,
-        )
-        .await?;
-    }
-    progress(state.clone());
-    summary.statements = state.statements;
-    summary.errors = state.errors;
-    summary.rows = state.rows;
-    Ok(summary)
 }
 
 /// Runs the statement of the batch and empties it.

@@ -58,7 +58,7 @@ function autoMapping(preview: CsvPreview, columns: string[]): (string | null)[] 
   });
 }
 
-/** Adds the rows of a CSV file to a table: the format and the columns are
+/** Adds the rows of a CSV file or an Excel sheet to a table: the format and the columns are
  *  chosen on a preview, the rows go in as INSERT statements of many rows,
  *  over a connection of their own, with progress and cancel. */
 export function CsvImportDialog() {
@@ -156,8 +156,9 @@ export function CsvImportDialog() {
 
   const changeFormat = (change: Partial<CsvFormat>) => {
     if (!file || !preview) return;
-    // The header decides the names the columns are matched by.
-    reread(file.path, { ...preview.format, ...change }, change.header === undefined);
+    // The header decides the names the columns are matched by, and another
+    // sheet has other columns.
+    reread(file.path, { ...preview.format, ...change }, change.header === undefined && change.sheet === undefined);
   };
 
   // Columns found once the table's columns arrive after the file.
@@ -171,6 +172,8 @@ export function CsvImportDialog() {
     const request = requestId();
     setOutcome(null);
     setError(null);
+    // Before the start: a short import is over before the call returns.
+    setRunning({ request, progress: null });
     try {
       await csvApi.start(target.conn, request, file.path, {
         format: preview.format,
@@ -182,8 +185,8 @@ export function CsvImportDialog() {
         mode,
         stopOnError,
       });
-      setRunning({ request, progress: null });
     } catch (e) {
+      setRunning(null);
       setError(String(e));
     }
   };
@@ -225,49 +228,68 @@ export function CsvImportDialog() {
 
           {format && (
             <div className="flex flex-wrap items-end gap-x-4 gap-y-2">
-              <Choice label={t("csv.encoding")}>
-                <Select value={format.encoding} onValueChange={(v) => changeFormat({ encoding: v as CsvEncoding })}>
-                  <SelectTrigger size="sm" className="w-36">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {options?.encodings.map((e) => (
-                      <SelectItem key={e.id} value={e.id}>
-                        {e.label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </Choice>
-              <Choice label={t("csv.delimiter")}>
-                <Select value={format.delimiter} onValueChange={(delimiter) => changeFormat({ delimiter })}>
-                  <SelectTrigger size="sm" className="w-36">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {DELIMITERS.map(([value, key]) => (
-                      <SelectItem key={key} value={value}>
-                        {t(key)}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </Choice>
-              <Choice label={t("csv.quote")}>
-                <Select
-                  value={format.quote ?? NO_QUOTE}
-                  onValueChange={(v) => changeFormat({ quote: v === NO_QUOTE ? null : v })}
-                >
-                  <SelectTrigger size="sm" className="w-28">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value={'"'}>"</SelectItem>
-                    <SelectItem value="'">'</SelectItem>
-                    <SelectItem value={NO_QUOTE}>{t("csv.quote_none")}</SelectItem>
-                  </SelectContent>
-                </Select>
-              </Choice>
+              {format.sheet !== null ? (
+                <Choice label={t("csv.sheet")}>
+                  <Select value={format.sheet} onValueChange={(sheet) => changeFormat({ sheet })}>
+                    <SelectTrigger size="sm" className="w-56">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {preview?.sheets.map((name) => (
+                        <SelectItem key={name} value={name}>
+                          {name}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </Choice>
+              ) : (
+                <>
+                  <Choice label={t("csv.encoding")}>
+                    <Select value={format.encoding} onValueChange={(v) => changeFormat({ encoding: v as CsvEncoding })}>
+                      <SelectTrigger size="sm" className="w-36">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {options?.encodings.map((e) => (
+                          <SelectItem key={e.id} value={e.id}>
+                            {e.label}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </Choice>
+                  <Choice label={t("csv.delimiter")}>
+                    <Select value={format.delimiter} onValueChange={(delimiter) => changeFormat({ delimiter })}>
+                      <SelectTrigger size="sm" className="w-36">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {DELIMITERS.map(([value, key]) => (
+                          <SelectItem key={key} value={value}>
+                            {t(key)}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </Choice>
+                  <Choice label={t("csv.quote")}>
+                    <Select
+                      value={format.quote ?? NO_QUOTE}
+                      onValueChange={(v) => changeFormat({ quote: v === NO_QUOTE ? null : v })}
+                    >
+                      <SelectTrigger size="sm" className="w-28">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value={'"'}>"</SelectItem>
+                        <SelectItem value="'">'</SelectItem>
+                        <SelectItem value={NO_QUOTE}>{t("csv.quote_none")}</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </Choice>
+                </>
+              )}
               <label className="flex h-8 items-center gap-2 text-sm">
                 <Checkbox checked={format.header} onCheckedChange={(v) => changeFormat({ header: v === true })} />
                 {t("csv.header")}
@@ -395,7 +417,7 @@ export function CsvImportDialog() {
           </div>
         )}
         {error && <Message ok={false} text={error} />}
-        {outcome && <OutcomeView outcome={outcome} i18n={i18n} />}
+        {outcome && <OutcomeView outcome={outcome} sheet={format?.sheet != null} i18n={i18n} />}
 
         <div className="flex items-center justify-end gap-2">
           {preview && !running && (
@@ -442,7 +464,8 @@ function UnevenNote({ uneven, text, i18n }: { uneven: UnevenRows; text: string; 
   );
 }
 
-function OutcomeView({ outcome, i18n }: { outcome: Outcome; i18n: I18n }) {
+/** `sheet`: the rows were those of an Excel sheet, not lines of a file. */
+function OutcomeView({ outcome, sheet, i18n }: { outcome: Outcome; sheet: boolean; i18n: I18n }) {
   const { t, tf } = i18n;
   switch (outcome.kind) {
     case "cancelled":
@@ -454,7 +477,7 @@ function OutcomeView({ outcome, i18n }: { outcome: Outcome; i18n: I18n }) {
             ok={false}
             text={
               outcome.issue.line
-                ? tf("csv.failed_at", { line: outcome.issue.line, error: outcome.issue.message })
+                ? tf(sheet ? "csv.failed_at_row" : "csv.failed_at", { line: outcome.issue.line, error: outcome.issue.message })
                 : tf("import.failed", { error: outcome.issue.message })
             }
           />
@@ -473,7 +496,7 @@ function OutcomeView({ outcome, i18n }: { outcome: Outcome; i18n: I18n }) {
               {issues.map((issue, k) => (
                 <div key={k} className="border-b px-2 py-1 last:border-b-0">
                   <p className="text-destructive">
-                    {issue.line ? `${tf("csv.from_line", { line: issue.line })}: ` : ""}
+                    {issue.line ? `${tf(sheet ? "csv.from_row" : "csv.from_line", { line: issue.line })}: ` : ""}
                     {issue.message}
                   </p>
                 </div>

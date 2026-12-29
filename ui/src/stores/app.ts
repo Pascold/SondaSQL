@@ -80,7 +80,7 @@ interface AppStore {
   objectExport: ObjectExport | null;
   /** The window that imports an SQL file, when open. */
   importTarget: { conn: number; database: string | null } | null;
-  /** The window that imports a CSV file into a table, when open. */
+  /** The window that imports a CSV or Excel file into a table, when open. */
   csvImport: { conn: number; database: string; table: string } | null;
   /** An operation from the tree waiting for its confirmation. */
   operation: { conn: number; operation: Operation } | null;

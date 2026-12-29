@@ -10,6 +10,7 @@ authors.workspace = true
 publish.workspace = true
 
 [dependencies]
+calamine = "0.41.0"
 directories = "6.0.0"
 flate2 = "1.1.11"
 jiff = "1.1.0"

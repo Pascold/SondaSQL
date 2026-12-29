@@ -1,4 +1,4 @@
-//! Import of SQL files such as dumps, and of CSV files into a table. The
+//! Import of SQL files such as dumps, and of CSV and Excel files into a table. The
 //! core runs them in the background; progress and the end come as worker
 //! events.
 
@@ -80,14 +80,14 @@ pub fn cancel_import(app: AppHandle, request: RequestId) {
         .send(Command::CancelImport { request });
 }
 
-/// Asks for the CSV file to import; `None` when the user cancelled.
+/// Asks for the CSV or Excel file to import; `None` when the user cancelled.
 #[tauri::command]
 pub async fn pick_csv_file(app: AppHandle) -> Result<Option<ImportFile>, String> {
     use tauri_plugin_dialog::DialogExt;
     let Some(path) = app
         .dialog()
         .file()
-        .add_filter("CSV", &["csv", "tsv", "txt", "gz"])
+        .add_filter("CSV, Excel", &["csv", "tsv", "txt", "gz", "xlsx", "xlsm"])
         .add_filter("*", &["*"])
         .blocking_pick_file()
     else {
@@ -144,7 +144,7 @@ pub fn csv_options(driver: String) -> CsvOptions {
     }
 }
 
-/// The start of a CSV file read as `format`, or with the format found in
+/// The start of a CSV or Excel file read as `format`, or with the format found in
 /// the file. A file that is not UTF-8 is taken for the usual Windows
 /// encoding of the language.
 #[tauri::command]
@@ -153,19 +153,23 @@ pub async fn csv_preview(
     path: String,
     format: Option<CsvFormat>,
 ) -> Result<CsvPreview, String> {
-    let fallback = match state.language() {
+    let language = state.language();
+    let fallback = match language {
         Language::Pl => Encoding::Windows1250,
         Language::En => Encoding::Windows1252,
     };
     let path = PathBuf::from(path);
     tauri::async_runtime::spawn_blocking(move || {
-        csv_import::preview(&path, format, fallback).map_err(|e| format!("{}: {e}", path.display()))
+        csv_import::preview(&path, format, fallback).map_err(|e| {
+            let error = sondasql_core::i18n::message(language, &e.to_string());
+            format!("{}: {error}", path.display())
+        })
     })
     .await
     .map_err(|e| e.to_string())?
 }
 
-/// Starts adding the rows of the CSV file `path` to a table; events
+/// Starts adding the rows of the CSV or Excel file `path` to a table; events
 /// `importProgress` and `imported` follow, as for SQL files.
 #[tauri::command]
 pub fn import_csv(

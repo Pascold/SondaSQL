@@ -2585,7 +2585,7 @@ async fn copy_tables(
     });
 }
 
-/// What an import runs: an SQL script or the rows of a CSV file.
+/// What an import runs: an SQL script, or the rows of a CSV or Excel file.
 enum ImportJob {
     Sql(ImportOptions),
     Csv(CsvImport),
@@ -2659,8 +2659,8 @@ async fn import_file(
         if running.route.params.read_only {
             return Err(failed(READ_ONLY.into()));
         }
-        let source =
-            import::Source::open(&path).map_err(|e| failed(format!("{}: {e}", path.display())))?;
+        let unread = |e: std::io::Error| failed(format!("{}: {e}", path.display()));
+        let source = import::Source::open(&path).map_err(unread)?;
         let mut connection = connect(&drivers, &running.driver, &running.route)
             .await
             .map_err(failed)?;
@@ -2686,6 +2686,17 @@ async fn import_file(
                 .await
             }
             ImportJob::Csv(plan) => match drivers.find(&running.driver) {
+                Some(driver) if plan.format.sheet.is_some() => {
+                    csv_import::run_sheet(
+                        connection.as_mut(),
+                        driver.dialect(),
+                        &path,
+                        plan,
+                        &mut progress,
+                        &running.cancelled,
+                    )
+                    .await
+                }
                 Some(driver) => {
                     csv_import::run(
                         connection.as_mut(),

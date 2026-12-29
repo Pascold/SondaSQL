@@ -603,6 +603,7 @@ async fn dumps_come_back_and_csv_files_go_in() {
             quote: Some('"'),
             header: true,
             encoding: Encoding::Utf8,
+            sheet: None,
         },
         database: "main".into(),
         table: "customers".into(),

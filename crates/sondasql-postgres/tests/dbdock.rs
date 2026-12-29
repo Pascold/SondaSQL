@@ -710,6 +710,7 @@ async fn tools_dumps_and_imports() {
                 quote: Some('"'),
                 header: true,
                 encoding: Encoding::Utf8,
+                sheet: None,
             },
             database: ns.clone(),
             table: "customers".into(),
@@ -2617,6 +2618,7 @@ async fn csv_goes_out_and_in() {
                 quote: Some('"'),
                 header: true,
                 encoding: Encoding::Utf8,
+                sheet: None,
             },
             database: namespace("testdb", name),
             table: "To".into(),
@@ -2990,4 +2992,62 @@ async fn tables_of_the_relation_diagram() {
     ] {
         c.execute(s, 1).await.unwrap();
     }
+}
+
+/// A table exported to Excel comes back the same from its sheet.
+#[tokio::test]
+#[ignore = "needs the DBDock PostgreSQL database"]
+async fn excel_goes_out_and_in() {
+    use sondasql_core::csv_import::{self, CsvImport, InsertMode};
+
+    let (target, mut c) = connect().await;
+    let name = "sondasql_excel";
+    let columns = "id int PRIMARY KEY, name text, price numeric(12,4), part double precision, \
+                   born date, at timestamp(3), took interval, yes boolean";
+    schema(
+        c.as_mut(),
+        name,
+        &format!(
+            "CREATE TABLE excel_out ({columns}); CREATE TABLE excel_in ({columns});
+             INSERT INTO excel_out VALUES
+             (1, 'Zażółć 😀', 12345678.1234, 0.1::float8 + 0.2::float8, '2024-02-29', '2024-02-29 13:05:09.250', '26:05:09', true),
+             (2, '0012', -0.5, 1e300, '1999-12-31', '2024-02-29 00:00:00', '00:00:00', false),
+             (3, NULL, NULL, NULL, NULL, NULL, NULL, NULL)"
+        ),
+    )
+    .await;
+    let all = |table: &str| format!("SELECT * FROM {name}.{table} ORDER BY id");
+    let outcome = c.execute(&all("excel_out"), 100).await.unwrap();
+    let Some(sondasql_core::QueryOutcome::Rows { rows: out, .. }) = outcome.into_iter().next()
+    else {
+        panic!("no rows");
+    };
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("out.xlsx");
+    let (bytes, _) = sondasql_core::xlsx::workbook(&out, "excel_out").unwrap();
+    std::fs::write(&file, bytes).unwrap();
+    let preview = csv_import::preview(&file, None, Default::default()).unwrap();
+    let plan = CsvImport {
+        columns: preview.header.unwrap().into_iter().map(Some).collect(),
+        format: preview.format,
+        database: namespace(&target.database, name),
+        table: "excel_in".into(),
+        empty_as_null: true,
+        null_text: String::new(),
+        mode: InsertMode::Insert,
+        stop_on_error: true,
+    };
+    let summary = csv_import::run_sheet(
+        c.as_mut(),
+        PostgresDriver.dialect(),
+        &file,
+        &plan,
+        &mut |_| {},
+        &AtomicBool::new(false),
+    )
+    .await
+    .unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(summary.rows, 3);
+    assert_eq!(rows(c.as_mut(), &all("excel_in")).await, out.rows);
+    run_script(c.as_mut(), &format!("DROP SCHEMA {name} CASCADE")).await;
 }

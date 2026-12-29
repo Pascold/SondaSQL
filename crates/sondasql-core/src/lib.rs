@@ -16,6 +16,7 @@ pub mod drivers;
 pub mod dump;
 pub mod edit;
 pub mod editors;
+pub mod excel;
 pub mod explain;
 pub mod export;
 pub mod favorites;

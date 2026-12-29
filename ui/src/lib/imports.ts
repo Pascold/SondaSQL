@@ -1,4 +1,4 @@
-// Import of SQL files such as dumps, and of CSV files into a table; the
+// Import of SQL files such as dumps, and of CSV and Excel files into a table; the
 // worker runs them in the background.
 import { invoke } from "@tauri-apps/api/core";
 
@@ -33,10 +33,14 @@ export interface CsvFormat {
   quote: string | null;
   header: boolean;
   encoding: CsvEncoding;
+  /** The sheet read of an Excel file, which has only a header to choose. */
+  sheet: string | null;
 }
 
 export interface CsvPreview {
   format: CsvFormat;
+  /** The sheets of an Excel file. */
+  sheets: string[];
   /** The names of the header, `null` without one. */
   header: string[] | null;
   rows: string[][];
