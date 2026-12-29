@@ -202,7 +202,9 @@ oglądasz jej dane albo piszesz SQL i go uruchamiasz.
 - **Kopiowanie tabel do innej bazy** (prawy klik na tabeli albo bazie):
   tabele i widoki trafiają prosto do innego otwartego połączenia tego
   samego typu, bez pliku po drodze. Tabele, które już tam są, zastępuje
-  dopiero po potwierdzeniu.
+  dopiero po potwierdzeniu. Gdy starszy serwer nie zna jakiegoś
+  porównywania znaków, SondaSQL proponuje najbardziej podobne z tych,
+  które tam są.
 - **Przejście do obiektu** (Ctrl+P): wpisz część nazwy tabeli, widoku albo
   procedury, aby otworzyć.
 - **Import plików SQL**: Plik > Importuj plik SQL… albo prawy klik na
@@ -213,13 +215,15 @@ oglądasz jej dane albo piszesz SQL i go uruchamiasz.
   `--hex-blob` docierają bez zmian. Import
   zatrzymuje się przy pierwszym błędzie i podaje jego linię albo idzie
   dalej i wypisuje polecenia, które się nie udały.
-- **Import plików CSV** (prawy klik na tabeli): podgląd pliku, kodowanie
+- **Import plików CSV i Excel** (prawy klik na tabeli): podgląd pliku, kodowanie
   (UTF-8, UTF-16, Windows-1250, Windows-1252, ISO-8859-1 i -2) i
   separator wykryte w pliku oraz kolumna tabeli wybrana dla każdej
   kolumny pliku. Wiersze wchodzą instrukcjami `INSERT` po wiele wierszy,
   z postępem i możliwością anulowania; wiersze z kluczem, który już jest
   w tabeli, mogą zatrzymać import, zostać pominięte albo zastąpić stare.
-  Wiersze ze zbyt małą lub zbyt dużą liczbą pól są wskazywane.
+  Wiersze ze zbyt małą lub zbyt dużą liczbą pól są wskazywane. W pliku
+  Excela (`.xlsx`, `.xlsm`) wybierasz arkusz; daty, godziny i wyniki
+  formuł wchodzą jako takie.
 - **Historia zapytań** (Ctrl+H): każde wykonane zapytanie, z sesją, bazą i
   czasem, z wyszukiwaniem; kliknięcie wstawia je z powrotem do edytora.
 - **Podpowiadanie nazw** (Ctrl+Spacja albo kropka po nazwie lub aliasie tabeli):
@@ -567,6 +571,7 @@ działają. Zobacz [CONTRIBUTING.md](CONTRIBUTING.md).
 - [x] Kopiowanie tabel między serwerami, eksport do Excela, przejście do
       obiektu po nazwie
 - [x] Diagram relacji
+- [x] Import plików Excela
 
 Później: MS SQL Server, Firebird / InterBase, MongoDB,
 Redis.

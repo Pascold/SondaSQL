@@ -202,7 +202,8 @@ and run it.
 - **Copy tables to another database** (a right click on a table or a
   database): tables and views go straight to another open connection of
   the same type, without a file between. Tables that are already there are
-  replaced only after a yes.
+  replaced only after a yes. For collations that an older server does not
+  have, the most similar ones there are offered.
 - **Go to an object** (Ctrl+P): type a part of the name of a table, view
   or routine to open it.
 - **Import of SQL files**: File > Import SQL file…, or a right click on a
@@ -213,13 +214,15 @@ and run it.
   unchanged. It stops at
   the first error and names its line, or goes on and lists the failed
   statements.
-- **Import of CSV files** (a right click on a table): a preview of the
-  file, its encoding (UTF-8, UTF-16, Windows-1250, Windows-1252,
+- **Import of CSV and Excel files** (a right click on a table): a preview
+  of the file, its encoding (UTF-8, UTF-16, Windows-1250, Windows-1252,
   ISO-8859-1 and -2) and separator found in it, and a table column chosen
   for each column of the file. Rows go in as `INSERT` statements of many
   rows each, with progress and cancel; rows whose key is already in the
   table can stop the import, be skipped or replace the old ones. Rows with
-  too few or too many fields are pointed out.
+  too few or too many fields are pointed out. Of an Excel file (`.xlsx`,
+  `.xlsm`) you choose the sheet; dates, times and the results of formulas
+  arrive as such.
 - **Query history** (Ctrl+H): every statement run, with session, database
   and time, searchable; a click puts it back into the editor.
 - **Name completion** (Ctrl+Space, or a dot after a table name or alias):
@@ -566,6 +569,7 @@ too. See [CONTRIBUTING.md](CONTRIBUTING.md).
 - [x] Copying tables between servers, export to Excel, going to an object
       by its name
 - [x] Relation diagram
+- [x] Import of Excel files
 
 Later: MS SQL Server, Firebird / InterBase, MongoDB,
 Redis.

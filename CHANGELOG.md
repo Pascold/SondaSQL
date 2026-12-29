@@ -14,9 +14,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   by themselves. Tables can be dragged and keep their place; a click shows
   what a table is related to, and a double click opens it. The diagram is
   saved as a PNG picture or an SVG drawing.
+- **Import of Excel files** (`.xlsx`, `.xlsm`) into a table, in the window
+  that imports CSV files: choose the sheet, see its rows and match the
+  columns. Dates, times and the results of formulas arrive as such, and
+  large sheets are read piece by piece.
+- **Copying tables to a server without their collations**, such as from
+  MariaDB 11 to 10.6 or to MySQL: SondaSQL offers the most similar
+  collations that the server has and copies after a yes. Before, it
+  refused.
 
 ### Fixed
 
+- **Import and export windows** no longer wait forever when the work is
+  over in a moment, such as an import that fails at its first row.
 - **PostgreSQL keys to partitioned tables** are listed once in the
   Structure tab, not once more for every partition.
 
@@ -25,6 +35,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **SSH tunnels** refuse a server that shows another key while the
   connection is open, and a hostile server can no longer fill the memory
   (russh 0.67).
+- **Linux:** another program of the same computer can no longer cut
+  SondaSQL off from D-Bus (zbus 5.19).
 
 ## [0.5.0] - 2026-12-25
 
