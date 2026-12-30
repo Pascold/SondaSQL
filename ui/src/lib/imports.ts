@@ -37,6 +37,9 @@ export interface CsvFormat {
   sheet: string | null;
 }
 
+/** Files with rows for a table, not with SQL. */
+export const isRowsFile = (path: string) => /\.(csv|tsv|xlsx|xlsm|xls)(\.gz)?$/i.test(path);
+
 export interface CsvPreview {
   format: CsvFormat;
   /** The sheets of an Excel file. */
@@ -72,6 +75,8 @@ export interface CsvImport {
 
 export const csvApi = {
   pick: () => invoke<ImportFile | null>("pick_csv_file"),
+  /** A file that was dropped on the window. */
+  dropped: (path: string) => invoke<ImportFile>("dropped_file", { path }),
   options: (driver: string) => invoke<CsvOptions>("csv_options", { driver }),
   /** Without `format` the format is found in the file. */
   preview: (path: string, format: CsvFormat | null) => invoke<CsvPreview>("csv_preview", { path, format }),

@@ -70,7 +70,8 @@ import { filesApi } from "@/lib/files";
 import { I18nContext, makeI18n, type I18n } from "@/lib/i18n";
 import { applyTheme } from "@/lib/theme";
 import { listenToWorker, onWorkerEvent, type ObjectKind } from "@/lib/worker";
-import { useApp, type AppNotice } from "@/stores/app";
+import { showError, useApp, type AppNotice } from "@/stores/app";
+import { csvApi, isRowsFile } from "@/lib/imports";
 import { connectionOf, useConnections, type Node } from "@/stores/connections";
 import { useData } from "@/stores/data";
 import { loadRecentFiles, openFile, restoreEditors, saveFile, watchEditors } from "@/stores/editors";
@@ -251,13 +252,45 @@ function Shell({ startup }: { startup: Startup }) {
     if (target) openFile(target.conn, target.database, path);
   };
   const saveSqlFile = queryTab ? (as: boolean) => void saveFile(queryTab, as) : null;
-  // SQL files dropped on the window open in query editors.
-  const openDropped = useRef(openSqlFile);
-  openDropped.current = openSqlFile;
+  /** Opens the import window for a dropped file with rows: into the table in
+   *  sight, else the table is chosen there. */
+  const importRows = async (path: string) => {
+    const app = useApp.getState();
+    if (app.csvRunning) return;
+    const node = activeTab?.kind === "info" || activeTab?.kind === "object" ? activeTab.node : selected;
+    const place = node && node.kind !== "server" && node.conn === currentConnection?.id ? node : null;
+    if (!app.csvImport) {
+      // Another window that waits for an answer comes first.
+      if (document.querySelector("[role=dialog], [role=alertdialog]")) return;
+      if (!currentConnection || currentConnection.session.read_only) {
+        setNotice({ key: currentConnection ? "csv.read_only" : "csv.needs_connection", args: {} });
+        return;
+      }
+    }
+    try {
+      const file = await csvApi.dropped(path);
+      const target = app.csvImport ?? {
+        conn: currentConnection!.id,
+        database: place?.database ?? "",
+        table: place?.kind === "object" && place.object.kind === "table" ? place.object.name : "",
+      };
+      useApp.setState({ csvImport: { ...target, file } });
+    } catch (error) {
+      showError(error);
+    }
+  };
+  // SQL files dropped on the window open in query editors, those with rows
+  // in the import window, one at a time.
+  const openDropped = useRef<(paths: string[]) => void>(() => {});
+  openDropped.current = (paths) => {
+    for (const path of paths.filter((p) => !isRowsFile(p))) openSqlFile(path);
+    const rows = paths.find(isRowsFile);
+    if (rows) void importRows(rows);
+  };
   useEffect(() => {
     const unlisten = getCurrentWebview().onDragDropEvent((event) => {
       if (event.payload.type !== "drop") return;
-      for (const path of event.payload.paths) openDropped.current(path);
+      openDropped.current(event.payload.paths);
     });
     return () => {
       unlisten.then((stop) => stop());

@@ -3,6 +3,7 @@
 import { create } from "zustand";
 
 import { DEFAULT_EXPORT_OPTIONS, type ExportOptions, type ResultInfo } from "@/lib/results";
+import type { ImportFile } from "@/lib/imports";
 import type { Operation } from "@/lib/tools";
 
 /** A status bar message: a text key with placeholders, or a text the Rust
@@ -81,7 +82,9 @@ interface AppStore {
   /** The window that imports an SQL file, when open. */
   importTarget: { conn: number; database: string | null } | null;
   /** The window that imports a CSV or Excel file into a table, when open. */
-  csvImport: { conn: number; database: string; table: string } | null;
+  csvImport: CsvTarget | null;
+  /** That window writes to the table now. */
+  csvRunning: boolean;
   /** An operation from the tree waiting for its confirmation. */
   operation: { conn: number; operation: Operation } | null;
   /** The maintenance window for tables of a database; `tables` are
@@ -99,6 +102,15 @@ interface AppStore {
   /** Kept for the next export while SondaSQL runs. */
   exportOptions: ExportOptions;
   setExportOptions: (options: ExportOptions) => void;
+}
+
+/** Where the rows of a CSV or Excel file go. With a file that was dropped on
+ *  the window the table is chosen there; until then it is empty. */
+export interface CsvTarget {
+  conn: number;
+  database: string;
+  table: string;
+  file?: ImportFile;
 }
 
 export const useApp = create<AppStore>((set) => ({
@@ -129,6 +141,7 @@ export const useApp = create<AppStore>((set) => ({
   objectExport: null,
   importTarget: null,
   csvImport: null,
+  csvRunning: false,
   recentFiles: [],
   operation: null,
   maintenance: null,

@@ -115,6 +115,7 @@ pub fn run() {
             imports::import_file,
             imports::cancel_import,
             imports::pick_csv_file,
+            imports::dropped_file,
             imports::csv_options,
             imports::csv_preview,
             imports::import_csv,

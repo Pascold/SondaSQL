@@ -2,7 +2,7 @@
 //! core runs them in the background; progress and the end come as worker
 //! events.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use sondasql_core::config::Language;
@@ -25,6 +25,25 @@ pub struct ImportFile {
     size: u64,
 }
 
+impl ImportFile {
+    fn at(path: &Path) -> Result<Self, String> {
+        let size = std::fs::metadata(path)
+            .map_err(|e| format!("{}: {e}", path.display()))?
+            .len();
+        Ok(Self {
+            name: sql_file::file_name(path),
+            path: path.display().to_string(),
+            size,
+        })
+    }
+}
+
+/// A file that was dropped on the window.
+#[tauri::command]
+pub fn dropped_file(path: PathBuf) -> Result<ImportFile, String> {
+    ImportFile::at(&path)
+}
+
 /// Asks for the SQL file to import; `None` when the user cancelled.
 #[tauri::command]
 pub async fn pick_import_file(app: AppHandle) -> Result<Option<ImportFile>, String> {
@@ -40,14 +59,7 @@ pub async fn pick_import_file(app: AppHandle) -> Result<Option<ImportFile>, Stri
         return Ok(None);
     };
     let path = path.into_path().map_err(|e| e.to_string())?;
-    let size = std::fs::metadata(&path)
-        .map_err(|e| format!("{}: {e}", path.display()))?
-        .len();
-    Ok(Some(ImportFile {
-        name: sql_file::file_name(&path),
-        path: path.display().to_string(),
-        size,
-    }))
+    ImportFile::at(&path).map(Some)
 }
 
 /// Starts importing `path`; events `importProgress` and `imported` follow.
@@ -94,14 +106,7 @@ pub async fn pick_csv_file(app: AppHandle) -> Result<Option<ImportFile>, String>
         return Ok(None);
     };
     let path = path.into_path().map_err(|e| e.to_string())?;
-    let size = std::fs::metadata(&path)
-        .map_err(|e| format!("{}: {e}", path.display()))?
-        .len();
-    Ok(Some(ImportFile {
-        name: sql_file::file_name(&path),
-        path: path.display().to_string(),
-        size,
-    }))
+    ImportFile::at(&path).map(Some)
 }
 
 /// An encoding the CSV import reads.

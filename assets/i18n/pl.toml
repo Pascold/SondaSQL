@@ -601,6 +601,9 @@ cancelled = "Import anulowany po {statements} {statements:poleceniu|poleceniach|
 [csv]
 menu = "Importuj plik CSV lub Excel…"
 title = "Import pliku CSV lub Excel do {table}"
+title_open = "Import pliku CSV lub Excel"
+needs_connection = "Najpierw połącz się z bazą: wiersze pliku trafiają do jednej z jej tabel."
+read_only = "Sesja jest tylko do odczytu: nie można importować plików."
 hint = "Wiersze pliku są dodawane do tabeli instrukcjami po wiele wierszy, przez osobne połączenie. Wybierz format i kolumnę tabeli dla każdej kolumny pliku. To, co się wykonało, zostaje: importu nie można wycofać."
 encoding = "Kodowanie"
 delimiter = "Separator"

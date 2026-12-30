@@ -601,6 +601,9 @@ cancelled = "The import was cancelled after {statements} {statements:statement|s
 [csv]
 menu = "Import CSV or Excel file…"
 title = "Import a CSV or Excel file into {table}"
+title_open = "Import a CSV or Excel file"
+needs_connection = "Connect to a database first: the rows of the file go into one of its tables."
+read_only = "The session is read-only: files cannot be imported."
 hint = "The rows of the file are added to the table in statements of many rows each, over a connection of their own. Choose the format and which table column each column of the file goes to. What ran stays done: an import is not rolled back."
 encoding = "Encoding"
 delimiter = "Separator"

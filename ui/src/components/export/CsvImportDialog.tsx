@@ -24,6 +24,7 @@ import { useApp } from "@/stores/app";
 import { connectionOf, useConnections } from "@/stores/connections";
 import { loadStructure } from "@/stores/tools";
 
+import { TableSelect } from "./TableSelect";
 import { TransactionNote } from "./TransactionNote";
 
 /** The value of a column select that skips the column. */
@@ -80,6 +81,21 @@ export function CsvImportDialog() {
   const [outcome, setOutcome] = useState<Outcome | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  /** Reads the file again as `format`; the mapping stays where it can. */
+  const reread = async (path: string, format: CsvFormat | null, keepMapping: boolean, known = columns) => {
+    setError(null);
+    try {
+      const next = await csvApi.preview(path, format);
+      setPreview(next);
+      setOutcome(null);
+      if (known) {
+        setMapping((now) => (keepMapping && now.length === next.columns ? now : autoMapping(next, known)));
+      }
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
   // A new window starts empty and reads the columns of the table.
   useEffect(() => {
     setFile(null);
@@ -91,14 +107,25 @@ export function CsvImportDialog() {
     setError(null);
     setMode("insert");
     if (!target) return;
+    if (target.file) {
+      setFile(target.file);
+      // The columns are matched once those of the table are here.
+      void reread(target.file.path, null, false, null);
+    }
+    if (!target.table) return;
+    let live = true;
     loadStructure(target.conn, target.database, target.table, "table").then(
       (info) =>
+        live &&
         setColumns(
           // Generated columns take no values.
           info.structure.columns.filter((c) => !/\bGENERATED\b/i.test(c.extra)).map((c) => c.name),
         ),
-      (e) => setError(String(e)),
+      (e) => live && setError(String(e)),
     );
+    return () => {
+      live = false;
+    };
   }, [target]);
 
   useEffect(() => {
@@ -123,24 +150,12 @@ export function CsvImportDialog() {
     [],
   );
 
+  // Files dropped meanwhile must not change the import.
+  useEffect(() => useApp.setState({ csvRunning: running !== null }), [running]);
+
   const shownRows = useMemo(() => preview?.rows.slice(0, SHOWN_ROWS) ?? [], [preview]);
 
   if (!target) return null;
-
-  /** Reads the file again as `format`; the mapping stays where it can. */
-  const reread = async (path: string, format: CsvFormat | null, keepMapping: boolean) => {
-    setError(null);
-    try {
-      const next = await csvApi.preview(path, format);
-      setPreview(next);
-      setOutcome(null);
-      if (columns) {
-        setMapping((now) => (keepMapping && now.length === next.columns ? now : autoMapping(next, columns)));
-      }
-    } catch (e) {
-      setError(String(e));
-    }
-  };
 
   const choose = async () => {
     setError(null);
@@ -205,12 +220,23 @@ export function CsvImportDialog() {
     >
       <DialogContent className="flex max-h-[92vh] flex-col sm:max-w-4xl" showCloseButton={!running}>
         <DialogHeader>
-          <DialogTitle>{tf("csv.title", { table: `${target.database}.${target.table}` })}</DialogTitle>
+          <DialogTitle>
+            {target.table ? tf("csv.title", { table: `${target.database}.${target.table}` }) : t("csv.title_open")}
+          </DialogTitle>
           <DialogDescription>{t("csv.hint")}</DialogDescription>
         </DialogHeader>
         <TransactionNote conn={target.conn} text="import.open_transaction" />
 
         <fieldset disabled={running !== null} className="flex min-h-0 flex-col gap-3">
+          {target.file && (
+            <TableSelect
+              connection={connection}
+              database={target.database}
+              table={target.table}
+              like={target.file.name}
+              onChange={(database, table) => useApp.setState({ csvImport: { ...target, file: file ?? target.file, database, table } })}
+            />
+          )}
           <div className="flex min-w-0 items-center gap-2">
             <Button variant="outline" size="sm" onClick={choose}>
               <FolderOpen className="size-4" />
@@ -299,7 +325,7 @@ export function CsvImportDialog() {
 
           {preview?.decodeError && <Message ok={false} text={tf("csv.decode_error", { error: preview.decodeError })} />}
 
-          {preview && !preview.decodeError && (
+          {preview && !preview.decodeError && target.table && (
             <div className="min-h-0 flex-1 overflow-auto rounded-md border">
               <table className="text-xs">
                 <thead className="sticky top-0 z-10 bg-background">
