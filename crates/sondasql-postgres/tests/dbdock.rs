@@ -27,7 +27,21 @@ struct Target {
     admin_password: Option<String>,
 }
 
+/// The tests run one after another: one that drops its tables while another
+/// reads the catalogs of the database makes the other fail.
+fn wait_for_the_others() {
+    use std::cell::RefCell;
+    use std::sync::{Mutex, MutexGuard, PoisonError};
+    static RUNNING: Mutex<()> = Mutex::new(());
+    // Every test has a thread of its own and gives the turn back with it.
+    thread_local!(static TURN: RefCell<Option<MutexGuard<'static, ()>>> = const { RefCell::new(None) });
+    TURN.with_borrow_mut(|turn| {
+        turn.get_or_insert_with(|| RUNNING.lock().unwrap_or_else(PoisonError::into_inner));
+    });
+}
+
 fn target() -> Target {
+    wait_for_the_others();
     // Another server than DBDock's, such as one version of a test matrix:
     // SONDASQL_TEST_PORT and, for what needs an administrator,
     // SONDASQL_TEST_ADMIN_PASSWORD (user, password and database are
