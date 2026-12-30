@@ -209,8 +209,8 @@ export function QueryTab({ id }: { id: string }) {
     // Labels of the toolbar show by the width of the tab, not the window:
     // the side panel takes its part.
     <div className="@container flex h-full flex-col">
-      {/* Run, cancel, database, history. What does not fit scrolls. */}
-      <div className="flex h-10 shrink-0 items-center gap-1 overflow-x-auto border-b px-2 [scrollbar-width:none]">
+      {/* Run, cancel, database, history. What does not fit goes to a second line. */}
+      <div data-toolbar className="flex min-h-10 shrink-0 flex-wrap items-center gap-1 border-b px-2 py-1">
         <ToolButton label={withKeys(t("query.run_all"), keys("query.run_all"))} disabled={running} onClick={() => run("all")} primary>
           <Play className="size-3.5" />
           {t("query.run_all")}
@@ -283,7 +283,7 @@ export function QueryTab({ id }: { id: string }) {
           <Save className="size-3.5" />
         </ToolButton>
         {/* The status bar names the session too: here only where there is room. */}
-        <span className="ml-auto hidden truncate pl-2 text-xs text-muted-foreground @4xl:inline">{connection?.session.name}</span>
+        <span className="hidden min-w-0 flex-1 truncate pl-2 text-right text-xs text-muted-foreground @4xl:inline">{connection?.session.name}</span>
       </div>
 
       <ResizablePanelGroup orientation="vertical" className="min-h-0 flex-1">

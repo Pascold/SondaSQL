@@ -222,7 +222,7 @@ function Toolbar(props: {
   };
 
   return (
-    <div className="flex h-10 shrink-0 items-center gap-2 overflow-x-auto border-b px-2 [scrollbar-width:none]">
+    <div className="flex min-h-10 shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b px-2 py-1">
       <div className="flex flex-1 items-center gap-1.5" title={lockedHint}>
         <span className="font-mono text-xs font-semibold text-muted-foreground">WHERE</span>
         <div className="relative max-w-xl min-w-32 flex-1">
@@ -362,7 +362,7 @@ export function EditBar({ tab, view, selectedRows }: { tab: string; view: DataSt
   const changes = view.edits.changes;
   return (
     <div className="flex shrink-0 flex-col border-b">
-      <div className="flex h-9 items-center gap-1.5 overflow-x-auto px-2 [scrollbar-width:none]">
+      <div className="flex min-h-9 flex-wrap items-center gap-1.5 px-2 py-1">
         <Button
           size="sm"
           variant="ghost"
