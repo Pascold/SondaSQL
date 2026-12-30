@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+The rows of two tables are compared, a CSV or Excel file becomes a new
+table, and several tables go into one Excel file.
+
+### Added
+
+- **Compare data** (a right click on a table): which rows another table of
+  the same type of database does not have, has with other values or has
+  too many, such as a test and a production server. Rows are matched by
+  the primary key, columns can be left out, and the `INSERT`, `UPDATE`
+  and, if wanted, `DELETE` statements that make the other table the same
+  are there to copy, open in a query tab or save as a file. Nothing runs
+  by itself.
+- **New table from a CSV or Excel file**: drop the file on the window or
+  on a database, or use the *New* menu of a database. SondaSQL reads the
+  file and proposes a name, columns, types and a primary key to correct.
+  If the import stops, the table is not kept.
+- **Files dropped on a table of the tree** are imported into that table,
+  also of another connection than the one in sight. The row under the
+  cursor is marked, closed databases open while the file rests on them,
+  and long lists scroll.
+- **Export of several tables to one Excel file**, each table and view in a
+  sheet of its own, in the window that exports a database.
+
+### Fixed
+
+- **Import of CSV and Excel files:** the preview of a file with many
+  columns stays inside the window, and choosing another table keeps the
+  format that was set.
+
 ## [0.5.1] - 2026-12-30
 
 The relations of a database are shown as a diagram, Excel files go into

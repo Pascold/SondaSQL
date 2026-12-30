@@ -158,6 +158,11 @@ and run it.
 - **Compare structure** (a right click on a table or a database): the
   statements that make a table or a whole database of the same type, on
   any open connection, look like this one, to copy or open in a query tab.
+- **Compare data** (a right click on a table): the rows that a table on
+  any open connection of the same type lacks, has with other values or has
+  too many, matched by the primary key, and the `INSERT`, `UPDATE` and
+  `DELETE` statements that make it the same, to copy, open in a query tab
+  or save as a file.
 - **Relation diagram** (a right click on a database or a table): the tables
   and the foreign keys between them, to move around, search and save as a
   PNG picture or an SVG drawing.
@@ -198,7 +203,8 @@ and run it.
 - **Database export**: a right click on a database in the tree exports its
   tables and views, with procedures, functions and triggers, as an SQL script:
   structure, data or both. A right click on a table exports the whole
-  table as SQL, CSV or Excel. Large tables are read in chunks, with progress and
+  table as SQL, CSV or Excel; several tables go into one Excel file, each in
+  a sheet of its own. Large tables are read in chunks, with progress and
   cancel. The file shows the database as it was when the export began, also
   when others work in it (not for MyISAM tables). Exports of PostgreSQL
   can have the privileges too.
@@ -225,8 +231,12 @@ and run it.
   table can stop the import, be skipped or replace the old ones. Rows with
   too few or too many fields are pointed out. Of an Excel file (`.xlsx`,
   `.xlsm`) you choose the sheet; dates, times and the results of formulas
-  arrive as such. Files dropped on the window open there too;
+  arrive as such. Files dropped on the window open there too, and those
+  dropped on a table in the tree go into that table;
   while they are dragged over it, the window says what will happen.
+- **New table from a CSV or Excel file** (*New* in the menu of a database,
+  or a file dropped on it): the names and types of the columns and the
+  primary key are found in the file, to correct before the import.
 - **Query history** (Ctrl+H): every statement run, with session, database
   and time, searchable; a click puts it back into the editor.
 - **Name completion** (Ctrl+Space, or a dot after a table name or alias):
@@ -574,6 +584,7 @@ too. See [CONTRIBUTING.md](CONTRIBUTING.md).
       by its name
 - [x] Relation diagram
 - [x] Import of Excel files
+- [x] Comparing the rows of tables, new tables from CSV and Excel files
 
 Later: MS SQL Server, Firebird / InterBase, MongoDB,
 Redis.

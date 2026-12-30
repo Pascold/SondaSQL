@@ -156,6 +156,11 @@ oglądasz jej dane albo piszesz SQL i go uruchamiasz.
   po których tabela albo cała baza tego samego typu, na dowolnym otwartym
   połączeniu, wygląda jak ta, do skopiowania albo otwarcia w karcie
   zapytania.
+- **Porównanie danych** (prawy klik na tabeli): wiersze, których tabela na
+  dowolnym otwartym połączeniu tego samego typu nie ma, ma z innymi
+  wartościami albo ma za dużo, łączone po kluczu głównym, oraz polecenia
+  `INSERT`, `UPDATE` i `DELETE`, po których będzie taka sama, do
+  skopiowania, otwarcia w karcie zapytania albo zapisania do pliku.
 - **Diagram relacji** (prawy klik na bazie albo tabeli): tabele i klucze
   obce między nimi, do przesuwania, przeszukiwania i zapisania jako obraz
   PNG albo rysunek SVG.
@@ -198,7 +203,8 @@ oglądasz jej dane albo piszesz SQL i go uruchamiasz.
 - **Eksport bazy**: prawy klik na bazie w drzewie eksportuje jej tabele i
   widoki, z procedurami, funkcjami i wyzwalaczami, jako skrypt SQL: strukturę, dane albo
   jedno i drugie. Prawy klik na tabeli eksportuje całą tabelę jako SQL,
-  CSV albo plik Excela. Duże tabele są czytane porcjami, z postępem i możliwością anulowania.
+  CSV albo plik Excela; kilka tabel trafia do jednego pliku Excela, każda
+  do własnego arkusza. Duże tabele są czytane porcjami, z postępem i możliwością anulowania.
   Plik pokazuje bazę z chwili rozpoczęcia eksportu, także gdy inni w niej
   pracują (nie dotyczy tabel MyISAM). Eksport z PostgreSQL może objąć też
   uprawnienia.
@@ -227,7 +233,11 @@ oglądasz jej dane albo piszesz SQL i go uruchamiasz.
   Wiersze ze zbyt małą lub zbyt dużą liczbą pól są wskazywane. W pliku
   Excela (`.xlsx`, `.xlsm`) wybierasz arkusz; daty, godziny i wyniki
   formuł wchodzą jako takie. Pliki upuszczone na okno też się tam
-  otwierają, a podczas przeciągania okno mówi, co się stanie.
+  otwierają, a upuszczone na tabelę w drzewie trafiają do tej tabeli;
+  podczas przeciągania okno mówi, co się stanie.
+- **Nowa tabela z pliku CSV lub Excel** (*Nowy* w menu bazy albo plik
+  upuszczony na bazę): nazwy i typy kolumn oraz klucz główny są
+  odczytane z pliku, do poprawienia przed importem.
 - **Historia zapytań** (Ctrl+H): każde wykonane zapytanie, z sesją, bazą i
   czasem, z wyszukiwaniem; kliknięcie wstawia je z powrotem do edytora.
 - **Podpowiadanie nazw** (Ctrl+Spacja albo kropka po nazwie lub aliasie tabeli):
@@ -576,6 +586,7 @@ działają. Zobacz [CONTRIBUTING.md](CONTRIBUTING.md).
       obiektu po nazwie
 - [x] Diagram relacji
 - [x] Import plików Excela
+- [x] Porównywanie wierszy tabel, nowe tabele z plików CSV i Excel
 
 Później: MS SQL Server, Firebird / InterBase, MongoDB,
 Redis.
