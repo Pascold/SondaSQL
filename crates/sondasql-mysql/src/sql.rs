@@ -148,6 +148,56 @@ impl Dialect for MySqlDialect {
         ))
     }
 
+    fn code_with_collations(&self, database: &str) -> Vec<String> {
+        let database = self.literal(&Value::Text(database.to_owned()));
+        let code = |name: &str, code: &str, routine: u8, table: &str, schema: &str| {
+            format!(
+                "SELECT {name}, {code}, {routine} FROM information_schema.{table} \
+                 WHERE {schema} = {database} AND {code} LIKE '%collate%'"
+            )
+        };
+        vec![
+            code("TABLE_NAME", "VIEW_DEFINITION", 0, "VIEWS", "TABLE_SCHEMA"),
+            code(
+                "TABLE_NAME",
+                "GENERATION_EXPRESSION",
+                0,
+                "COLUMNS",
+                "TABLE_SCHEMA",
+            ),
+            code(
+                "t.TABLE_NAME",
+                "c.CHECK_CLAUSE",
+                0,
+                "CHECK_CONSTRAINTS c JOIN information_schema.TABLE_CONSTRAINTS t \
+                 ON t.CONSTRAINT_SCHEMA = c.CONSTRAINT_SCHEMA \
+                 AND t.CONSTRAINT_NAME = c.CONSTRAINT_NAME AND t.CONSTRAINT_TYPE = 'CHECK'",
+                "c.CONSTRAINT_SCHEMA",
+            ),
+            code(
+                "ROUTINE_NAME",
+                "ROUTINE_DEFINITION",
+                1,
+                "ROUTINES",
+                "ROUTINE_SCHEMA",
+            ),
+            code(
+                "TRIGGER_NAME",
+                "ACTION_STATEMENT",
+                1,
+                "TRIGGERS",
+                "TRIGGER_SCHEMA",
+            ),
+            code(
+                "EVENT_NAME",
+                "EVENT_DEFINITION",
+                1,
+                "EVENTS",
+                "EVENT_SCHEMA",
+            ),
+        ]
+    }
+
     fn collation_probe(&self, collation: &str) -> String {
         // The name begins with its character set.
         let charset = collation.split('_').next().unwrap_or(collation);

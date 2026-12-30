@@ -4409,6 +4409,14 @@ async fn mariadb_copies_unknown_collations() {
              RETURNS VARCHAR(9) CHARSET utf8mb4 COLLATE utf8mb4_uca1400_ai_ci DETERMINISTIC \
              RETURN t"
                 .into(),
+            // Collations that only the code of a view, a column or a
+            // procedure names.
+            "CREATE VIEW seen AS SELECT note COLLATE utf8mb4_uca1400_german2_ai_ci AS n FROM words"
+                .into(),
+            "CREATE TABLE made (a VARCHAR(9) COLLATE utf8mb4_bin, \
+             b INT AS (a COLLATE utf8mb4_uca1400_czech_ai_ci = 'x'))"
+                .into(),
+            "CREATE PROCEDURE say() SELECT 'x' COLLATE 'utf8mb4_uca1400_swedish_ai_ci' AS s".into(),
         ],
     )
     .await;
@@ -4436,15 +4444,28 @@ async fn mariadb_copies_unknown_collations() {
         Err(CopyError::Collations(changes)) => changes,
         other => panic!("{other:?}"),
     };
-    assert_eq!(changes.len(), 2, "{changes:?}");
-    assert_eq!(changes[0].from, "utf8mb4_uca1400_ai_ci");
-    assert_eq!(changes[0].objects, ["same", "words"]);
+    let users: Vec<_> = changes
+        .iter()
+        .map(|c| (c.from.as_str(), c.objects.join(" ")))
+        .collect();
+    assert_eq!(
+        users,
+        [
+            ("utf8mb4_uca1400_ai_ci", "made same some words".to_owned()),
+            ("utf8mb4_uca1400_czech_ai_ci", "made".to_owned()),
+            ("utf8mb4_uca1400_german2_ai_ci", "seen".to_owned()),
+            ("utf8mb4_uca1400_polish_as_cs", "some words".to_owned()),
+            ("utf8mb4_uca1400_swedish_ai_ci", "say".to_owned()),
+        ]
+    );
     let there = to.list_objects("sondasql_collations").await.unwrap();
     assert!(there.is_empty(), "nothing is written before a yes");
     job.collations = changes.into_iter().map(|c| (c.from, c.to)).collect();
     println!("{:?}", job.collations);
     let done = copy(job).await.unwrap_or_else(|e| panic!("{e:?}"));
-    assert_eq!((done.objects, done.rows), (3, 3), "{:?}", done.issues);
+    assert_eq!((done.objects, done.rows), (6, 3), "{:?}", done.issues);
+    let said = rows_of(to.as_mut(), "CALL sondasql_collations.say()").await;
+    assert!(format!("{said:?}").contains("Text(\"x\")"), "{said:?}");
     let rows = "SELECT HEX(w), note, (SELECT COUNT(*) FROM sondasql_collations.some) \
                 FROM sondasql_collations.words ORDER BY HEX(w)";
     assert_eq!(

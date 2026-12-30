@@ -200,6 +200,29 @@ async fn has_collation(
     }
 }
 
+/// The first two columns of the rows about what `job` copies: a name, and 1
+/// in the third column for what is copied with the routines.
+fn copied_rows(answer: &[QueryOutcome], job: &CopyJob, names: &[String]) -> Vec<(String, String)> {
+    let Some(QueryOutcome::Rows { rows, .. }) = answer.first() else {
+        return Vec::new();
+    };
+    rows.rows
+        .iter()
+        .filter_map(|row| match row.as_slice() {
+            [name, value, routine, ..] => {
+                let name = name.to_text();
+                let copied = if routine.to_text() == "1" {
+                    job.routines
+                } else {
+                    names.contains(&name)
+                };
+                copied.then(|| (name, value.to_text()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 /// Refuses tables with a collation that the target does not have, as an
 /// older server may, unless `job` says what to use instead: their
 /// `CREATE TABLE` would fail after the old table was dropped.
@@ -213,25 +236,33 @@ async fn known_collations(
     let Some(query) = dialect.collations_used(&job.database) else {
         return Ok(());
     };
-    let answer = source.execute(&query, usize::MAX).await?;
     let mut used: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    if let Some(QueryOutcome::Rows { rows, .. }) = answer.first() {
-        for row in &rows.rows {
-            if let [name, collation, routine, ..] = row.as_slice() {
-                let name = name.to_text();
-                let copied = if routine.to_text() == "1" {
-                    job.routines
-                } else {
-                    names.contains(&name)
-                };
-                let users = used.entry(collation.to_text()).or_default();
-                if copied && !users.contains(&name) {
-                    users.push(name);
-                }
+    let mut add = |collation: String, name: &str| {
+        let users = used.entry(collation).or_default();
+        if !users.iter().any(|user| user == name) {
+            users.push(name.to_owned());
+        }
+    };
+    let answer = source.execute(&query, usize::MAX).await?;
+    for (name, collation) in copied_rows(&answer, job, names) {
+        add(collation, &name);
+    }
+    for query in dialect.code_with_collations(&job.database) {
+        let answer = match source.execute(&query, usize::MAX).await {
+            Ok(answer) => answer,
+            // Such as an older server without check constraints.
+            Err(Error::Server { message, .. }) => {
+                tracing::debug!("looking for collations failed: {message}");
+                continue;
+            }
+            Err(error) => return Err(error.into()),
+        };
+        for (name, code) in copied_rows(&answer, job, names) {
+            for collation in dump::collations_in(&code, dialect.syntax()) {
+                add(collation, &name);
             }
         }
     }
-    used.retain(|_, users| !users.is_empty());
     let mut changes = Vec::new();
     for (from, mut objects) in used {
         objects.sort_unstable();

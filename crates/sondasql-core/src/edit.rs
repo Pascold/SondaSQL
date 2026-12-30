@@ -138,6 +138,13 @@ USE {name};
         None
     }
 
+    /// Queries for the code in `database` that can name a collation, such as
+    /// that of views, as rows of name, code, and 1 for what is copied with
+    /// the routines. An older server may not know each of them.
+    fn code_with_collations(&self, _database: &str) -> Vec<String> {
+        Vec::new()
+    }
+
     /// A query that fails on a server without this collation.
     fn collation_probe(&self, _collation: &str) -> String {
         String::new()

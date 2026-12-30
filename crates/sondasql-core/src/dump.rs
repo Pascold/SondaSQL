@@ -310,14 +310,57 @@ fn with_collations(
         return create;
     }
     let mut changed = String::with_capacity(create.len());
+    let mut named = false;
     for token in tokenize_with(&create, syntax) {
         let text = &create[token.start..token.end];
-        let other = (token.kind == TokenKind::Identifier)
-            .then(|| collations.iter().find(|c| c.0.eq_ignore_ascii_case(text)))
-            .flatten();
+        // With quotes it is a collation only after COLLATE.
+        let name = match token.kind {
+            TokenKind::Identifier => text,
+            TokenKind::QuotedIdentifier | TokenKind::String if named => unquoted(text),
+            _ => "",
+        };
+        let other = collations.iter().find(|c| c.0.eq_ignore_ascii_case(name));
         changed.push_str(other.map_or(text, |(_, to)| to));
+        named = collation_follows(named, token.kind, text);
     }
     changed
+}
+
+fn unquoted(name: &str) -> &str {
+    name.get(1..name.len().saturating_sub(1)).unwrap_or(name)
+}
+
+/// True if after this token, or still after it, comes the name of a
+/// collation: `COLLATE x` and `COLLATE = x`.
+fn collation_follows(now: bool, kind: crate::sql::tokens::TokenKind, text: &str) -> bool {
+    use crate::sql::tokens::TokenKind;
+    match kind {
+        TokenKind::Whitespace | TokenKind::Comment => now,
+        TokenKind::Operator => now && text == "=",
+        TokenKind::Keyword | TokenKind::Identifier => text.eq_ignore_ascii_case("collate"),
+        _ => false,
+    }
+}
+
+/// The collations that `code` names after `COLLATE`, in lower case.
+pub(crate) fn collations_in(code: &str, syntax: SqlSyntax) -> BTreeSet<String> {
+    use crate::sql::tokens::{tokenize_with, TokenKind};
+    let mut found = BTreeSet::new();
+    let mut named = false;
+    for token in tokenize_with(code, syntax) {
+        let text = &code[token.start..token.end];
+        if named {
+            match token.kind {
+                TokenKind::Identifier => found.insert(text.to_lowercase()),
+                TokenKind::QuotedIdentifier | TokenKind::String => {
+                    found.insert(unquoted(text).to_lowercase())
+                }
+                _ => false,
+            };
+        }
+        named = collation_follows(named, token.kind, text);
+    }
+    found
 }
 
 /// The names in `sql`, without their quotes.
@@ -1170,6 +1213,27 @@ mod tests {
         assert_eq!(queries[0].key, ["id"]);
         assert!(queries.iter().any(|q| q.table == "b" && q.key.is_empty()));
         assert_eq!(progress.last().unwrap().rows, 2500);
+    }
+
+    #[test]
+    fn collations_named_in_code() {
+        let code = "select `a` collate utf8mb4_X_ci, 'collate no_ci' /* collate no_ci */ \
+                    from t where collate_a = 1 and b COLLATE `y_ci` = c Collate /**/ 'z_ci' \
+                    -- collate = no_ci\n and d collate = w_ci";
+        let found = collations_in(code, SqlSyntax::MySql);
+        assert_eq!(
+            found.iter().map(String::as_str).collect::<Vec<_>>(),
+            ["utf8mb4_x_ci", "w_ci", "y_ci", "z_ci"]
+        );
+        let others = BTreeMap::from([("y_ci".to_owned(), "v_ci".to_owned())]);
+        assert_eq!(
+            with_collations(
+                "a COLLATE `y_ci`, 'y_ci', `y_ci`".into(),
+                &others,
+                SqlSyntax::MySql
+            ),
+            "a COLLATE v_ci, 'y_ci', `y_ci`"
+        );
     }
 
     #[test]
