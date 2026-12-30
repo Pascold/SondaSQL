@@ -2,11 +2,17 @@
 
 use std::sync::atomic::AtomicBool;
 
-use sondasql_core::design::{ColumnDesign, DefaultValue};
+use sondasql_core::csv_import::{self, CsvFormat, CsvImport, Encoding, InsertMode};
+use sondasql_core::data_compare::{self, CompareJob, DataComparison, RowChange};
+use sondasql_core::design::{
+    ColumnDesign, DefaultValue, IndexColumn, IndexDesign, IndexKind, TableDesign,
+};
+use sondasql_core::dump::{self, ExportJob};
 use sondasql_core::edit::{statement, RowEdit};
 use sondasql_core::sql::split::split_with;
 use sondasql_core::sql::templates::Operation;
 use sondasql_core::sql::SqlSyntax;
+use sondasql_core::table_guess::{self, GuessOptions};
 use sondasql_core::{
     ConnectParams, Connection, Driver, ObjectKind, PageQuery, QueryOutcome, SortOrder, Value,
 };
@@ -594,7 +600,6 @@ async fn dumps_come_back_and_csv_files_go_in() {
         );
     }
 
-    use sondasql_core::csv_import::{self, CsvFormat, CsvImport, Encoding, InsertMode};
     let csv = b"name;born\r\n\"Kowalski; Jan\";1970-01-01\r\nAla;\r\nEwa\r\n".to_vec();
     let total = csv.len() as u64;
     let plan = CsvImport {
@@ -1262,4 +1267,237 @@ async fn tables_are_copied_to_another_file() {
     .await;
     assert_eq!(cancelled.unwrap_err(), CopyError::Cancelled);
     assert_eq!(rows(target.as_mut(), all).await.len(), 3);
+}
+
+/// Compares `table` of `from` with that of `to`; the script of the file
+/// must be the one handed over.
+async fn compared(
+    from: &mut dyn Connection,
+    to: &mut dyn Connection,
+    job: &CompareJob,
+) -> Result<DataComparison, String> {
+    let mut file = Vec::new();
+    let result = data_compare::run(
+        from,
+        to,
+        SqliteDriver.dialect(),
+        job,
+        Some(&mut file),
+        &mut |_| {},
+        &AtomicBool::new(false),
+    )
+    .await?;
+    if result.complete {
+        assert_eq!(result.script, String::from_utf8(file).unwrap());
+    }
+    Ok(result)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rows_of_two_tables_are_compared() {
+    let (one, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (mut a, mut b) = (open(&one).await, open(&two).await);
+    let table = "CREATE TABLE stock (shop TEXT, item INTEGER, amount NUMERIC, note TEXT, seen TEXT, {} TEXT, PRIMARY KEY (shop, item));
+        WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2500)
+        INSERT INTO stock (shop, item, amount, note, seen) SELECT 'it''s', i, i * 0.5, 'n' || i, 'now' FROM n;";
+    run_script(a.as_mut(), &table.replace("{}", "extra_here")).await;
+    run_script(b.as_mut(), &table.replace("{}", "extra_there")).await;
+    run_script(
+        a.as_mut(),
+        "UPDATE stock SET amount = 7, note = NULL WHERE item = 1200;
+         UPDATE stock SET seen = 'later' WHERE item <= 1200;
+         INSERT INTO stock (shop, item, note) VALUES ('new', 1, 'a;b'), ('a', -5, NULL);",
+    )
+    .await;
+    run_script(
+        b.as_mut(),
+        "INSERT INTO stock (shop, item, note) VALUES ('old', 1, 'x');
+         DELETE FROM stock WHERE item = 2400;",
+    )
+    .await;
+    let mut job = CompareJob {
+        database: "main".into(),
+        table: "stock".into(),
+        to_database: "main".into(),
+        to_table: "stock".into(),
+        ignore: vec!["seen".into()],
+        delete_extra: false,
+    };
+    let result = compared(a.as_mut(), b.as_mut(), &job).await.unwrap();
+    assert_eq!(
+        (result.added, result.changed, result.removed, result.same),
+        (3, 1, 1, 2498)
+    );
+    assert_eq!(result.key, ["shop", "item"]);
+    assert_eq!(
+        (result.only_here, result.only_there),
+        (
+            vec!["extra_here".to_owned()],
+            vec!["extra_there".to_owned()]
+        )
+    );
+    let counts: Vec<(&str, u64)> = result
+        .columns
+        .iter()
+        .map(|c| (c.name.as_str(), c.rows))
+        .collect();
+    assert_eq!(counts, [("amount", 1), ("note", 1), ("seen", 1200)]);
+    assert_eq!(result.statements, 4);
+    assert!(
+        result.complete && !result.script.contains("DELETE"),
+        "{}",
+        result.script
+    );
+    let kinds: Vec<RowChange> = result.rows.iter().map(|r| r.change).collect();
+    assert_eq!(kinds.iter().filter(|k| **k == RowChange::Added).count(), 3);
+    let changed = result
+        .rows
+        .iter()
+        .find(|r| r.change == RowChange::Changed)
+        .unwrap();
+    assert_eq!(changed.key, ["it's", "1200"]);
+    assert_eq!(changed.cells.len(), 2);
+    assert_eq!(
+        (changed.cells[1].from.as_deref(), &changed.cells[1].to),
+        (Some("n1200"), &None)
+    );
+
+    // With everything, the script makes the tables equal.
+    job.ignore.clear();
+    job.delete_extra = true;
+    let result = compared(a.as_mut(), b.as_mut(), &job).await.unwrap();
+    assert_eq!((result.changed, result.statements), (1200, 1204));
+    run_script(b.as_mut(), &result.script).await;
+    let result = compared(a.as_mut(), b.as_mut(), &job).await.unwrap();
+    assert_eq!((result.same, result.statements), (2502, 0));
+    assert_eq!((result.script.as_str(), result.complete), ("", true));
+
+    run_script(
+        a.as_mut(),
+        "CREATE TABLE plain (n); CREATE TABLE odd (item INTEGER PRIMARY KEY);",
+    )
+    .await;
+    job.table = "plain".into();
+    let error = compared(a.as_mut(), b.as_mut(), &job).await.unwrap_err();
+    assert_eq!(error, "the table plain has no primary key");
+    job.table = "odd".into();
+    let error = compared(a.as_mut(), b.as_mut(), &job).await.unwrap_err();
+    assert_eq!(error, "the primary keys differ: item and shop, item");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_becomes_a_new_table() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = open(&dir).await;
+    let dialect = SqliteDriver.dialect();
+    let path = dir.path().join("people.csv");
+    std::fs::write(&path, "id,name,born\n1,Ewa,2024-01-31\n2,Jan,\n").unwrap();
+    let options = GuessOptions {
+        format: CsvFormat::default(),
+        columns: 3,
+        empty_as_null: true,
+        null_text: String::new(),
+    };
+    let guessed = table_guess::guess(&path, dialect, &options).unwrap();
+    assert_eq!(guessed.key, Some(0));
+    let mut design = TableDesign {
+        name: "people".into(),
+        columns: guessed.columns,
+        ..TableDesign::default()
+    };
+    design.columns[0].nullable = false;
+    design.indexes.push(IndexDesign {
+        kind: IndexKind::Primary,
+        columns: vec![IndexColumn {
+            name: "id".into(),
+            ..IndexColumn::default()
+        }],
+        ..IndexDesign::default()
+    });
+    let mut plan = CsvImport {
+        format: CsvFormat::default(),
+        database: "main".into(),
+        table: "people".into(),
+        columns: ["id", "name", "born"].map(|n| Some(n.into())).to_vec(),
+        empty_as_null: true,
+        null_text: String::new(),
+        mode: InsertMode::Insert,
+        stop_on_error: true,
+        create: dialect.table_statements("main", None, &design),
+    };
+    async fn load(c: &mut dyn Connection, path: &std::path::Path, plan: &CsvImport) -> bool {
+        csv_import::run_file(
+            c,
+            SqliteDriver.dialect(),
+            path,
+            sondasql_core::import::Source::open(path).unwrap(),
+            plan,
+            &mut |_| {},
+            &AtomicBool::new(false),
+        )
+        .await
+        .is_ok()
+    }
+    assert!(load(c.as_mut(), &path, &plan).await);
+    let found = rows(c.as_mut(), "SELECT * FROM people ORDER BY id").await;
+    assert_eq!(
+        found[0],
+        [
+            Value::Int(1),
+            Value::Text("Ewa".into()),
+            Value::Text("2024-01-31".into())
+        ]
+    );
+    assert_eq!(found[1][2], Value::Null);
+    // A table that was there is left alone.
+    assert!(!load(c.as_mut(), &path, &plan).await);
+    assert_eq!(rows(c.as_mut(), "SELECT * FROM people").await.len(), 2);
+    // One made for a file that does not go in is not.
+    std::fs::write(&path, "id,name,born\n1,Ewa,\n1,Jan,\n").unwrap();
+    run_script(c.as_mut(), "DROP TABLE people").await;
+    assert!(!load(c.as_mut(), &path, &plan).await);
+    let left = "SELECT name FROM sqlite_schema WHERE name = 'people'";
+    assert!(rows(c.as_mut(), left).await.is_empty());
+    // Rows that fail may also be left out.
+    plan.stop_on_error = false;
+    assert!(load(c.as_mut(), &path, &plan).await);
+    assert_eq!(rows(c.as_mut(), left).await.len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tables_go_into_one_workbook() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = open(&dir).await;
+    run_script(c.as_mut(), SCHEMA).await;
+    run_script(
+        c.as_mut(),
+        "CREATE TABLE empty (id INTEGER PRIMARY KEY, n TEXT)",
+    )
+    .await;
+    let path = dir.path().join("all.xlsx");
+    let mut file = std::fs::File::create(&path).unwrap();
+    let summary = dump::run(
+        c.as_mut(),
+        SqliteDriver.dialect(),
+        &ExportJob::Xlsx {
+            database: "main".into(),
+            tables: ["customers", "empty", "big_orders"]
+                .map(String::from)
+                .to_vec(),
+        },
+        &mut file,
+        &mut |_| {},
+        &AtomicBool::new(false),
+    )
+    .await
+    .unwrap();
+    assert_eq!((summary.objects, summary.rows), (3, 5));
+    for (sheet, header) in [("customers", 3), ("empty", 2), ("big_orders", 5)] {
+        let format = CsvFormat {
+            sheet: Some(sheet.into()),
+            ..CsvFormat::default()
+        };
+        let seen = csv_import::preview(&path, Some(format), Encoding::Utf8).unwrap();
+        assert_eq!(seen.header.unwrap().len(), header, "{sheet}");
+    }
 }

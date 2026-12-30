@@ -3069,3 +3069,210 @@ async fn excel_goes_out_and_in() {
     assert_eq!(rows(c.as_mut(), &all("excel_in")).await, out.rows);
     run_script(c.as_mut(), &format!("DROP SCHEMA {name} CASCADE")).await;
 }
+
+/// The script of a comparison makes the second table hold what the first
+/// one does, whatever the types of the columns, and its counters go on.
+#[tokio::test]
+#[ignore = "needs the DBDock PostgreSQL database"]
+async fn rows_are_compared() {
+    use sondasql_core::data_compare::{self, CompareJob};
+
+    let (target, mut from) = connect().await;
+    let (_, mut to) = connect().await;
+    let (one, two) = ("sondasql_rows_a", "sondasql_rows_b");
+    let table = "CREATE TYPE mood AS ENUM ('sad', 'happy');
+        CREATE TABLE things (id int GENERATED ALWAYS AS IDENTITY, code text, price numeric(12,4), free numeric,
+          part double precision, small real, born date, at timestamp, seen timestamptz, took interval, yes boolean,
+          uid uuid, doc jsonb, list int[], data bytea, feeling mood, number serial,
+          twice int GENERATED ALWAYS AS (length(code)) STORED, PRIMARY KEY (id, code));";
+    let row = |id: i32, code: &str, price: &str, seen: &str| {
+        format!(
+            "INSERT INTO things (id, code, price, free, part, small, born, at, seen, took, yes, uid, doc, list, data, feeling)
+             OVERRIDING SYSTEM VALUE VALUES ({id}, '{code}', {price}, {price}, 0.1::float8 + 0.2::float8, 0.3, '2024-02-29',
+             '2024-02-29 13:05:09.25', '{seen}', '1 day 26:05:09', true, '00000000-0000-0000-0000-00000000000{id}',
+             '{{\"a\": [1, \"it''s\"]}}', '{{1,NULL,3}}', '\\x00ff27', 'happy');"
+        )
+    };
+    let rows_a = [
+        row(1, "same", "1.5", "2024-07-01 10:00:00+00"),
+        row(2, "it''s", "2", "2024-07-01 10:00:00+00"),
+        row(3, "Case", "3", "2024-07-01 10:00:00+00"),
+        row(9, "new", "-0.0001", "infinity"),
+    ];
+    let rows_b = [
+        row(1, "same", "1.50", "2024-07-01 12:00:00+02"),
+        row(2, "it''s", "2.5", "2024-07-01 10:00:00+00"),
+        row(3, "case", "3", "2024-07-01 10:00:00+00"),
+    ];
+    schema(from.as_mut(), one, &format!("{table}{}", rows_a.concat())).await;
+    schema(from.as_mut(), two, &format!("{table}{}", rows_b.concat())).await;
+    let job = CompareJob {
+        database: namespace(&target.database, one),
+        table: "things".into(),
+        to_database: namespace(&target.database, two),
+        to_table: "things".into(),
+        ignore: Vec::new(),
+        delete_extra: true,
+    };
+    let dialect = PostgresDriver.dialect();
+    let none = AtomicBool::new(false);
+    let result = data_compare::run(
+        from.as_mut(),
+        to.as_mut(),
+        dialect,
+        &job,
+        None,
+        &mut |_| {},
+        &none,
+    )
+    .await;
+    let result = result.unwrap();
+    // Keys that differ in capitals are two rows here.
+    assert_eq!(
+        (result.added, result.changed, result.removed, result.same),
+        (2, 1, 1, 1),
+        "{:?}\n{}",
+        result.rows,
+        result.script
+    );
+    let (_, mut away) = connect().await;
+    run_script(away.as_mut(), "SET TimeZone TO 'Asia/Tokyo'").await;
+    run_script(away.as_mut(), &result.script).await;
+    let result = data_compare::run(
+        from.as_mut(),
+        to.as_mut(),
+        dialect,
+        &job,
+        None,
+        &mut |_| {},
+        &none,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        (result.same, result.statements),
+        (4, 0),
+        "{:?}",
+        result.rows
+    );
+    // `1.50` was left as it is: it is the same number.
+    let trim = format!("UPDATE {two}.things SET free = trim_scale(free)");
+    run_script(from.as_mut(), &trim).await;
+    let all = |name: &str| format!("SELECT * FROM {name}.things ORDER BY id");
+    let (a, b) = (
+        rows(from.as_mut(), &all(one)).await,
+        rows(from.as_mut(), &all(two)).await,
+    );
+    assert_eq!(a, b);
+    // The next row gets a number of its own.
+    let next = format!("INSERT INTO {two}.things (code) VALUES ('next') RETURNING id, number");
+    let found = rows(away.as_mut(), &next).await;
+    assert_eq!((int(&found[0][0]), int(&found[0][1])), (10, 5));
+    run_script(
+        from.as_mut(),
+        &format!("DROP SCHEMA {one} CASCADE; DROP SCHEMA {two} CASCADE"),
+    )
+    .await;
+}
+
+/// The types found in a file take all its rows.
+#[tokio::test]
+#[ignore = "needs the DBDock PostgreSQL database"]
+async fn a_file_becomes_a_table() {
+    use sondasql_core::csv_import::{self, CsvFormat, CsvImport, InsertMode};
+    use sondasql_core::design::{ColumnDesign, IndexColumn, IndexDesign, IndexKind, TableDesign};
+    use sondasql_core::table_guess::{self, GuessOptions};
+
+    let (target, mut c) = connect().await;
+    let name = "sondasql_file";
+    schema(c.as_mut(), name, "SELECT 1").await;
+    let database = namespace(&target.database, name);
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("people.csv");
+    std::fs::write(
+        &path,
+        "nr,big,price,part,born,at,took,name,nothing\n\
+         1,3000000000,1.25,1e10,2024-02-29,2024-02-29 10:00:00.250,10:30,Żółć 😀,\n\
+         1,-1,12345,0.5,1999-12-31,1999-12-31,23:59:59.5,x,\n",
+    )
+    .unwrap();
+    let options = GuessOptions {
+        format: CsvFormat::default(),
+        columns: 9,
+        empty_as_null: true,
+        null_text: String::new(),
+    };
+    let dialect = PostgresDriver.dialect();
+    let guessed = table_guess::guess(&path, dialect, &options).unwrap();
+    let id = ColumnDesign {
+        name: "id".into(),
+        data_type: "integer".into(),
+        auto_increment: true,
+        ..ColumnDesign::default()
+    };
+    let mut design = TableDesign {
+        name: "From File".into(),
+        columns: std::iter::once(id).chain(guessed.columns.clone()).collect(),
+        indexes: vec![IndexDesign {
+            kind: IndexKind::Primary,
+            columns: vec![IndexColumn {
+                name: "id".into(),
+                ..IndexColumn::default()
+            }],
+            ..IndexDesign::default()
+        }],
+        ..TableDesign::default()
+    };
+    let none = AtomicBool::new(false);
+    for fits in [true, false] {
+        if !fits {
+            run_script(c.as_mut(), &format!("DROP TABLE {name}.\"From File\"")).await;
+            design.columns[2].data_type = "smallint".into();
+        }
+        let plan = CsvImport {
+            format: CsvFormat::default(),
+            database: database.clone(),
+            table: "From File".into(),
+            columns: guessed
+                .columns
+                .iter()
+                .map(|c| Some(c.name.clone()))
+                .collect(),
+            empty_as_null: true,
+            null_text: String::new(),
+            mode: InsertMode::Insert,
+            stop_on_error: true,
+            create: dialect.table_statements(&database, None, &design),
+        };
+        let source = sondasql_core::import::Source::open(&path).unwrap();
+        let load = csv_import::run_file(
+            c.as_mut(),
+            dialect,
+            &path,
+            source,
+            &plan,
+            &mut |_| {},
+            &none,
+        )
+        .await;
+        assert_eq!(load.is_ok(), fits, "{:?}", plan.create);
+        let tables = format!("SELECT count(*) FROM pg_tables WHERE schemaname = '{name}'");
+        assert_eq!(int(&rows(c.as_mut(), &tables).await[0][0]), i64::from(fits));
+        if fits {
+            let shown =
+                format!("SELECT id, big, price, at, name FROM {name}.\"From File\" ORDER BY id");
+            let found = rows(c.as_mut(), &shown).await;
+            assert_eq!(
+                found[1],
+                [
+                    Value::Int(2),
+                    Value::Int(-1),
+                    Value::Decimal("12345.00".into()),
+                    Value::DateTime("1999-12-31 00:00:00".into()),
+                    Value::Text("x".into())
+                ]
+            );
+        }
+    }
+    run_script(c.as_mut(), &format!("DROP SCHEMA {name} CASCADE")).await;
+}

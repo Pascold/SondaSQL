@@ -4486,3 +4486,265 @@ async fn mariadb_copies_unknown_collations() {
     run_all(from.as_mut(), std::slice::from_ref(&drop)).await;
     run_all(to.as_mut(), &[drop]).await;
 }
+
+/// The script of a comparison makes the second table hold what the first
+/// one does, whatever the types of the columns and the time zone.
+async fn rows_are_compared(engine: &str) {
+    use sondasql_core::data_compare::{self, CompareJob, DataComparison};
+    use sondasql_core::sql::split::split_with;
+    use sondasql_core::sql::SqlSyntax;
+
+    let target = target(engine);
+    let params = params(&target, TlsMode::Disabled);
+    let mut from = MySqlDriver.connect(&params).await.expect("connect");
+    let mut to = MySqlDriver.connect(&params).await.expect("connect");
+    let columns = "id INT, code VARCHAR(20), price DECIMAL(12,4), part DOUBLE, small FLOAT, born DATE, \
+                   at DATETIME(3), seen TIMESTAMP NULL, took TIME, bits BIT(4), kind ENUM('a','b'), \
+                   flags SET('x','y'), doc JSON, data BLOB, note TEXT, \
+                   twice INT GENERATED ALWAYS AS (id * 2) VIRTUAL, PRIMARY KEY (code, id)";
+    let drop = "DROP TABLE IF EXISTS rows_a, rows_b".to_owned();
+    let row = |id: i32, code: &str, price: &str, note: &str| {
+        format!(
+            "({id}, '{code}', {price}, 0.1e0 + 0.2e0, 0.3, '2024-02-29', '2024-02-29 13:05:09.250', \
+             '2024-07-01 10:00:00', '26:05:09', b'101', 'b', 'x,y', '{{\"a\": [1, 2]}}', X'00FF27', {note})"
+        )
+    };
+    let names =
+        "id, code, price, part, small, born, at, seen, took, bits, kind, flags, doc, data, note";
+    let table = |name: &str, collation: &str| {
+        format!("CREATE TABLE {name} ({columns}) DEFAULT CHARSET = utf8mb4 COLLATE = {collation}")
+    };
+    let insert = |table: &str, rows: &[String]| {
+        format!("INSERT INTO {table} ({names}) VALUES {}", rows.join(", "))
+    };
+    run_all(
+        from.as_mut(),
+        &[
+            drop.clone(),
+            table("rows_a", "utf8mb4_general_ci"),
+            table("rows_b", "utf8mb4_general_ci"),
+            insert(
+                "rows_a",
+                &[
+                    row(1, "same", "1.5", "NULL"),
+                    row(2, "it''s", "2", "'back\\\\slash; \\n''line'''"),
+                    row(3, "Case", "3", "'x'"),
+                    row(4, "new", "-0.0001", "''"),
+                ],
+            ),
+            insert(
+                "rows_b",
+                &[
+                    row(1, "same", "1.50", "NULL"),
+                    row(2, "it''s", "2.5", "'old'"),
+                    row(3, "case", "3", "'x'"),
+                    row(5, "extra", "5", "'x'"),
+                ],
+            ),
+        ],
+    )
+    .await;
+    async fn compared(
+        from: &mut dyn sondasql_core::Connection,
+        to: &mut dyn sondasql_core::Connection,
+        database: &str,
+    ) -> DataComparison {
+        let job = CompareJob {
+            database: database.into(),
+            table: "rows_a".into(),
+            to_database: database.into(),
+            to_table: "rows_b".into(),
+            ignore: Vec::new(),
+            delete_extra: true,
+        };
+        let none = std::sync::atomic::AtomicBool::new(false);
+        let dialect = MySqlDriver.dialect();
+        data_compare::run(from, to, dialect, &job, None, &mut |_| {}, &none)
+            .await
+            .unwrap()
+    }
+    let run = |script: String| -> Vec<String> {
+        let statements = split_with(&script, SqlSyntax::MySql);
+        statements.into_iter().map(|s| s.text).collect()
+    };
+    let result = compared(from.as_mut(), to.as_mut(), &target.database).await;
+    assert_eq!(
+        (result.added, result.changed, result.removed, result.same),
+        (1, 2, 1, 1),
+        "{engine}: {:?}\n{}",
+        result.rows,
+        result.script
+    );
+    assert_eq!(result.key, ["code", "id"]);
+    assert_eq!(result.columns.len(), 13);
+    // Whoever runs the script may be anywhere.
+    let mut away = MySqlDriver.connect(&params).await.expect("connect");
+    run_all(away.as_mut(), &["SET time_zone = '+05:00'".into()]).await;
+    run_all(away.as_mut(), &run(result.script)).await;
+    let zone = rows_of(away.as_mut(), "SELECT @@time_zone").await;
+    assert_eq!(text_of(&zone[0][0]), "+05:00");
+    let result = compared(from.as_mut(), to.as_mut(), &target.database).await;
+    assert_eq!((result.same, result.statements), (4, 0), "{engine}");
+    let all = |table: &str| format!("SELECT * FROM {table} ORDER BY id");
+    assert_eq!(
+        rows_of(from.as_mut(), &all("rows_a")).await,
+        rows_of(from.as_mut(), &all("rows_b")).await
+    );
+
+    // The first table tells capitals apart, the second one does not.
+    run_all(
+        from.as_mut(),
+        &[
+            drop.clone(),
+            table("rows_a", "utf8mb4_bin"),
+            table("rows_b", "utf8mb4_general_ci"),
+            insert("rows_a", &[row(1, "Same", "1", "NULL")]),
+            insert("rows_b", &[row(1, "same", "1", "NULL")]),
+        ],
+    )
+    .await;
+    let result = compared(from.as_mut(), to.as_mut(), &target.database).await;
+    run_all(away.as_mut(), &run(result.script)).await;
+    assert_eq!(
+        rows_of(from.as_mut(), &all("rows_a")).await,
+        rows_of(from.as_mut(), &all("rows_b")).await
+    );
+    run_all(from.as_mut(), &[drop]).await;
+}
+
+#[tokio::test]
+#[ignore = "needs the DBDock MariaDB database"]
+async fn mariadb_rows_are_compared() {
+    rows_are_compared("mariadb").await;
+}
+
+#[tokio::test]
+#[ignore = "needs the DBDock MySQL database"]
+async fn mysql_rows_are_compared() {
+    rows_are_compared("mysql").await;
+}
+
+/// The types found in a file take all its rows.
+async fn a_file_becomes_a_table(engine: &str) {
+    use sondasql_core::csv_import::{self, CsvFormat, CsvImport, InsertMode};
+    use sondasql_core::design::{ColumnDesign, IndexColumn, IndexDesign, IndexKind, TableDesign};
+    use sondasql_core::table_guess::{self, GuessOptions};
+
+    let target = target(engine);
+    let mut c = MySqlDriver
+        .connect(&params(&target, TlsMode::Disabled))
+        .await
+        .expect("connect");
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("people.csv");
+    let text = format!(
+        "nr,big,price,part,born,at,took,name,long,nothing\n\
+         1,3000000000,1.25,1e10,2024-02-29,2024-02-29 10:00:00.250,10:30,Żółć 😀,{},\n\
+         1,-1,12345,0.5,1999-12-31,1999-12-31,23:59:59.5,x,y,\n",
+        "ż".repeat(5000)
+    );
+    std::fs::write(&path, text).unwrap();
+    let options = GuessOptions {
+        format: CsvFormat::default(),
+        columns: 10,
+        empty_as_null: true,
+        null_text: String::new(),
+    };
+    let dialect = MySqlDriver.dialect();
+    let guessed = table_guess::guess(&path, dialect, &options).unwrap();
+    assert_eq!(guessed.key, None);
+    let id = ColumnDesign {
+        name: "id".into(),
+        data_type: "integer".into(),
+        auto_increment: true,
+        ..ColumnDesign::default()
+    };
+    let design = TableDesign {
+        name: "from_file".into(),
+        columns: std::iter::once(id).chain(guessed.columns.clone()).collect(),
+        indexes: vec![IndexDesign {
+            kind: IndexKind::Primary,
+            columns: vec![IndexColumn {
+                name: "id".into(),
+                ..IndexColumn::default()
+            }],
+            ..IndexDesign::default()
+        }],
+        ..TableDesign::default()
+    };
+    let mut plan = CsvImport {
+        format: CsvFormat::default(),
+        database: target.database.clone(),
+        table: "from_file".into(),
+        columns: guessed
+            .columns
+            .iter()
+            .map(|c| Some(c.name.clone()))
+            .collect(),
+        empty_as_null: true,
+        null_text: String::new(),
+        mode: InsertMode::Insert,
+        stop_on_error: true,
+        create: dialect.table_statements(&target.database, None, &design),
+    };
+    let drop = "DROP TABLE IF EXISTS from_file".to_owned();
+    run_all(c.as_mut(), std::slice::from_ref(&drop)).await;
+    let source = || sondasql_core::import::Source::open(&path).unwrap();
+    let none = std::sync::atomic::AtomicBool::new(false);
+    let load = csv_import::run_file(
+        c.as_mut(),
+        dialect,
+        &path,
+        source(),
+        &plan,
+        &mut |_| {},
+        &none,
+    )
+    .await;
+    let summary = load.unwrap_or_else(|e| panic!("{engine}: {e:?}"));
+    assert_eq!((summary.rows, summary.errors), (2, 0));
+    let shown = "SELECT id, big, price, part, born, at, took, name, char_length(`long`), nothing \
+                 FROM from_file ORDER BY id";
+    let rows: Vec<Vec<String>> = rows_of(c.as_mut(), shown)
+        .await
+        .iter()
+        .map(|row| row.iter().map(text_of).collect())
+        .collect();
+    assert_eq!(rows[0][..3], ["1", "3000000000", "1.25"]);
+    assert!(rows[0][4].contains("2024-02-29"), "{rows:?}");
+    assert!(rows[0][5].contains("2024-02-29 10:00:00.250"), "{rows:?}");
+    assert_eq!(rows[0][7..9], ["Żółć 😀", "5000"]);
+    assert_eq!(rows[1][1..3], ["-1", "12345.00"]);
+
+    // A type that does not fit: the table does not stay.
+    run_all(c.as_mut(), std::slice::from_ref(&drop)).await;
+    let mut design = design;
+    design.columns[2].data_type = "tinyint".into();
+    plan.create = dialect.table_statements(&target.database, None, &design);
+    let load = csv_import::run_file(
+        c.as_mut(),
+        dialect,
+        &path,
+        source(),
+        &plan,
+        &mut |_| {},
+        &none,
+    )
+    .await;
+    assert!(load.is_err(), "{engine}");
+    let left = "SELECT count(*) FROM information_schema.tables \
+                WHERE table_schema = database() AND table_name = 'from_file'";
+    assert_eq!(text_of(&rows_of(c.as_mut(), left).await[0][0]), "0");
+}
+
+#[tokio::test]
+#[ignore = "needs the DBDock MariaDB database"]
+async fn mariadb_a_file_becomes_a_table() {
+    a_file_becomes_a_table("mariadb").await;
+}
+
+#[tokio::test]
+#[ignore = "needs the DBDock MySQL database"]
+async fn mysql_a_file_becomes_a_table() {
+    a_file_becomes_a_table("mysql").await;
+}
