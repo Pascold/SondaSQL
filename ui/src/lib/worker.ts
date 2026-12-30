@@ -87,6 +87,7 @@ export type WorkerEvent =
       /** Not started: the target needs these other collations. */
       collations: CollationChange[];
     }
+  | { type: "dataCompared"; request: RequestId; result: Result<DataComparison>; cancelled: boolean }
   | { type: "importProgress"; request: RequestId; progress: ImportProgress }
   | { type: "imported"; request: RequestId; result: { Ok: ImportSummary } | { Err: ImportIssue }; cancelled: boolean }
   | { type: "cancelFailed"; conn: ConnId; error: string };
@@ -112,6 +113,38 @@ export interface ExportSummary {
   rows: number;
   /** Texts cut because a cell of Excel cannot hold them. */
   cut: number;
+}
+
+/** A cell of a row that differs; `null` is NULL. */
+export interface CellChange {
+  column: string;
+  from: string | null;
+  to: string | null;
+}
+
+export interface RowDifference {
+  change: "added" | "changed" | "removed";
+  key: string[];
+  cells: CellChange[];
+}
+
+/** How the rows of two tables differ, and what makes the second one the
+ *  same. */
+export interface DataComparison {
+  key: string[];
+  /** The other columns, with the number of rows where each differs. */
+  columns: { name: string; rows: number }[];
+  onlyHere: string[];
+  onlyThere: string[];
+  same: number;
+  added: number;
+  changed: number;
+  removed: number;
+  rows: RowDifference[];
+  statements: number;
+  /** Empty if the statements are too many to show. */
+  script: string;
+  complete: boolean;
 }
 
 export interface CopySummary {

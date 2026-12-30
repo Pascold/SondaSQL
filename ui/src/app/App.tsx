@@ -58,6 +58,7 @@ import { DropHint, type DropPlan } from "@/components/shell/DropHint";
 import { DiagramTab } from "@/components/diagram/DiagramTab";
 import { VariablesTab } from "@/components/tabs/VariablesTab";
 import { CompareDialog } from "@/components/structure/CompareDialog";
+import { DataCompareDialog } from "@/components/structure/DataCompareDialog";
 import { ObjectEditor } from "@/components/structure/ObjectEditor";
 import { showObject, showTable } from "@/components/structure/StructureView";
 import { TableDesigner } from "@/components/structure/TableDesigner";
@@ -586,6 +587,7 @@ function Shell({ startup }: { startup: Startup }) {
       <OperationDialog />
       <MaintenanceDialog />
       <CompareDialog />
+      <DataCompareDialog />
       <FavoritesDialog />
       <NewFavoriteDialog />
       <UnsavedDialogs />

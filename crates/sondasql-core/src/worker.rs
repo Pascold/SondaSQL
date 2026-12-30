@@ -20,6 +20,7 @@ use tokio::task::JoinSet;
 
 use crate::copy::{self, CollationChange, CopyError, CopyJob, CopySummary};
 use crate::csv_import::{self, CsvImport};
+use crate::data_compare::{self, CompareJob, DataComparison};
 use crate::diagram::Diagram;
 use crate::drivers::Drivers;
 use crate::dump::{self, ExportError, ExportJob, ExportProgress, ExportSummary};
@@ -189,6 +190,16 @@ pub enum Command {
         request: RequestId,
         to: ConnId,
         job: CopyJob,
+    },
+    /// Compares the rows of a table of the connection `conn` with one of the
+    /// connection `to`, over connections of its own. With `path` every
+    /// statement goes to that file. [`Command::CancelExport`] stops it.
+    CompareData {
+        conn: ConnId,
+        request: RequestId,
+        to: ConnId,
+        job: CompareJob,
+        path: Option<PathBuf>,
     },
     /// Stops the export `request`; the file it began is removed.
     CancelExport {
@@ -364,6 +375,12 @@ pub enum Event {
         result: Result<ExportSummary, String>,
         cancelled: bool,
     },
+    /// A [`Command::CompareData`] is over.
+    DataCompared {
+        request: RequestId,
+        result: Result<DataComparison, String>,
+        cancelled: bool,
+    },
     /// A [`Command::Copy`] is over; what was copied before a failure or a
     /// cancel stays.
     Copied {
@@ -415,6 +432,7 @@ impl Event {
             Self::Diagram { result, .. } => error_of!(result),
             Self::Completions { result, .. } => error_of!(result),
             Self::Exported { result, .. } => error_of!(result),
+            Self::DataCompared { result, .. } => error_of!(result),
             Self::TransactionEnded { result, .. } => error_of!(result),
             Self::CancelFailed { error, .. } => tell(error),
             Self::EditsApplied { result, .. } => match result {
@@ -1259,17 +1277,7 @@ async fn dispatch(
                 job,
             } => match (connections.get(&conn), connections.get(&to)) {
                 (Some(source), Some(target)) => {
-                    let cancelled: Arc<AtomicBool> = Arc::default();
-                    let side = |handle: &ConnHandle, target| {
-                        Arc::new(RunningJob {
-                            driver: handle.driver.clone(),
-                            route: handle.route.clone(),
-                            cancelled: cancelled.clone(),
-                            server_id: AtomicU64::new(0),
-                            target,
-                        })
-                    };
-                    let running = side(source, Some(side(target, None)));
+                    let running = two_sides(source, target);
                     lock(&exports).insert(request, running.clone());
                     tasks.spawn(copy_tables(
                         drivers.clone(),
@@ -1289,6 +1297,32 @@ async fn dispatch(
                     }),
                     cancelled: false,
                     collations: Vec::new(),
+                }),
+            },
+            Command::CompareData {
+                conn,
+                request,
+                to,
+                job,
+                path,
+            } => match (connections.get(&conn), connections.get(&to)) {
+                (Some(source), Some(target)) => {
+                    let running = two_sides(source, target);
+                    lock(&exports).insert(request, running.clone());
+                    tasks.spawn(compare_data(
+                        drivers.clone(),
+                        request,
+                        job,
+                        path,
+                        running,
+                        exports.clone(),
+                        emitter.clone(),
+                    ));
+                }
+                _ => emitter.emit(Event::DataCompared {
+                    request,
+                    result: Err(NOT_CONNECTED.into()),
+                    cancelled: false,
                 }),
             },
             Command::CancelExport { request } | Command::CancelImport { request } => {
@@ -2340,6 +2374,7 @@ async fn handle(
         | Command::EndTransaction { .. }
         | Command::Export { .. }
         | Command::Copy { .. }
+        | Command::CompareData { .. }
         | Command::CancelExport { .. }
         | Command::Import { .. }
         | Command::ImportCsv { .. }
@@ -2515,6 +2550,105 @@ async fn export(
     });
 }
 
+/// A job with connections of its own like `source` and `target`.
+fn two_sides(source: &ConnHandle, target: &ConnHandle) -> Arc<RunningJob> {
+    let cancelled: Arc<AtomicBool> = Arc::default();
+    let side = |handle: &ConnHandle, target| {
+        Arc::new(RunningJob {
+            driver: handle.driver.clone(),
+            route: handle.route.clone(),
+            cancelled: cancelled.clone(),
+            server_id: AtomicU64::new(0),
+            target,
+        })
+    };
+    side(source, Some(side(target, None)))
+}
+
+/// Opens the connections of both sides of `running`: the one read from,
+/// then the other.
+async fn open_sides(
+    drivers: &Drivers,
+    running: &RunningJob,
+) -> Result<(Box<dyn Connection>, Box<dyn Connection>), String> {
+    let mut sides = Vec::new();
+    let target = running.target.as_ref().expect("a job with two sides");
+    for side in [running, target] {
+        let connection = connect(drivers, &side.driver, &side.route).await?;
+        side.server_id
+            .store(connection.connection_id(), Ordering::SeqCst);
+        sides.push(connection);
+    }
+    let (to, from) = (sides.pop(), sides.pop());
+    Ok((from.expect("opened"), to.expect("opened")))
+}
+
+/// One comparison of the rows of two tables.
+async fn compare_data(
+    drivers: Drivers,
+    request: RequestId,
+    job: CompareJob,
+    path: Option<PathBuf>,
+    running: Arc<RunningJob>,
+    exports: Jobs,
+    emitter: Emitter,
+) {
+    let part = path.as_deref().map(crate::config::temporary_beside);
+    let result = async {
+        let target = running.target.as_ref().expect("a comparison has two sides");
+        if running.driver != target.driver {
+            return Err("both connections need the same type of database".into());
+        }
+        let driver = drivers
+            .find(&running.driver)
+            .ok_or_else(|| format!("unknown database type {}", running.driver))?;
+        let mut file = match (&path, &part) {
+            (Some(path), Some(part)) => {
+                let file = crate::private::create_like(part, path)
+                    .map_err(|e| format!("{}: {e}", path.display()))?;
+                Some(std::io::BufWriter::new(file))
+            }
+            _ => None,
+        };
+        let (mut from, mut to) = open_sides(&drivers, &running).await?;
+        let mut progress = |progress| emitter.emit(Event::ExportProgress { request, progress });
+        let result = data_compare::run(
+            from.as_mut(),
+            to.as_mut(),
+            driver.dialect(),
+            &job,
+            file.as_mut().map(|f| f as &mut (dyn std::io::Write + Send)),
+            &mut progress,
+            &running.cancelled,
+        )
+        .await;
+        for side in [from, to] {
+            if let Err(error) = side.close().await {
+                tracing::debug!("closing a connection of the comparison failed: {error}");
+            }
+        }
+        let comparison = result?;
+        if let (Some(file), Some(path), Some(part)) = (file, &path, &part) {
+            let failed = |e: std::io::Error| format!("{}: {e}", path.display());
+            let file = file.into_inner().map_err(|e| failed(e.into_error()))?;
+            file.sync_all().map_err(failed)?;
+            drop(file);
+            std::fs::rename(part, path).map_err(failed)?;
+        }
+        Ok(comparison)
+    }
+    .await;
+    if let (true, Some(part)) = (result.is_err(), &part) {
+        let _ = std::fs::remove_file(part);
+    }
+    lock(&exports).remove(&request);
+    emitter.emit(Event::DataCompared {
+        request,
+        cancelled: result.is_err() && running.cancelled.load(Ordering::SeqCst),
+        result,
+    });
+}
+
 /// One copy of tables: a connection of its own on each side.
 async fn copy_tables(
     drivers: Drivers,
@@ -2544,23 +2678,16 @@ async fn copy_tables(
                 "the tables would be copied onto themselves",
             ));
         }
-        let mut sides = Vec::new();
-        for side in [&running, target] {
-            let connection = connect(&drivers, &side.driver, &side.route)
-                .await
-                .map_err(CopyError::because)?;
-            side.server_id
-                .store(connection.connection_id(), Ordering::SeqCst);
-            sides.push(connection);
-        }
-        let (to, from) = (sides.pop(), sides.pop());
+        let (from, to) = open_sides(&drivers, &running)
+            .await
+            .map_err(CopyError::because)?;
         let progress = {
             let emitter = emitter.clone();
             move |progress| emitter.emit(Event::ExportProgress { request, progress })
         };
         copy::run(
-            from.expect("opened"),
-            to.expect("opened"),
+            from,
+            to,
             driver.dialect(),
             job,
             progress,

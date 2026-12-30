@@ -83,6 +83,8 @@ interface AppStore {
   importTarget: { conn: number; database: string | null } | null;
   /** The window that imports a CSV or Excel file into a table, when open. */
   csvImport: CsvTarget | null;
+  /** The table whose rows are compared with those of another one. */
+  compareData: { conn: number; database: string; table: string } | null;
   /** One of the two import windows is at work. */
   importRunning: boolean;
   /** An SQL file dropped on its open import window, until it takes it. */
@@ -146,6 +148,7 @@ export const useApp = create<AppStore>((set) => ({
   objectExport: null,
   importTarget: null,
   csvImport: null,
+  compareData: null,
   importRunning: false,
   importDropped: null,
   recentFiles: [],

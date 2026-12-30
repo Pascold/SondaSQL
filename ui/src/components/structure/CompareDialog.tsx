@@ -39,7 +39,7 @@ function createOf(conn: ConnId, database: string, table: string): Promise<string
 }
 
 /** The tables of a database, loaded into the tree if they are not yet. */
-function tablesOf(conn: ConnId, database: string): Promise<string[]> {
+export function tablesOf(conn: ConnId, database: string): Promise<string[]> {
   const read = (): DbObject[] | null | undefined => {
     const connection = connectionOf(useConnections.getState().list, conn);
     if (connection?.databases.state !== "loaded") return undefined;

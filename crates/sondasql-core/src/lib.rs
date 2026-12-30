@@ -10,6 +10,7 @@ pub mod clipboard;
 pub mod config;
 pub mod copy;
 pub mod csv_import;
+pub mod data_compare;
 pub mod design;
 pub mod diagram;
 pub mod drivers;

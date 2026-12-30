@@ -1,4 +1,4 @@
-import { Activity, CalendarClock, ChevronRight, Copy, CopyPlus, Database, DatabaseZap, Download, Eraser, Eye, FileCode2, FileSpreadsheet, FolderTree, FunctionSquare, Gauge, GitCompareArrows, ListOrdered, Loader2, Network, PenLine, Plus, Puzzle, RefreshCw, Search, Shapes, SquareFunction, SquareTerminal, Table2, TableProperties, Trash2, Unplug, Upload, UsersRound, Wrench, Zap } from "lucide-react";
+import { Activity, CalendarClock, ChevronRight, Copy, CopyPlus, Database, DatabaseZap, Diff, Download, Eraser, Eye, FileCode2, FileSpreadsheet, FolderTree, FunctionSquare, Gauge, GitCompareArrows, ListOrdered, Loader2, Network, PenLine, Plus, Puzzle, RefreshCw, Search, Shapes, SquareFunction, SquareTerminal, Table2, TableProperties, Trash2, Unplug, Upload, UsersRound, Wrench, Zap } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
 
@@ -537,6 +537,10 @@ function ObjectRow({ node, depth = 2 }: { node: Extract<Node, { kind: "object" }
             <ContextMenuItem onSelect={() => useApp.setState({ compare: { conn, database, table: name } })}>
               <GitCompareArrows />
               {t("compare.menu")}
+            </ContextMenuItem>
+            <ContextMenuItem onSelect={() => useApp.setState({ compareData: { conn, database, table: name } })}>
+              <Diff />
+              {t("compare_data.menu")}
             </ContextMenuItem>
             {(!driver || driver.maintenance.length > 0) && (
               <ContextMenuItem

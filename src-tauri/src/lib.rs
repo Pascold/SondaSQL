@@ -111,6 +111,8 @@ pub fn run() {
             exports::export_objects,
             exports::cancel_export,
             exports::copy_tables,
+            exports::compare_data,
+            exports::save_comparison,
             imports::pick_import_file,
             imports::import_file,
             imports::cancel_import,

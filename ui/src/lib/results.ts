@@ -314,6 +314,16 @@ export interface CopyJob {
   collations: Record<string, string>;
 }
 
+export interface CompareJob {
+  database: string;
+  table: string;
+  toDatabase: string;
+  toTable: string;
+  /** Columns whose changes do not count. */
+  ignore: string[];
+  deleteExtra: boolean;
+}
+
 export const exportsApi = {
   /** The path chosen, or `null` when the save dialog was cancelled. */
   start: (conn: number, request: number, job: ExportJob) =>
@@ -321,5 +331,11 @@ export const exportsApi = {
   /** Copies tables of `conn` to `to`; the end comes as the event `copied`. */
   copyTables: (conn: number, request: number, to: number, job: CopyJob) =>
     invoke<void>("copy_tables", { conn, request, to, job }),
+  /** Compares the rows of two tables; the end comes as `dataCompared`. */
+  compareData: (conn: number, request: number, to: number, job: CompareJob) =>
+    invoke<void>("compare_data", { conn, request, to, job }),
+  /** The same with all statements in a file; the path chosen or `null`. */
+  saveComparison: (conn: number, request: number, to: number, job: CompareJob) =>
+    invoke<string | null>("save_comparison", { conn, request, to, job }),
   cancel: (request: number) => invoke<void>("cancel_export", { request }),
 };
