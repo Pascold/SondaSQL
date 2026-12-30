@@ -612,6 +612,7 @@ async fn dumps_come_back_and_csv_files_go_in() {
         null_text: String::new(),
         mode: InsertMode::Ignore,
         stop_on_error: true,
+        create: Vec::new(),
     };
     let summary = csv_import::run(
         c.as_mut(),

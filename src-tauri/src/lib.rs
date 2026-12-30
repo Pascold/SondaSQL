@@ -118,6 +118,7 @@ pub fn run() {
             imports::dropped_file,
             imports::csv_options,
             imports::csv_preview,
+            imports::guess_table,
             imports::import_csv,
             tools::format_sql,
             tools::query_template,

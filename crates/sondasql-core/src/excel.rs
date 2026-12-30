@@ -224,6 +224,18 @@ fn rows(
     }
 }
 
+/// Goes through the rows of `sheet` in the workbook at `path` until `each`
+/// says stop with `false`.
+pub(crate) fn each_row(
+    path: &Path,
+    sheet: &str,
+    target: Target,
+    each: impl FnMut(Record) -> bool,
+) -> Result<(), String> {
+    let mut book = open(path, Arc::default())?;
+    rows(&mut book, sheet, |_| Some(target), each)
+}
+
 /// The start of a sheet of the workbook at `path`, by default the first one
 /// that is not hidden.
 pub(crate) fn preview(

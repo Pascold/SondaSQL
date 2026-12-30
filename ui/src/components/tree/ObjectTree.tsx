@@ -1,4 +1,4 @@
-import { Activity, CalendarClock, ChevronRight, Copy, CopyPlus, Database, DatabaseZap, Download, Eraser, Eye, FileCode2, FolderTree, FunctionSquare, Gauge, GitCompareArrows, ListOrdered, Loader2, Network, PenLine, Plus, Puzzle, RefreshCw, Search, Shapes, SquareFunction, SquareTerminal, Table2, TableProperties, Trash2, Unplug, Upload, UsersRound, Wrench, Zap } from "lucide-react";
+import { Activity, CalendarClock, ChevronRight, Copy, CopyPlus, Database, DatabaseZap, Download, Eraser, Eye, FileCode2, FileSpreadsheet, FolderTree, FunctionSquare, Gauge, GitCompareArrows, ListOrdered, Loader2, Network, PenLine, Plus, Puzzle, RefreshCw, Search, Shapes, SquareFunction, SquareTerminal, Table2, TableProperties, Trash2, Unplug, Upload, UsersRound, Wrench, Zap } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
 
@@ -241,6 +241,12 @@ function DatabaseRow({ conn, database, depth = 1 }: { conn: number; database: Da
                   <ContextMenuItem onSelect={() => useTabs.getState().openNewTable(conn, database.name)}>
                     <TableProperties />
                     {t("design.menu_new_table")}
+                  </ContextMenuItem>
+                  <ContextMenuItem
+                    onSelect={() => useApp.setState({ csvImport: { conn, database: database.name, table: "", create: true } })}
+                  >
+                    <FileSpreadsheet />
+                    {t("csv.menu_new_table")}
                   </ContextMenuItem>
                   {kinds.map((kind) => (
                     <ContextMenuItem key={kind} onSelect={() => useTabs.getState().openNewObject(conn, database.name, kind)}>

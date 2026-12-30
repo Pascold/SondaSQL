@@ -2,6 +2,7 @@
 // worker runs them in the background.
 import { invoke } from "@tauri-apps/api/core";
 
+import type { ColumnDesign } from "./design";
 import type { ConnId, RequestId, UnevenRows } from "./worker";
 
 export interface ImportFile {
@@ -73,9 +74,30 @@ export interface CsvImport {
   nullText: string;
   mode: InsertMode;
   stopOnError: boolean;
+  /** Statements that make the table first. */
+  create: string[];
+}
+
+/** The columns proposed for a new table, one for each of the file. */
+export interface GuessedTable {
+  columns: ColumnDesign[];
+  /** The column that can be the primary key. */
+  key: number | null;
+  rows: number;
+  /** All rows of the file were read. */
+  complete: boolean;
+}
+
+export interface GuessOptions {
+  format: CsvFormat;
+  columns: number;
+  emptyAsNull: boolean;
+  nullText: string;
 }
 
 export const csvApi = {
+  guess: (path: string, driver: string, options: GuessOptions) =>
+    invoke<GuessedTable>("guess_table", { path, driver, options }),
   pick: () => invoke<ImportFile | null>("pick_csv_file"),
   options: (driver: string) => invoke<CsvOptions>("csv_options", { driver }),
   /** Without `format` the format is found in the file. */

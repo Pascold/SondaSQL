@@ -111,7 +111,10 @@ interface AppStore {
 export interface CsvTarget {
   conn: number;
   database: string;
+  /** Empty until one is chosen. */
   table: string;
+  /** The rows go into a new table. */
+  create?: boolean;
   file?: ImportFile;
 }
 

@@ -7,9 +7,52 @@ use sondasql_core::design::{
     renames, ColumnDesign, DefaultValue, ForeignKeyDesign, IndexColumn, IndexDesign, IndexKind,
     TableDesign, TableOptions,
 };
+use sondasql_core::edit::roomy;
 use sondasql_core::sql::tokens::{tokenize, Token, TokenKind};
+use sondasql_core::table_guess::ColumnKind;
 
 use crate::sql::quote_ident;
+
+/// Bytes the columns of a row may take together; long texts are kept
+/// elsewhere. A character may take four, and other columns need some too.
+const ROW_BYTES: usize = 48_000;
+
+/// Types for the columns of a new table.
+pub(crate) fn types_for(kinds: &[ColumnKind]) -> Vec<(String, String)> {
+    let bytes = |limit: usize| -> usize {
+        let lengths = kinds.iter().filter_map(|kind| match kind {
+            ColumnKind::Text { chars } if *chars <= limit => Some(roomy(*chars) * 4 + 2),
+            _ => None,
+        });
+        lengths.sum()
+    };
+    // The longest texts kept in the row; the others leave it.
+    let mut limit = 1000;
+    while limit > 0 && bytes(limit) > ROW_BYTES {
+        limit /= 2;
+    }
+    let of = |kind: &ColumnKind| match *kind {
+        ColumnKind::Integer { big: false } => ("int", String::new()),
+        ColumnKind::Integer { big: true } => ("bigint", String::new()),
+        ColumnKind::Decimal { whole, places } => {
+            ("decimal", format!("{},{places}", whole + places))
+        }
+        ColumnKind::Float => ("double", String::new()),
+        ColumnKind::Date => ("date", String::new()),
+        ColumnKind::DateTime { parts: 0 } => ("datetime", String::new()),
+        ColumnKind::DateTime { parts } => ("datetime", parts.to_string()),
+        ColumnKind::Time { parts: 0 } => ("time", String::new()),
+        ColumnKind::Time { parts } => ("time", parts.to_string()),
+        ColumnKind::Text { chars } if chars <= limit => ("varchar", roomy(chars).to_string()),
+        ColumnKind::Text { chars } if chars <= 16_000 => ("text", String::new()),
+        ColumnKind::Text { chars } if chars <= 4_000_000 => ("mediumtext", String::new()),
+        ColumnKind::Text { .. } => ("longtext", String::new()),
+    };
+    let types = kinds.iter().map(of);
+    types
+        .map(|(name, length)| (name.to_owned(), length))
+        .collect()
+}
 
 /// Data types offered in the designer.
 pub(crate) const DATA_TYPES: &[&str] = &[
@@ -935,6 +978,34 @@ mod tests {
 
     const MARIADB_CREATED: &str =
         "  `created` timestamp NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp(),";
+
+    #[test]
+    fn a_wide_table_fits_in_a_row() {
+        let names = |kinds: &[ColumnKind]| -> Vec<String> {
+            let types = types_for(kinds).into_iter();
+            types
+                .map(|(name, length)| format!("{name} {length}"))
+                .collect()
+        };
+        let text = |chars| ColumnKind::Text { chars };
+        let moment = ColumnKind::DateTime { parts: 3 };
+        assert_eq!(
+            names(&[text(0), text(60), text(1001), text(20_000), moment]),
+            [
+                "varchar 50",
+                "varchar 100",
+                "text ",
+                "mediumtext ",
+                "datetime 3"
+            ]
+        );
+        // 60 columns of 255 characters are more than a row can hold.
+        let mut wide = vec![text(200); 60];
+        wide.push(text(10));
+        let types = names(&wide);
+        assert_eq!(types[0], "text ");
+        assert_eq!(types[60], "varchar 50");
+    }
 
     #[test]
     fn a_broken_statement_is_no_panic() {

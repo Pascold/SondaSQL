@@ -3,7 +3,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::table_guess::ColumnKind;
 use crate::{ResultSet, Value};
+
+/// A round length for texts of up to `chars` characters.
+pub fn roomy(chars: usize) -> usize {
+    let round = [50, 100, 255, 500, 1000].into_iter().find(|n| *n >= chars);
+    round.unwrap_or(chars)
+}
 
 /// How a database writes names and values in SQL.
 pub trait Dialect: Send + Sync {
@@ -376,6 +383,50 @@ USE {name};
     /// Data types the designer offers.
     fn data_types(&self) -> &'static [&'static str] {
         &[]
+    }
+
+    /// The type and its length for each column of a new table that takes
+    /// values of these kinds.
+    fn types_for(&self, kinds: &[ColumnKind]) -> Vec<(String, String)> {
+        let of = |kind: &ColumnKind| match *kind {
+            ColumnKind::Integer { big: false } => ("integer", String::new()),
+            ColumnKind::Integer { big: true } => ("bigint", String::new()),
+            ColumnKind::Decimal { whole, places } => {
+                ("decimal", format!("{},{places}", whole + places))
+            }
+            ColumnKind::Float => ("double precision", String::new()),
+            ColumnKind::Date => ("date", String::new()),
+            ColumnKind::DateTime { .. } => ("timestamp", String::new()),
+            ColumnKind::Time { .. } => ("time", String::new()),
+            ColumnKind::Text { chars } => ("varchar", roomy(chars).to_string()),
+        };
+        let types = kinds.iter().map(of);
+        types
+            .map(|(name, length)| (name.to_owned(), length))
+            .collect()
+    }
+
+    /// What both connections of a comparison of rows run first, so that they
+    /// write the same value the same way.
+    fn compare_session(&self) -> &'static [&'static str] {
+        self.dump_session()
+    }
+
+    /// What goes before and after the statements for rows with columns of
+    /// these types, where the values need settings of their own.
+    fn around_rows(&self, _types: &[String]) -> (&'static str, &'static str) {
+        ("", "")
+    }
+
+    /// The statements that set the counters of `columns` past the rows that
+    /// came with values of their own, where the database does not.
+    fn count_on(
+        &self,
+        _database: &str,
+        _table: &str,
+        _columns: &[crate::ColumnInfo],
+    ) -> Vec<String> {
+        Vec::new()
     }
 
     /// The statements that list the storage engines and the collations

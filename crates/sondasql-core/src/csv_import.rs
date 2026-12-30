@@ -192,6 +192,10 @@ pub struct CsvImport {
     /// The first failed statement ends the import; otherwise it is listed
     /// (its rows are not imported) and the import goes on.
     pub stop_on_error: bool,
+    /// Statements that make the table first; empty for one that is there.
+    /// If the import does not get to its end, the new table is dropped.
+    #[serde(default)]
+    pub create: Vec<String>,
 }
 
 /// Bytes to text in one encoding; a character cut by a chunk waits for the
@@ -587,6 +591,37 @@ pub fn preview(
     })
 }
 
+/// Goes through the records of the CSV file at `path` until `each` says
+/// stop with `false`.
+pub(crate) fn each_record(
+    path: &Path,
+    format: &CsvFormat,
+    mut each: impl FnMut(Record) -> bool,
+) -> Result<(), String> {
+    let mut source = Source::open(path).map_err(|e| e.to_string())?;
+    let mut decoder = TextDecoder::new(format.encoding);
+    let mut parser = Parser::new(format);
+    let mut buffer = vec![0; CHUNK];
+    loop {
+        let read = source.reader.read(&mut buffer).map_err(|e| e.to_string())?;
+        if parser.pending() > import::MAX_STATEMENT {
+            return Err(import::TOO_LONG.into());
+        }
+        let mut records = parser.push(&decoder.decode(&buffer[..read], read == 0)?);
+        if read == 0 {
+            records.extend(parser.finish());
+        }
+        for record in records {
+            if !each(record) {
+                return Ok(());
+            }
+        }
+        if read == 0 {
+            return Ok(());
+        }
+    }
+}
+
 impl CsvPreview {
     /// A preview of the first `records` of a file.
     pub(crate) fn of(format: CsvFormat, records: Vec<Record>, size: u64) -> Self {
@@ -819,6 +854,71 @@ async fn columns_of(connection: &mut dyn Connection, plan: &CsvImport) -> Vec<Co
         .table_columns(&plan.database, &plan.table)
         .await
         .unwrap_or_default()
+}
+
+/// Imports the file at `path`, whatever kind it is, and makes the table
+/// first if `plan` says how. A table made here does not stay without its
+/// rows.
+pub async fn run_file(
+    connection: &mut dyn Connection,
+    dialect: &dyn Dialect,
+    path: &Path,
+    source: Source,
+    plan: &CsvImport,
+    progress: &mut (dyn FnMut(ImportProgress) + Send),
+    cancelled: &AtomicBool,
+) -> Result<ImportSummary, ImportError> {
+    let mut made = false;
+    let mut result = create(connection, plan, &mut made, cancelled).await;
+    if result.is_ok() {
+        result = if plan.format.sheet.is_some() {
+            run_sheet(connection, dialect, path, plan, progress, cancelled).await
+        } else {
+            run(connection, dialect, source, plan, progress, cancelled).await
+        };
+    }
+    if made && result.is_err() {
+        let drop = dialect.drop_object(crate::ObjectKind::Table, &plan.database, &plan.table);
+        // A cancel on its way to the server can still stop the first try.
+        for _ in 0..3 {
+            match connection.execute(&drop, 0).await {
+                Ok(_) => break,
+                Err(error) => tracing::warn!("dropping the unfinished table failed: {error}"),
+            }
+        }
+    }
+    result
+}
+
+/// Makes the new table of `plan`; `made` tells that it is there, also when
+/// a later statement fails.
+async fn create(
+    connection: &mut dyn Connection,
+    plan: &CsvImport,
+    made: &mut bool,
+    cancelled: &AtomicBool,
+) -> Result<ImportSummary, ImportError> {
+    if !plan.create.is_empty() {
+        let used = connection.use_database(&plan.database).await;
+        used.map_err(|e| failed(e.to_string()))?;
+    }
+    for statement in &plan.create {
+        if cancelled.load(Ordering::SeqCst) {
+            return Err(ImportError::Cancelled);
+        }
+        if let Err(error) = connection.execute(statement, 0).await {
+            if cancelled.load(Ordering::SeqCst) {
+                return Err(ImportError::Cancelled);
+            }
+            return Err(ImportError::Failed(ImportIssue {
+                line: None,
+                statement: Some(statement.clone()),
+                message: error.to_string(),
+            }));
+        }
+        *made = true;
+    }
+    Ok(ImportSummary::default())
 }
 
 /// Imports the rows of the CSV file `source` into the table of `plan` over
@@ -1154,6 +1254,7 @@ mod tests {
             null_text: "\\N".into(),
             mode: InsertMode::Insert,
             stop_on_error: true,
+            create: Vec::new(),
         };
         let mut batch = Batch::new(&TestDialect, &plan, &[]).unwrap();
         let record = |line, fields: &[&str]| Record {

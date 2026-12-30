@@ -2367,6 +2367,7 @@ async fn csv_import_round_trip(engine: &str) {
         null_text: r"\N".into(),
         mode: InsertMode::Insert,
         stop_on_error: true,
+        create: Vec::new(),
     };
     async fn import(
         c: &mut dyn sondasql_core::Connection,
@@ -3961,6 +3962,7 @@ async fn csv_goes_out_and_in(engine: &str) {
             null_text: r"\N".into(),
             mode: InsertMode::Insert,
             stop_on_error: true,
+            create: Vec::new(),
         };
         csv_import::run(
             c,
@@ -4311,6 +4313,7 @@ async fn excel_goes_out_and_in(engine: &str) {
         null_text: String::new(),
         mode: InsertMode::Insert,
         stop_on_error: true,
+        create: Vec::new(),
     };
     let mut last = None;
     let summary = csv_import::run_sheet(

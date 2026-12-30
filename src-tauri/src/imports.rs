@@ -9,6 +9,7 @@ use sondasql_core::config::Language;
 use sondasql_core::csv_import::{self, CsvFormat, CsvImport, CsvPreview, Encoding, InsertMode};
 use sondasql_core::import::ImportOptions;
 use sondasql_core::sql_file;
+use sondasql_core::table_guess::{self, GuessOptions, GuessedTable};
 use sondasql_core::worker::{Command, ConnId, RequestId};
 use tauri::{AppHandle, Manager, State};
 
@@ -196,4 +197,23 @@ pub fn import_csv(
     } else {
         Err(text_with(state.language(), "status.worker_missing", &[]))
     }
+}
+
+/// Reads the file at `path` and proposes the columns of a new table for it.
+#[tauri::command]
+pub async fn guess_table(
+    state: State<'_, AppState>,
+    path: PathBuf,
+    driver: String,
+    options: GuessOptions,
+) -> Result<GuessedTable, String> {
+    let language = state.language();
+    let found = tauri::async_runtime::spawn_blocking(move || {
+        let driver = crate::drivers::registry()
+            .find(&driver)
+            .ok_or_else(|| format!("unknown database type {driver}"))?;
+        table_guess::guess(&path, driver.dialect(), &options)
+    });
+    let found = found.await.map_err(|e| e.to_string())?;
+    found.map_err(|e| sondasql_core::i18n::message(language, &e))
 }

@@ -5,6 +5,7 @@ use sondasql_core::edit::{is_binary_type, typed_bytes, Dialect};
 use sondasql_core::maintenance::{Maintenance, MaintenanceKind};
 use sondasql_core::objects::{ObjectDesign, ObjectStatements};
 use sondasql_core::search::{like_pattern, SearchMatch};
+use sondasql_core::table_guess::ColumnKind;
 use sondasql_core::users::UserDialect;
 use sondasql_core::{ObjectKind, PageQuery, Value};
 
@@ -258,6 +259,23 @@ impl Dialect for MySqlDialect {
 
     fn data_types(&self) -> &'static [&'static str] {
         crate::design::DATA_TYPES
+    }
+
+    fn types_for(&self, kinds: &[ColumnKind]) -> Vec<(String, String)> {
+        crate::design::types_for(kinds)
+    }
+
+    /// A `TIMESTAMP` is written in the time zone of the session.
+    fn around_rows(&self, types: &[String]) -> (&'static str, &'static str) {
+        let zoned = |t: &String| t.to_ascii_lowercase().starts_with("timestamp");
+        if types.iter().any(zoned) {
+            (
+                "SET @OLD_TIME_ZONE = @@TIME_ZONE;\nSET TIME_ZONE = '+00:00';\n",
+                "SET TIME_ZONE = @OLD_TIME_ZONE;\n",
+            )
+        } else {
+            ("", "")
+        }
     }
 
     fn table_option_lists(&self) -> Option<(&'static str, &'static str)> {

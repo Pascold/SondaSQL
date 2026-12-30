@@ -2703,21 +2703,11 @@ async fn import_file(
                 .await
             }
             ImportJob::Csv(plan) => match drivers.find(&running.driver) {
-                Some(driver) if plan.format.sheet.is_some() => {
-                    csv_import::run_sheet(
+                Some(driver) => {
+                    csv_import::run_file(
                         connection.as_mut(),
                         driver.dialect(),
                         &path,
-                        plan,
-                        &mut progress,
-                        &running.cancelled,
-                    )
-                    .await
-                }
-                Some(driver) => {
-                    csv_import::run(
-                        connection.as_mut(),
-                        driver.dialect(),
                         source,
                         plan,
                         &mut progress,

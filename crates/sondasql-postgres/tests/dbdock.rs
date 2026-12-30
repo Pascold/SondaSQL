@@ -733,6 +733,7 @@ async fn tools_dumps_and_imports() {
             null_text: String::new(),
             mode: InsertMode::Ignore,
             stop_on_error: true,
+            create: Vec::new(),
         },
         &mut |_| {},
         &AtomicBool::new(false),
@@ -2641,6 +2642,7 @@ async fn csv_goes_out_and_in() {
             null_text: r"\N".into(),
             mode: InsertMode::Insert,
             stop_on_error: true,
+            create: Vec::new(),
         },
         &mut |_| {},
         &AtomicBool::new(false),
@@ -3051,6 +3053,7 @@ async fn excel_goes_out_and_in() {
         null_text: String::new(),
         mode: InsertMode::Insert,
         stop_on_error: true,
+        create: Vec::new(),
     };
     let summary = csv_import::run_sheet(
         c.as_mut(),

@@ -6,20 +6,25 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { useI18n } from "@/lib/i18n";
 import { useConnections, type Connection } from "@/stores/connections";
 
-/** Chooses a table of a connection. A table with the name of the file
- *  `like` is chosen at once. */
+/** The value of the select that makes a new table. */
+const NEW = "\u0000new";
+
+/** Chooses a table of a connection, or a new one. A table with the name of
+ *  the file `like` is chosen at once, else a new one. */
 export function TableSelect({
   connection,
   database,
   table,
+  create,
   like,
   onChange,
 }: {
   connection: Connection | undefined;
   database: string;
   table: string;
+  create: boolean;
   like: string;
-  onChange: (database: string, table: string) => void;
+  onChange: (database: string, table: string, create: boolean) => void;
 }) {
   const { t } = useI18n();
   const conn = connection?.id;
@@ -33,25 +38,30 @@ export function TableSelect({
     if (conn !== undefined && database) useConnections.getState().loadObjects(conn, database);
   }, [conn, database]);
   useEffect(() => {
-    if (table || !tables) return;
+    if (table || create || !tables || !like) return;
     const name = like.replace(/\..*$/, "").toLowerCase();
     const found = tables.find((t) => t.toLowerCase() === name);
-    if (found) onChange(database, found);
-  }, [tables]);
+    onChange(database, found ?? "", !found);
+  }, [tables, like]);
 
   return (
     <div className="grid grid-cols-2 gap-4">
       <div className="flex flex-col gap-1">
         <Label className="text-xs text-muted-foreground">{t("compare.database")}</Label>
-        <DatabaseSelect connection={connection} value={database} onChange={(name) => name !== database && onChange(name, "")} />
+        <DatabaseSelect connection={connection} value={database} onChange={(name) => name !== database && onChange(name, "", create)} />
       </div>
       <div className="flex flex-col gap-1">
         <Label className="text-xs text-muted-foreground">{t("compare.table")}</Label>
-        <Select value={table} onValueChange={(name) => onChange(database, name)} disabled={!tables}>
+        <Select
+          value={create ? NEW : table}
+          onValueChange={(name) => (name === NEW ? onChange(database, "", true) : onChange(database, name, false))}
+          disabled={!tables}
+        >
           <SelectTrigger className="w-full" aria-label={t("compare.table")}>
             <SelectValue placeholder={t("compare.choose")} />
           </SelectTrigger>
           <SelectContent>
+            <SelectItem value={NEW}>{t("csv.new_table")}</SelectItem>
             {tables?.map((name) => (
               <SelectItem key={name} value={name}>
                 {name}

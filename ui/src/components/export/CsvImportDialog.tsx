@@ -1,4 +1,4 @@
-import { FileUp, FolderOpen, Loader2, Square, TriangleAlert } from "lucide-react";
+import { FileUp, FolderOpen, Loader2, Square, Table2, TriangleAlert } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
 import { Message, Statement, size } from "@/components/export/ImportDialog";
@@ -8,6 +8,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { designApi } from "@/lib/design";
 import { useI18n, type I18n } from "@/lib/i18n";
 import {
   csvApi,
@@ -22,8 +23,10 @@ import {
 import { onWorkerEvent, requestId, type ImportIssue, type ImportProgress, type ImportSummary, type UnevenRows } from "@/lib/worker";
 import { useApp } from "@/stores/app";
 import { connectionOf, useConnections } from "@/stores/connections";
+import { useTabs } from "@/stores/tabs";
 import { loadStructure } from "@/stores/tools";
 
+import { NewColumnHead, NewTableOptions, useNewTable } from "./NewTable";
 import { TableSelect } from "./TableSelect";
 import { TransactionNote } from "./TransactionNote";
 
@@ -40,11 +43,14 @@ const DELIMITERS: [string, string][] = [
 /** Preview rows shown; the preview reads more to find the format. */
 const SHOWN_ROWS = 20;
 
-type Running = { request: number; progress: ImportProgress | null };
-type Outcome =
+/** `made`: the name of the table the import makes, `null` for one that was
+ *  there. */
+type Running = { request: number; made: string | null; progress: ImportProgress | null };
+type Outcome = { made: string | null } & (
   | { kind: "done"; summary: ImportSummary }
   | { kind: "failed"; issue: ImportIssue }
-  | { kind: "cancelled"; progress: ImportProgress | null };
+  | { kind: "cancelled"; progress: ImportProgress | null }
+);
 
 /** For each column of the file, the table column of the same name, or
  *  without a header the one at the same place; each table column once. */
@@ -59,7 +65,7 @@ function autoMapping(preview: CsvPreview, columns: string[]): (string | null)[] 
   });
 }
 
-/** Adds the rows of a CSV file or an Excel sheet to a table: the format and the columns are
+/** Adds the rows of a CSV file or an Excel sheet to a table, also to a new one: the format and the columns are
  *  chosen on a preview, the rows go in as INSERT statements of many rows,
  *  over a connection of their own, with progress and cancel. */
 export function CsvImportDialog() {
@@ -96,23 +102,31 @@ export function CsvImportDialog() {
     }
   };
 
-  // A new window starts empty and reads the columns of the table.
+  const creating = target?.create ?? false;
+  const fresh = useNewTable(creating, driver, file, preview, emptyAsNull, nullText);
+
+  // A new window starts empty.
   useEffect(() => {
     setFile(null);
     setPreview(null);
     setMapping([]);
-    setColumns(null);
     setRunning(null);
     setOutcome(null);
     setError(null);
     setMode("insert");
-    if (!target) return;
-    if (target.file) {
-      setFile(target.file);
-      // The columns are matched once those of the table are here.
-      void reread(target.file.path, null, false, null);
-    }
-    if (!target.table) return;
+    if (!target?.file) return;
+    setFile(target.file);
+    // The columns are matched once those of the table are here.
+    void reread(target.file.path, null, false, null);
+  }, [target === null, target?.conn, target?.file]);
+
+  // Another table has other columns; the format of the file stays.
+  useEffect(() => {
+    setColumns(null);
+    setMapping([]);
+    setOutcome(null);
+    setError(null);
+    if (!target?.table) return;
     let live = true;
     loadStructure(target.conn, target.database, target.table, "table").then(
       (info) =>
@@ -126,7 +140,7 @@ export function CsvImportDialog() {
     return () => {
       live = false;
     };
-  }, [target]);
+  }, [target?.conn, target?.database, target?.table, target?.create]);
 
   useEffect(() => {
     if (driver) csvApi.options(driver).then(setOptions, (e) => setError(String(e)));
@@ -140,9 +154,10 @@ export function CsvImportDialog() {
         } else if (event.type === "imported") {
           setRunning((r) => {
             if (!r || r.request !== event.request) return r;
-            if ("Ok" in event.result) setOutcome({ kind: "done", summary: event.result.Ok });
-            else if (event.cancelled) setOutcome({ kind: "cancelled", progress: r.progress });
-            else setOutcome({ kind: "failed", issue: event.result.Err });
+            const { made } = r;
+            if ("Ok" in event.result) setOutcome({ kind: "done", made, summary: event.result.Ok });
+            else if (event.cancelled) setOutcome({ kind: "cancelled", made, progress: r.progress });
+            else setOutcome({ kind: "failed", made, issue: event.result.Err });
             return null;
           });
         }
@@ -152,6 +167,14 @@ export function CsvImportDialog() {
 
   // Files dropped meanwhile must not change the import.
   useEffect(() => useApp.setState({ importRunning: running !== null }), [running]);
+
+  // The tree shows the new table.
+  const madeTable = outcome?.kind === "done" ? outcome.made : null;
+  useEffect(() => {
+    if (madeTable !== null && target) {
+      useConnections.getState().refresh({ kind: "database", conn: target.conn, database: target.database });
+    }
+  }, [madeTable]);
 
   const shownRows = useMemo(() => preview?.rows.slice(0, SHOWN_ROWS) ?? [], [preview]);
 
@@ -179,8 +202,23 @@ export function CsvImportDialog() {
   // Columns found once the table's columns arrive after the file.
   if (preview && columns && mapping.length !== preview.columns) setMapping(autoMapping(preview, columns));
 
-  const mapped = mapping.filter((c) => c !== null).length;
-  const canStart = !!file && !!preview && !preview.decodeError && mapped > 0 && !running;
+  const goesTo = creating ? fresh.mapping : mapping;
+  const mapped = goesTo.filter((c) => c !== null).length;
+  const databases = connection?.databases.state === "loaded" ? connection.databases.value : [];
+  const objects = databases.find((d) => d.name === target.database)?.objects;
+  const newName = fresh.name.trim();
+  const exists =
+    creating &&
+    madeTable !== newName &&
+    objects?.state === "loaded" &&
+    objects.value.some((o) => (o.kind === "table" || o.kind === "view") && o.name.toLowerCase() === newName.toLowerCase());
+  const canStart =
+    !!file &&
+    !!preview &&
+    !preview.decodeError &&
+    mapped > 0 &&
+    !running &&
+    (creating ? !!target.database && !!newName && !exists && !fresh.guessing && madeTable !== newName : !!target.table);
 
   const start = async () => {
     if (!file || !preview) return;
@@ -188,17 +226,24 @@ export function CsvImportDialog() {
     setOutcome(null);
     setError(null);
     // Before the start: a short import is over before the call returns.
-    setRunning({ request, progress: null });
+    setRunning({ request, made: creating ? newName : null, progress: null });
     try {
+      let create: string[] = [];
+      if (creating) {
+        const plan = await designApi.statements(driver!, target.database, null, fresh.design());
+        if (plan.problems.length > 0) throw plan.problems.map((p) => tf(p.key, p.args)).join("\n");
+        create = plan.statements;
+      }
       await csvApi.start(target.conn, request, file.path, {
         format: preview.format,
         database: target.database,
-        table: target.table,
-        columns: mapping,
+        table: creating ? newName : target.table,
+        columns: goesTo,
         emptyAsNull,
         nullText,
-        mode,
+        mode: creating ? "insert" : mode,
         stopOnError,
+        create,
       });
     } catch (e) {
       setRunning(null);
@@ -221,207 +266,225 @@ export function CsvImportDialog() {
       <DialogContent className="flex max-h-[92vh] flex-col sm:max-w-4xl" showCloseButton={!running}>
         <DialogHeader>
           <DialogTitle>
-            {target.table ? tf("csv.title", { table: `${target.database}.${target.table}` }) : t("csv.title_open")}
+            {creating
+              ? t("csv.title_new")
+              : target.table
+                ? tf("csv.title", { table: `${target.database}.${target.table}` })
+                : t("csv.title_open")}
           </DialogTitle>
-          <DialogDescription>{t("csv.hint")}</DialogDescription>
+          <DialogDescription>{t(creating ? "csv.hint_new" : "csv.hint")}</DialogDescription>
         </DialogHeader>
         <TransactionNote conn={target.conn} text="import.open_transaction" />
 
-        <fieldset disabled={running !== null} className="flex min-h-0 flex-col gap-3">
-          {target.file && (
-            <TableSelect
-              connection={connection}
-              database={target.database}
-              table={target.table}
-              like={target.file.name}
-              onChange={(database, table) => useApp.setState({ csvImport: { ...target, file: file ?? target.file, database, table } })}
-            />
-          )}
-          <div className="flex min-w-0 items-center gap-2">
-            <Button variant="outline" size="sm" onClick={choose}>
-              <FolderOpen className="size-4" />
-              {t("import.choose")}
-            </Button>
-            {file ? (
-              <span className="min-w-0 truncate text-xs" title={file.path}>
-                <span className="font-mono">{file.name}</span>
-                <span className="text-muted-foreground"> · {size(file.size)}</span>
-              </span>
-            ) : (
-              <span className="text-xs text-muted-foreground">{t("import.no_file")}</span>
+        {/* A fieldset does not scroll: the box in it does. */}
+        <fieldset disabled={running !== null} className="contents">
+          <div className="-m-1 flex min-h-0 min-w-0 flex-col gap-3 overflow-y-auto p-1 *:shrink-0">
+            {(target.file || creating) && (
+              <TableSelect
+                connection={connection}
+                database={target.database}
+                table={target.table}
+                create={creating}
+                like={file?.name ?? ""}
+                onChange={(database, table, create) => useApp.setState({ csvImport: { ...target, database, table, create } })}
+              />
             )}
-          </div>
-
-          {format && (
-            <div className="flex flex-wrap items-end gap-x-4 gap-y-2">
-              {format.sheet !== null ? (
-                <Choice label={t("csv.sheet")}>
-                  <Select value={format.sheet} onValueChange={(sheet) => changeFormat({ sheet })}>
-                    <SelectTrigger size="sm" className="w-56">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {preview?.sheets.map((name) => (
-                        <SelectItem key={name} value={name}>
-                          {name}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </Choice>
+            <div className="flex min-w-0 items-center gap-2">
+              <Button variant="outline" size="sm" onClick={choose}>
+                <FolderOpen className="size-4" />
+                {t("import.choose")}
+              </Button>
+              {file ? (
+                <span className="min-w-0 truncate text-xs" title={file.path}>
+                  <span className="font-mono">{file.name}</span>
+                  <span className="text-muted-foreground"> · {size(file.size)}</span>
+                </span>
               ) : (
-                <>
-                  <Choice label={t("csv.encoding")}>
-                    <Select value={format.encoding} onValueChange={(v) => changeFormat({ encoding: v as CsvEncoding })}>
-                      <SelectTrigger size="sm" className="w-36">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {options?.encodings.map((e) => (
-                          <SelectItem key={e.id} value={e.id}>
-                            {e.label}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </Choice>
-                  <Choice label={t("csv.delimiter")}>
-                    <Select value={format.delimiter} onValueChange={(delimiter) => changeFormat({ delimiter })}>
-                      <SelectTrigger size="sm" className="w-36">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {DELIMITERS.map(([value, key]) => (
-                          <SelectItem key={key} value={value}>
-                            {t(key)}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </Choice>
-                  <Choice label={t("csv.quote")}>
-                    <Select
-                      value={format.quote ?? NO_QUOTE}
-                      onValueChange={(v) => changeFormat({ quote: v === NO_QUOTE ? null : v })}
-                    >
-                      <SelectTrigger size="sm" className="w-28">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value={'"'}>"</SelectItem>
-                        <SelectItem value="'">'</SelectItem>
-                        <SelectItem value={NO_QUOTE}>{t("csv.quote_none")}</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </Choice>
-                </>
+                <span className="text-xs text-muted-foreground">{t("import.no_file")}</span>
               )}
-              <label className="flex h-8 items-center gap-2 text-sm">
-                <Checkbox checked={format.header} onCheckedChange={(v) => changeFormat({ header: v === true })} />
-                {t("csv.header")}
-              </label>
             </div>
-          )}
 
-          {preview?.decodeError && <Message ok={false} text={tf("csv.decode_error", { error: preview.decodeError })} />}
+            {format && (
+              <div className="flex flex-wrap items-end gap-x-4 gap-y-2">
+                {format.sheet !== null ? (
+                  <Choice label={t("csv.sheet")}>
+                    <Select value={format.sheet} onValueChange={(sheet) => changeFormat({ sheet })}>
+                      <SelectTrigger size="sm" className="w-56">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {preview?.sheets.map((name) => (
+                          <SelectItem key={name} value={name}>
+                            {name}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </Choice>
+                ) : (
+                  <>
+                    <Choice label={t("csv.encoding")}>
+                      <Select value={format.encoding} onValueChange={(v) => changeFormat({ encoding: v as CsvEncoding })}>
+                        <SelectTrigger size="sm" className="w-36">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {options?.encodings.map((e) => (
+                            <SelectItem key={e.id} value={e.id}>
+                              {e.label}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </Choice>
+                    <Choice label={t("csv.delimiter")}>
+                      <Select value={format.delimiter} onValueChange={(delimiter) => changeFormat({ delimiter })}>
+                        <SelectTrigger size="sm" className="w-36">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {DELIMITERS.map(([value, key]) => (
+                            <SelectItem key={key} value={value}>
+                              {t(key)}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </Choice>
+                    <Choice label={t("csv.quote")}>
+                      <Select
+                        value={format.quote ?? NO_QUOTE}
+                        onValueChange={(v) => changeFormat({ quote: v === NO_QUOTE ? null : v })}
+                      >
+                        <SelectTrigger size="sm" className="w-28">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value={'"'}>"</SelectItem>
+                          <SelectItem value="'">'</SelectItem>
+                          <SelectItem value={NO_QUOTE}>{t("csv.quote_none")}</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </Choice>
+                  </>
+                )}
+                <label className="flex h-8 items-center gap-2 text-sm">
+                  <Checkbox checked={format.header} onCheckedChange={(v) => changeFormat({ header: v === true })} />
+                  {t("csv.header")}
+                </label>
+              </div>
+            )}
 
-          {preview && !preview.decodeError && target.table && (
-            <div className="min-h-0 flex-1 overflow-auto rounded-md border">
-              <table className="text-xs">
-                <thead className="sticky top-0 z-10 bg-background">
-                  <tr>
-                    {mapping.map((column, at) => (
-                      <th key={at} className="min-w-36 border-b border-r p-1 text-left align-top font-normal last:border-r-0">
-                        <Select
-                          value={column ?? SKIP}
-                          onValueChange={(v) =>
-                            setMapping((now) => now.map((c, k) => (k === at ? (v === SKIP ? null : v) : c)))
-                          }
-                        >
-                          <SelectTrigger size="sm" className={`h-7 w-full ${column ? "" : "text-muted-foreground"}`}>
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value={SKIP}>{t("csv.skip")}</SelectItem>
-                            {columns?.map((name) => (
-                              <SelectItem key={name} value={name} disabled={usedColumns.has(name) && name !== column}>
-                                {name}
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
-                        <p className="mt-1 truncate px-1 text-muted-foreground" title={preview.header?.[at]}>
-                          {preview.header ? (preview.header[at] ?? "") : tf("csv.column", { number: at + 1 })}
-                        </p>
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody className="selectable font-mono">
-                  {shownRows.map((row, r) => (
-                    <tr key={r} className="border-b last:border-b-0">
-                      {mapping.map((column, at) => (
-                        <td
+            {creating && file && preview && !preview.decodeError && <NewTableOptions table={fresh} exists={exists} />}
+            {creating && fresh.error && <Message ok={false} text={fresh.error} />}
+
+            {preview?.decodeError && <Message ok={false} text={tf("csv.decode_error", { error: preview.decodeError })} />}
+
+            {preview && !preview.decodeError && (target.table || creating) && (
+              <div className="max-h-[42vh] min-h-32 shrink-0 overflow-auto rounded-md border">
+                <table className="text-xs">
+                  <thead className="sticky top-0 z-10 bg-background">
+                    <tr>
+                      {Array.from({ length: preview.columns }, (_, at) => mapping[at] ?? null).map((column, at) => (
+                        <th
                           key={at}
-                          className={`max-w-64 truncate border-r px-2 py-0.5 last:border-r-0 ${column ? "" : "text-muted-foreground/60"}`}
-                          title={row[at]}
+                          className={`border-b border-r p-1 text-left align-top font-normal last:border-r-0 ${creating ? "min-w-48" : "min-w-36"}`}
                         >
-                          {row[at] ?? ""}
-                        </td>
+                          {creating ? (
+                            <NewColumnHead table={fresh} at={at} />
+                          ) : (
+                            <Select
+                              value={column ?? SKIP}
+                              onValueChange={(v) =>
+                                setMapping((now) => now.map((c, k) => (k === at ? (v === SKIP ? null : v) : c)))
+                              }
+                            >
+                              <SelectTrigger size="sm" className={`h-7 w-full ${column ? "" : "text-muted-foreground"}`}>
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectContent>
+                                <SelectItem value={SKIP}>{t("csv.skip")}</SelectItem>
+                                {columns?.map((name) => (
+                                  <SelectItem key={name} value={name} disabled={usedColumns.has(name) && name !== column}>
+                                    {name}
+                                  </SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
+                          )}
+                          <p className="mt-1 truncate px-1 text-muted-foreground" title={preview.header?.[at]}>
+                            {preview.header ? (preview.header[at] ?? "") : tf("csv.column", { number: at + 1 })}
+                          </p>
+                        </th>
                       ))}
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-              {shownRows.length === 0 && <p className="p-3 text-xs text-muted-foreground">{t("csv.no_rows")}</p>}
-            </div>
-          )}
+                  </thead>
+                  <tbody className="selectable font-mono">
+                    {shownRows.map((row, r) => (
+                      <tr key={r} className="border-b last:border-b-0">
+                        {Array.from({ length: preview.columns }, (_, at) => goesTo[at] ?? null).map((column, at) => (
+                          <td
+                            key={at}
+                            className={`max-w-64 truncate border-r px-2 py-0.5 last:border-r-0 ${column ? "" : "text-muted-foreground/60"}`}
+                            title={row[at]}
+                          >
+                            {row[at] ?? ""}
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                {shownRows.length === 0 && <p className="p-3 text-xs text-muted-foreground">{t("csv.no_rows")}</p>}
+              </div>
+            )}
 
-          {preview && !preview.decodeError && !outcome && (
-            <UnevenNote uneven={preview.uneven} text="csv.uneven_preview" i18n={i18n} />
-          )}
+            {preview && !preview.decodeError && !outcome && (
+              <UnevenNote uneven={preview.uneven} text="csv.uneven_preview" i18n={i18n} />
+            )}
 
-          {preview && !preview.decodeError && (
-            <div className="grid grid-cols-[auto_1fr] items-center gap-x-4 gap-y-2">
-              <span />
-              <label className="flex items-center gap-2 text-sm">
-                <Checkbox checked={emptyAsNull} onCheckedChange={(v) => setEmptyAsNull(v === true)} />
-                {t("csv.empty_as_null")}
-              </label>
-              <Label htmlFor="csv-null" className="text-sm font-normal">
-                {t("csv.null_text")}
-              </Label>
-              <Input
-                id="csv-null"
-                className="h-8 w-40 font-mono"
-                placeholder={t("csv.null_text_none")}
-                value={nullText}
-                onChange={(e) => setNullText(e.target.value)}
-              />
-              {options && options.modes.length > 1 && (
-                <>
-                  <Label className="text-sm font-normal">{t("csv.mode")}</Label>
-                  <Select value={mode} onValueChange={(v) => setMode(v as InsertMode)}>
-                    <SelectTrigger size="sm" className="w-fit min-w-64">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {options.modes.map((m) => (
-                        <SelectItem key={m} value={m}>
-                          {t(`csv.mode_${m}`)}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </>
-              )}
-              <span />
-              <label className="flex items-center gap-2 text-sm">
-                <Checkbox checked={stopOnError} onCheckedChange={(v) => setStopOnError(v === true)} />
-                {t("import.stop_on_error")}
-              </label>
-            </div>
-          )}
+            {preview && !preview.decodeError && (
+              <div className="grid grid-cols-[auto_1fr] items-center gap-x-4 gap-y-2">
+                <span />
+                <label className="flex items-center gap-2 text-sm">
+                  <Checkbox checked={emptyAsNull} onCheckedChange={(v) => setEmptyAsNull(v === true)} />
+                  {t("csv.empty_as_null")}
+                </label>
+                <Label htmlFor="csv-null" className="text-sm font-normal">
+                  {t("csv.null_text")}
+                </Label>
+                <Input
+                  id="csv-null"
+                  className="h-8 w-40 font-mono"
+                  placeholder={t("csv.null_text_none")}
+                  value={nullText}
+                  onChange={(e) => setNullText(e.target.value)}
+                />
+                {!creating && options && options.modes.length > 1 && (
+                  <>
+                    <Label className="text-sm font-normal">{t("csv.mode")}</Label>
+                    <Select value={mode} onValueChange={(v) => setMode(v as InsertMode)}>
+                      <SelectTrigger size="sm" className="w-fit min-w-64">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {options.modes.map((m) => (
+                          <SelectItem key={m} value={m}>
+                            {t(`csv.mode_${m}`)}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </>
+                )}
+                <span />
+                <label className="flex items-center gap-2 text-sm">
+                  <Checkbox checked={stopOnError} onCheckedChange={(v) => setStopOnError(v === true)} />
+                  {t("import.stop_on_error")}
+                </label>
+              </div>
+            )}
+          </div>
         </fieldset>
 
         {running && (
@@ -446,6 +509,19 @@ export function CsvImportDialog() {
         {outcome && <OutcomeView outcome={outcome} sheet={format?.sheet != null} i18n={i18n} />}
 
         <div className="flex items-center justify-end gap-2">
+          {madeTable !== null && !running && (
+            <Button
+              variant="outline"
+              onClick={() => {
+                const object = { kind: "table" as const, name: madeTable };
+                useTabs.getState().openNode({ kind: "object", conn: target.conn, database: target.database, object }, true);
+                useApp.setState({ csvImport: null });
+              }}
+            >
+              <Table2 className="size-4" />
+              {t("csv.open_table")}
+            </Button>
+          )}
           {preview && !running && (
             <span className="mr-auto text-xs text-muted-foreground">
               {tf("csv.mapped", { mapped, columns: preview.columns })}
@@ -495,7 +571,12 @@ function OutcomeView({ outcome, sheet, i18n }: { outcome: Outcome; sheet: boolea
   const { t, tf } = i18n;
   switch (outcome.kind) {
     case "cancelled":
-      return <Message ok={false} text={tf("csv.cancelled", { rows: outcome.progress?.rows ?? 0 })} />;
+      return (
+        <Message
+          ok={false}
+          text={outcome.made !== null ? t("csv.cancelled_new") : tf("csv.cancelled", { rows: outcome.progress?.rows ?? 0 })}
+        />
+      );
     case "failed":
       return (
         <div className="flex flex-col gap-1.5">
@@ -508,7 +589,11 @@ function OutcomeView({ outcome, sheet, i18n }: { outcome: Outcome; sheet: boolea
             }
           />
           {outcome.issue.statement && <Statement text={outcome.issue.statement} />}
-          {outcome.issue.line && <p className="text-xs text-muted-foreground">{t("csv.failed_hint")}</p>}
+          {outcome.made !== null ? (
+            <p className="text-xs text-muted-foreground">{t("csv.failed_new")}</p>
+          ) : (
+            outcome.issue.line && <p className="text-xs text-muted-foreground">{t("csv.failed_hint")}</p>
+          )}
         </div>
       );
     case "done": {

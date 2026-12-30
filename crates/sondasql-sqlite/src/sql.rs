@@ -6,6 +6,7 @@ use sondasql_core::edit::Dialect;
 use sondasql_core::maintenance::{Maintenance, MaintenanceKind};
 use sondasql_core::objects::{ObjectDesign, ObjectStatements};
 use sondasql_core::sql::SqlSyntax;
+use sondasql_core::table_guess::ColumnKind;
 use sondasql_core::{ObjectKind, PageQuery, Value};
 
 /// `name` in double quotes, inner quotes doubled.
@@ -351,6 +352,21 @@ impl Dialect for SqliteDialect {
 
     fn comments(&self) -> bool {
         false
+    }
+
+    /// Dates and times are texts here; the type of a date tells people what
+    /// it is.
+    fn types_for(&self, kinds: &[ColumnKind]) -> Vec<(String, String)> {
+        let of = |kind: &ColumnKind| match kind {
+            ColumnKind::Integer { .. } => "integer",
+            ColumnKind::Decimal { .. } => "decimal",
+            ColumnKind::Float => "real",
+            ColumnKind::Date => "date",
+            ColumnKind::DateTime { .. } => "datetime",
+            ColumnKind::Time { .. } | ColumnKind::Text { .. } => "text",
+        };
+        let types = kinds.iter().map(of);
+        types.map(|name| (name.to_owned(), String::new())).collect()
     }
 
     fn data_types(&self) -> &'static [&'static str] {

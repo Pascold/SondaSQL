@@ -7,6 +7,7 @@ use sondasql_core::edit::Dialect;
 use sondasql_core::maintenance::{Maintenance, MaintenanceKind};
 use sondasql_core::objects::{ObjectDesign, ObjectStatements};
 use sondasql_core::sql::SqlSyntax;
+use sondasql_core::table_guess::ColumnKind;
 use sondasql_core::{ColumnInfo, Error, ObjectKind, PageQuery, Value};
 
 use crate::namespace;
@@ -1033,6 +1034,56 @@ impl Dialect for PostgresDialect {
         design: &TableDesign,
     ) -> Vec<String> {
         crate::design::statements(&schema_of(database), original, design)
+    }
+
+    fn types_for(&self, kinds: &[ColumnKind]) -> Vec<(String, String)> {
+        let of = |kind: &ColumnKind| match *kind {
+            ColumnKind::Integer { big: false } => ("integer", String::new()),
+            ColumnKind::Integer { big: true } => ("bigint", String::new()),
+            ColumnKind::Decimal { whole, places } => {
+                ("numeric", format!("{},{places}", whole + places))
+            }
+            ColumnKind::Float => ("double precision", String::new()),
+            ColumnKind::Date => ("date", String::new()),
+            ColumnKind::DateTime { .. } => ("timestamp", String::new()),
+            ColumnKind::Time { .. } => ("time", String::new()),
+            ColumnKind::Text { .. } => ("text", String::new()),
+        };
+        let types = kinds.iter().map(of);
+        types
+            .map(|(name, length)| (name.to_owned(), length))
+            .collect()
+    }
+
+    /// Times with a zone are written in that of the session.
+    fn compare_session(&self) -> &'static [&'static str] {
+        &[
+            "SET DateStyle TO ISO",
+            "SET IntervalStyle TO postgres",
+            "SET extra_float_digits TO 1",
+            "SET TimeZone TO 'UTC'",
+        ]
+    }
+
+    /// A counter that is further already stays there.
+    fn count_on(&self, database: &str, table: &str, columns: &[ColumnInfo]) -> Vec<String> {
+        let target = self.qualify(database, table);
+        let counted = |c: &&ColumnInfo| {
+            let default = c.default.as_deref().unwrap_or_default();
+            default.starts_with("nextval(") || c.extra.to_ascii_uppercase().contains("IDENTITY")
+        };
+        let statement = |c: &ColumnInfo| {
+            let sequence = format!(
+                "pg_get_serial_sequence({}, {})",
+                literal(&Value::Text(target.clone())),
+                literal(&Value::Text(c.name.clone()))
+            );
+            format!(
+                "SELECT setval({sequence}, greatest(max({}), nextval({sequence}) - 1)) FROM {target}",
+                quote_ident(&c.name)
+            )
+        };
+        columns.iter().filter(counted).map(statement).collect()
     }
 
     fn data_types(&self) -> &'static [&'static str] {

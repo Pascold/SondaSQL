@@ -232,10 +232,10 @@ impl<R: Read> Read for Counted<R> {
 pub(crate) const MAX_STATEMENT: usize = 1024 * 1024 * 1024;
 
 /// The error for a statement or row that is too long.
+pub(crate) const TOO_LONG: &str = "the file has a statement or row of more than 1 GB";
+
 pub(crate) fn too_long() -> ImportError {
-    ImportError::Failed(ImportIssue::failed(
-        "the file has a statement or row of more than 1 GB",
-    ))
+    ImportError::Failed(ImportIssue::failed(TOO_LONG))
 }
 
 /// The script to import: a file, compressed with gzip or not, or any
