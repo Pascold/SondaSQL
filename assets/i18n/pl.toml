@@ -539,6 +539,7 @@ failed = "Eksport się nie udał: {error}"
 privileges = "Uprawnienia (GRANT) ról, które istnieją w miejscu importu"
 nothing = "Wybierz co najmniej jedną tabelę lub widok."
 csv_hint = "Używa ustawień CSV z eksportu wyników: separatora, nagłówka, tekstu NULL, BOM i zabezpieczenia przed formułami."
+xlsx_sheets = "Każda tabela i widok dostaje własny arkusz."
 
 [file]
 open_menu = "Otwórz plik SQL…"

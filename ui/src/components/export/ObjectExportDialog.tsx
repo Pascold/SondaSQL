@@ -22,8 +22,9 @@ type Exported = Extract<WorkerEvent, { type: "exported" }>;
 type Outcome = { ok: boolean; text: string };
 
 /** Exports a whole database, or a whole table or view, to a file: SQL with
- *  structure, data or both, or one table as CSV or an Excel file. The core writes the file
- *  in the background and reports its progress. */
+ *  structure, data or both, an Excel file with a sheet for each table, or
+ *  one table as CSV. The core writes the file in the background and reports
+ *  its progress. */
 export function ObjectExportDialog() {
   const { t, tf } = useI18n();
   const target = useApp((s) => s.objectExport);
@@ -129,7 +130,11 @@ export function ObjectExportDialog() {
         }
       : format === "csv"
         ? { kind: "csv", database: target.database, table: single!, options: csvDefaults }
-        : { kind: "xlsx", database: target.database, table: single! };
+        : {
+            kind: "xlsx",
+            database: target.database,
+            tables: single ? [single] : tables.filter((o) => chosen.has(o.name)).map((o) => o.name),
+          };
     const request = requestId();
     setOutcome(null);
     try {
@@ -143,6 +148,43 @@ export function ObjectExportDialog() {
     }
   };
 
+  const objectList = (
+    <>
+      <Label className="self-start pt-1">{t("dump.objects")}</Label>
+      <div className="flex min-w-0 flex-col gap-1.5">
+        <div className="flex items-center gap-2 text-xs text-muted-foreground">
+          {tf("dump.objects_count", { chosen: chosen.size, total: tables.length })}
+          <button type="button" className="text-primary hover:underline" onClick={() => setChosen(new Set(tables.map((o) => o.name)))}>
+            {t("dump.select_all")}
+          </button>
+          <button type="button" className="text-primary hover:underline" onClick={() => setChosen(new Set())}>
+            {t("dump.select_none")}
+          </button>
+        </div>
+        <div className="max-h-44 overflow-y-auto rounded-md border p-1.5">
+          {objects?.state !== "loaded" ? (
+            <Loader2 className="m-1 size-4 animate-spin text-muted-foreground" />
+          ) : (
+            tables.map((o) => (
+              <label key={o.name} className="flex cursor-pointer items-center gap-2 rounded px-1.5 py-0.5 hover:bg-accent/60">
+                <Checkbox
+                  checked={chosen.has(o.name)}
+                  onCheckedChange={(value) => {
+                    const next = new Set(chosen);
+                    if (value === true) next.add(o.name);
+                    else next.delete(o.name);
+                    setChosen(next);
+                  }}
+                />
+                <span className="truncate font-mono text-xs">{o.name}</span>
+                {o.kind === "view" && <span className="ml-auto text-[11px] text-muted-foreground">{t("tree.view")}</span>}
+              </label>
+            ))
+          )}
+        </div>
+      </div>
+    </>
+  );
   const progress = running?.progress;
   const share = progress && progress.total > 0 ? Math.min(1, progress.done / progress.total) : 0;
 
@@ -167,20 +209,16 @@ export function ObjectExportDialog() {
         <TransactionNote conn={target.conn} text="dump.open_transaction" />
 
         <fieldset disabled={running !== null} className="grid grid-cols-[9rem_1fr] items-center gap-x-4 gap-y-3">
-          {single && (
-            <>
-              <Label>{t("export.format")}</Label>
-              <Segments
-                value={format}
-                onChange={(v) => setFormat(v as "sql" | "csv" | "xlsx")}
-                items={[
-                  ["sql", "SQL"],
-                  ["csv", "CSV"],
-                  ["xlsx", "Excel"],
-                ]}
-              />
-            </>
-          )}
+          <Label>{t("export.format")}</Label>
+          <Segments
+            value={format}
+            onChange={(v) => {
+              setFormat(v as "sql" | "csv" | "xlsx");
+              setOutcome(null);
+            }}
+            items={[["sql", "SQL"], ...(single ? [["csv", "CSV"] as [string, string]] : []), ["xlsx", "Excel"]]}
+          />
+          {!sql && !single && objectList}
           {sql ? (
             <>
               <Label>{t("dump.content")}</Label>
@@ -195,43 +233,7 @@ export function ObjectExportDialog() {
                 </SelectContent>
               </Select>
 
-              {!single && (
-                <>
-                  <Label className="self-start pt-1">{t("dump.objects")}</Label>
-                  <div className="flex min-w-0 flex-col gap-1.5">
-                    <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                      {tf("dump.objects_count", { chosen: chosen.size, total: tables.length })}
-                      <button type="button" className="text-primary hover:underline" onClick={() => setChosen(new Set(tables.map((o) => o.name)))}>
-                        {t("dump.select_all")}
-                      </button>
-                      <button type="button" className="text-primary hover:underline" onClick={() => setChosen(new Set())}>
-                        {t("dump.select_none")}
-                      </button>
-                    </div>
-                    <div className="max-h-44 overflow-y-auto rounded-md border p-1.5">
-                      {objects?.state !== "loaded" ? (
-                        <Loader2 className="m-1 size-4 animate-spin text-muted-foreground" />
-                      ) : (
-                        tables.map((o) => (
-                          <label key={o.name} className="flex cursor-pointer items-center gap-2 rounded px-1.5 py-0.5 hover:bg-accent/60">
-                            <Checkbox
-                              checked={chosen.has(o.name)}
-                              onCheckedChange={(value) => {
-                                const next = new Set(chosen);
-                                if (value === true) next.add(o.name);
-                                else next.delete(o.name);
-                                setChosen(next);
-                              }}
-                            />
-                            <span className="truncate font-mono text-xs">{o.name}</span>
-                            {o.kind === "view" && <span className="ml-auto text-[11px] text-muted-foreground">{t("tree.view")}</span>}
-                          </label>
-                        ))
-                      )}
-                    </div>
-                  </div>
-                </>
-              )}
+              {!single && objectList}
 
               <span />
               <div className="flex flex-col gap-2">
@@ -261,7 +263,10 @@ export function ObjectExportDialog() {
           ) : (
             <>
               <span />
-              <p className="text-xs text-muted-foreground">{t(format === "csv" ? "dump.csv_hint" : "export.hint_xlsx")}</p>
+              <p className="text-xs text-muted-foreground">
+                {!single && `${t("dump.xlsx_sheets")} `}
+                {t(format === "csv" ? "dump.csv_hint" : "export.hint_xlsx")}
+              </p>
             </>
           )}
         </fieldset>

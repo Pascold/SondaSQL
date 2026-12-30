@@ -385,12 +385,14 @@ const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 const RELATIONS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 const PACKAGE: &str = "http://schemas.openxmlformats.org/package/2006";
 
-/// A workbook with the rows of one table, or of one result. More rows than
-/// a sheet can hold go on in another one.
+/// A workbook with the rows of tables, or of one result, each in a sheet of
+/// its own. More rows than a sheet can hold go on in another one.
 pub struct Workbook {
     archive: Archive,
     table: String,
     sheets: Vec<String>,
+    /// The open table has a sheet.
+    begun: bool,
     /// Rows of the open sheet, and the names above them.
     rows: u32,
     columns: Vec<String>,
@@ -405,6 +407,7 @@ impl Workbook {
             archive: Archive::default(),
             table: table.to_owned(),
             sheets: Vec::new(),
+            begun: false,
             rows: 0,
             columns: Vec::new(),
             max_rows: MAX_ROWS,
@@ -412,9 +415,36 @@ impl Workbook {
         }
     }
 
-    /// Adds the rows of `result`; every call has the same columns.
+    /// Ends the sheet of the table before; the rows that follow are those of
+    /// `table`.
+    pub fn next_table(&mut self, out: &mut dyn Write, table: &str) -> std::io::Result<()> {
+        if !self.begun {
+            self.begin_sheet(out, &[])?;
+        }
+        self.end_sheet(out)?;
+        self.begun = false;
+        self.columns.clear();
+        self.table = table.to_owned();
+        Ok(())
+    }
+
+    /// A name for the next sheet that no other one has; Excel does not tell
+    /// capitals from small letters.
+    fn free_name(&self) -> String {
+        let taken = |name: &String| {
+            let name = name.to_lowercase();
+            self.sheets.iter().any(|s| s.to_lowercase() == name)
+        };
+        (1..)
+            .map(|number| sheet_name(&self.table, number))
+            .find(|name| !taken(name))
+            .expect("numbers do not end")
+    }
+
+    /// Adds the rows of `result`; every call for a table has the same
+    /// columns.
     pub fn add(&mut self, out: &mut dyn Write, result: &ResultSet) -> std::io::Result<()> {
-        if self.sheets.is_empty() {
+        if !self.begun {
             self.columns = result.columns.iter().map(|c| c.name.clone()).collect();
             if self.columns.len() > MAX_COLUMNS {
                 return Err(too_large("more than 16384 columns"));
@@ -422,7 +452,7 @@ impl Workbook {
         }
         let mut rows = result.rows.as_slice();
         loop {
-            if self.sheets.is_empty() || (self.rows >= self.max_rows && !rows.is_empty()) {
+            if !self.begun || (self.rows >= self.max_rows && !rows.is_empty()) {
                 self.begin_sheet(out, rows)?;
             }
             let fits = rows.len().min((self.max_rows - self.rows) as usize);
@@ -485,11 +515,11 @@ impl Workbook {
     /// Starts a sheet with the names of the columns; `rows` tell how wide
     /// they are.
     fn begin_sheet(&mut self, out: &mut dyn Write, rows: &[Vec<Value>]) -> std::io::Result<()> {
-        if !self.sheets.is_empty() {
+        if std::mem::replace(&mut self.begun, true) {
             self.end_sheet(out)?;
         }
-        let number = self.sheets.len() + 1;
-        self.sheets.push(sheet_name(&self.table, number));
+        self.sheets.push(self.free_name());
+        let number = self.sheets.len();
         self.archive
             .begin(out, &format!("xl/worksheets/sheet{number}.xml"))?;
         let mut text = format!(
@@ -542,7 +572,7 @@ impl Workbook {
     /// Writes the rest of the workbook. Returns how many texts were cut
     /// because a cell cannot hold them.
     pub fn finish(mut self, out: &mut dyn Write) -> std::io::Result<u64> {
-        if self.sheets.is_empty() {
+        if !self.begun {
             self.begin_sheet(out, &[])?;
         }
         self.end_sheet(out)?;
@@ -778,6 +808,37 @@ mod tests {
         assert!(second.contains(r#"<c r="A2" s="2"><v>3</v></c>"#));
         assert!(second.contains(r#"<c r="A4" s="2"><v>5</v></c>"#));
         assert!(files["[Content_Types].xml"].contains("sheet2.xml"));
+    }
+
+    #[test]
+    fn tables_have_sheets_of_their_own() {
+        let mut bytes = Vec::new();
+        let long = "x".repeat(40);
+        let mut book = Workbook::new("people");
+        let rows = |n| vec![vec![Value::Int(n)]];
+        book.add(&mut bytes, &result(&["id"], rows(1))).unwrap();
+        book.next_table(&mut bytes, "empty").unwrap();
+        book.add(&mut bytes, &result(&["nothing"], Vec::new()))
+            .unwrap();
+        for (n, name) in [(3, "PEOPLE"), (4, long.as_str()), (5, long.as_str())] {
+            book.next_table(&mut bytes, name).unwrap();
+            book.add(&mut bytes, &result(&["other"], rows(n))).unwrap();
+        }
+        book.finish(&mut bytes).unwrap();
+        let files = unpack(&bytes);
+        let list = &files["xl/workbook.xml"];
+        for name in ["people", "empty", "PEOPLE (2)", &"x".repeat(31)] {
+            assert!(list.contains(&format!("name=\"{name}\"")), "{name}: {list}");
+        }
+        assert!(list.contains(&format!("name=\"{} (2)\"", "x".repeat(27))));
+        let second = &files["xl/worksheets/sheet2.xml"];
+        assert!(
+            second.contains(">nothing<") && !second.contains("r=\"A2\""),
+            "{second}"
+        );
+        let third = &files["xl/worksheets/sheet3.xml"];
+        assert!(third.contains(">other<") && third.contains("<v>3</v>"));
+        assert!(!files.contains_key("xl/worksheets/sheet6.xml"));
     }
 
     #[test]

@@ -93,8 +93,12 @@ pub enum ExportJob {
         table: String,
         options: CsvOptions,
     },
-    /// Every row of one table or view as an Excel workbook.
-    Xlsx { database: String, table: String },
+    /// Every row of tables and views as an Excel workbook, each in a sheet of
+    /// its own.
+    Xlsx {
+        database: String,
+        tables: Vec<String>,
+    },
 }
 
 impl ExportJob {
@@ -185,7 +189,7 @@ pub async fn run(
             table,
             options,
         } => export.csv(database, table, options).await,
-        ExportJob::Xlsx { database, table } => export.xlsx(database, table).await,
+        ExportJob::Xlsx { database, tables } => export.xlsx(database, tables).await,
     };
     if snapshot.is_ok() {
         if let Err(error) = export.connection.end_snapshot(database).await {
@@ -769,16 +773,26 @@ impl Export<'_> {
         self.summary()
     }
 
-    async fn xlsx(&mut self, database: &str, table: &str) -> Result<ExportSummary, ExportError> {
-        self.total = 1;
-        self.report(table)?;
-        let mut book = crate::xlsx::Workbook::new(table);
-        self.rows_of(database, table, None, |mut out, _, rows| {
-            book.add(&mut out, rows)
-        })
-        .await?;
+    async fn xlsx(
+        &mut self,
+        database: &str,
+        tables: &[String],
+    ) -> Result<ExportSummary, ExportError> {
+        self.total = tables.len();
+        let first = tables.first().map_or("", String::as_str);
+        let mut book = crate::xlsx::Workbook::new(first);
+        for (at, table) in tables.iter().enumerate() {
+            self.report(table)?;
+            if at > 0 {
+                book.next_table(&mut self.out, table)?;
+            }
+            self.rows_of(database, table, None, |mut out, _, rows| {
+                book.add(&mut out, rows)
+            })
+            .await?;
+            self.done += 1;
+        }
         let cut = book.finish(&mut self.out)?;
-        self.done = 1;
         Ok(ExportSummary {
             cut,
             ..self.summary()?
@@ -918,7 +932,11 @@ impl Export<'_> {
 /// `None` where comparing is not sure to follow the order: only whole
 /// numbers and plain texts are (a `FLOAT` is not shown exactly, and MySQL
 /// sorts an `ENUM` by number but compares it as text).
-fn after_last(dialect: &dyn Dialect, rows: &crate::ResultSet, key: &[String]) -> Option<String> {
+pub(crate) fn after_last(
+    dialect: &dyn Dialect,
+    rows: &crate::ResultSet,
+    key: &[String],
+) -> Option<String> {
     let last = rows.rows.last()?;
     let mut parts = Vec::new();
     for name in key {

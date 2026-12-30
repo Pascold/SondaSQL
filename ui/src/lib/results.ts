@@ -298,7 +298,8 @@ export interface DumpOptions {
 export type ExportJob =
   | { kind: "sql"; database: string; options: DumpOptions }
   | { kind: "csv"; database: string; table: string; options: CsvOptions }
-  | { kind: "xlsx"; database: string; table: string };
+  /** Each table in a sheet of its own. */
+  | { kind: "xlsx"; database: string; tables: string[] };
 
 /** Tables copied to a database of another connection, or of the same. */
 export interface CopyJob {
