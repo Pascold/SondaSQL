@@ -159,6 +159,9 @@ oglądasz jej dane albo piszesz SQL i go uruchamiasz.
 - **Diagram relacji** (prawy klik na bazie albo tabeli): tabele i klucze
   obce między nimi, do przesuwania, przeszukiwania i zapisania jako obraz
   PNG albo rysunek SVG.
+
+  <a href="docs/diagram.png"><img src="docs/diagram.png" alt="Diagram relacji bazy sklepu" width="760"></a>
+
 - **Zerwane połączenia** otwierają się same ponownie (po uśpieniu albo
   restarcie serwera); polecenie, które tylko czyta, wykonuje się jeszcze
   raz na nowym połączeniu.
@@ -223,7 +226,8 @@ oglądasz jej dane albo piszesz SQL i go uruchamiasz.
   w tabeli, mogą zatrzymać import, zostać pominięte albo zastąpić stare.
   Wiersze ze zbyt małą lub zbyt dużą liczbą pól są wskazywane. W pliku
   Excela (`.xlsx`, `.xlsm`) wybierasz arkusz; daty, godziny i wyniki
-  formuł wchodzą jako takie.
+  formuł wchodzą jako takie. Pliki upuszczone na okno też się tam
+  otwierają.
 - **Historia zapytań** (Ctrl+H): każde wykonane zapytanie, z sesją, bazą i
   czasem, z wyszukiwaniem; kliknięcie wstawia je z powrotem do edytora.
 - **Podpowiadanie nazw** (Ctrl+Spacja albo kropka po nazwie lub aliasie tabeli):

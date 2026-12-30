@@ -161,6 +161,9 @@ and run it.
 - **Relation diagram** (a right click on a database or a table): the tables
   and the foreign keys between them, to move around, search and save as a
   PNG picture or an SVG drawing.
+
+  <a href="docs/diagram.png"><img src="docs/diagram.png" alt="Relation diagram of a shop database" width="760"></a>
+
 - **Lost connections** are opened again by themselves (after sleep or a
   restart of the server); a command that only reads runs again on the new
   connection.
@@ -222,7 +225,7 @@ and run it.
   table can stop the import, be skipped or replace the old ones. Rows with
   too few or too many fields are pointed out. Of an Excel file (`.xlsx`,
   `.xlsm`) you choose the sheet; dates, times and the results of formulas
-  arrive as such.
+  arrive as such. Files dropped on the window open there too.
 - **Query history** (Ctrl+H): every statement run, with session, database
   and time, searchable; a click puts it back into the editor.
 - **Name completion** (Ctrl+Space, or a dot after a table name or alias):

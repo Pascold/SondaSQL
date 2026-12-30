@@ -12,8 +12,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Relation diagram** (a right click on a database, a schema or a table):
   the tables with their columns and the foreign keys between them, arranged
   by themselves. Tables can be dragged and keep their place; a click shows
-  what a table is related to, and a double click opens it. The diagram is
-  saved as a PNG picture or an SVG drawing.
+  what a table is related to, and a double click opens it. The lines go
+  around the tables on their way. The diagram is saved as a PNG picture or
+  an SVG drawing.
 - **Import of Excel files** (`.xlsx`, `.xlsm`) into a table, in the window
   that imports CSV files: choose the sheet, see its rows and match the
   columns. Dates, times and the results of formulas arrive as such, and
@@ -21,10 +22,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Copying tables to a server without their collations**, such as from
   MariaDB 11 to 10.6 or to MySQL: SondaSQL offers the most similar
   collations that the server has and copies after a yes. Before, it
-  refused.
+  refused. Collations named only in the code of a view, a generated
+  column, a check or a routine are found too.
+- **CSV and Excel files dropped on the window** open in the import window,
+  with the table in sight or the one with the name of the file chosen.
 
 ### Fixed
 
+- **Narrow windows:** buttons of the toolbars above a query and the rows of
+  a table that do not fit go to a second line; before, they were out of
+  sight.
 - **Import and export windows** no longer wait forever when the work is
   over in a moment, such as an import that fails at its first row.
 - **PostgreSQL keys to partitioned tables** are listed once in the
