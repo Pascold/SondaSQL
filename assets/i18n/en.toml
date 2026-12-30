@@ -668,6 +668,7 @@ only_sql = "This window imports SQL files"
 running = "An import is running: wait for its end or cancel it"
 window = "Close the open window first"
 needs_connection = "Connect to a database first"
+import_database = "Drop to import the rows into {database}"
 
 [template]
 menu = "New query"

@@ -668,6 +668,7 @@ only_sql = "To okno importuje pliki SQL"
 running = "Trwa import: poczekaj na koniec albo go anuluj"
 window = "Najpierw zamknij otwarte okno"
 needs_connection = "Najpierw połącz się z bazą"
+import_database = "Upuść, aby zaimportować wiersze do {database}"
 
 [template]
 menu = "Nowe zapytanie"

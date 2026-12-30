@@ -68,6 +68,7 @@ import { useShortcuts } from "@/hooks/useShortcuts";
 import { keymapOf, useKeymap } from "@/lib/keymap";
 import { api, type Release, type Settings, type Startup } from "@/lib/api";
 import { filesApi } from "@/lib/files";
+import { TreeDrag, treeEdge, type DropPlace } from "@/lib/dropTarget";
 import { I18nContext, makeI18n, type I18n } from "@/lib/i18n";
 import { applyTheme } from "@/lib/theme";
 import { listenToWorker, onWorkerEvent, type ObjectKind } from "@/lib/worker";
@@ -255,8 +256,10 @@ function Shell({ startup }: { startup: Startup }) {
   const saveSqlFile = queryTab ? (as: boolean) => void saveFile(queryTab, as) : null;
   /** What files dropped on the window do: those with rows go into the import
    *  window, one at a time, with the table in sight; SQL files open in query
-   *  editors. An open import window takes the file for itself. */
-  const planDrop = (paths: string[]): DropPlan => {
+   *  editors. An open import window takes the file for itself. A table or a
+   *  database of the tree under the cursor takes the rows, whatever is
+   *  open. */
+  const planDrop = (paths: string[], over: DropPlace | null): DropPlan => {
     const app = useApp.getState();
     const rows = paths.find(isRowsFile);
     const scripts = paths.filter((path) => !isRowsFile(path));
@@ -273,21 +276,25 @@ function Shell({ startup }: { startup: Startup }) {
       if (scripts.length === 0) return { key: "drop.only_sql", run: null };
       return { key: "drop.choose", run: take(scripts[0], (importDropped) => useApp.setState({ importDropped })) };
     }
-    if (!currentConnection) return { key: "drop.needs_connection", run: null };
+    const overConnection = rows && over ? connectionOf(useConnections.getState().list, over.conn) : undefined;
+    const connection = overConnection ?? currentConnection;
+    if (!connection) return { key: "drop.needs_connection", run: null };
     // Another window that waits for an answer comes first.
     if (document.querySelector("[role=dialog], [role=alertdialog]")) return { key: "drop.window", run: null };
     const open = () => scripts.forEach((path) => openSqlFile(path));
     if (!rows) return { key: "drop.open", run: open };
-    if (currentConnection.session.read_only) return { key: "csv.read_only", run: null };
-    const conn = currentConnection.id;
+    if (connection.session.read_only) return { key: "csv.read_only", run: null, tree: true };
+    const conn = connection.id;
     const node = activeTab?.kind === "info" || activeTab?.kind === "object" ? activeTab.node : selected;
     const place = node && node.kind !== "server" && node.conn === conn ? node : null;
-    const database = place?.database ?? "";
-    const table = place?.kind === "object" && place.object.kind === "table" ? place.object.name : "";
+    const database = overConnection ? over!.database : (place?.database ?? "");
+    const shown = place?.kind === "object" && place.object.kind === "table" ? place.object.name : "";
+    const table = overConnection ? over!.table : shown;
     const show = take(rows, (file) => useApp.setState({ csvImport: { conn, database, table, file } }));
     return {
-      key: table ? "drop.import_into" : "drop.import",
-      args: { table: `${database}.${table}` },
+      key: table ? "drop.import_into" : overConnection ? "drop.import_database" : "drop.import",
+      args: { table: `${database}.${table}`, database },
+      tree: true,
       run: () => {
         open();
         show();
@@ -298,16 +305,38 @@ function Shell({ startup }: { startup: Startup }) {
   planNow.current = planDrop;
   const [dragged, setDragged] = useState<{ plan: DropPlan; paths: string[] } | null>(null);
   useEffect(() => {
+    let drag: TreeDrag | null = null;
+    let over: DropPlace | null = null;
+    const end = () => {
+      drag?.end();
+      drag = null;
+    };
     const unlisten = getCurrentWebview().onDragDropEvent(({ payload }) => {
       if (payload.type === "enter") {
+        end();
         // Text or a picture from another program is no file.
-        if (payload.paths.length > 0) setDragged({ plan: planNow.current(payload.paths), paths: payload.paths });
-      } else if (payload.type !== "over") {
+        const { paths } = payload;
+        if (paths.length === 0) return;
+        over = null;
+        const show = () => setDragged({ plan: planNow.current(paths, over), paths });
+        show();
+        if (!paths.some(isRowsFile)) return;
+        drag = new TreeDrag((place) => {
+          over = place;
+          show();
+        });
+        drag.at(payload.position.x, payload.position.y);
+      } else if (payload.type === "over") {
+        drag?.at(payload.position.x, payload.position.y);
+      } else {
+        if (payload.type === "drop") drag?.at(payload.position.x, payload.position.y);
+        end();
         setDragged(null);
-        if (payload.type === "drop" && payload.paths.length > 0) planNow.current(payload.paths).run?.();
+        if (payload.type === "drop" && payload.paths.length > 0) planNow.current(payload.paths, over).run?.();
       }
     });
     return () => {
+      end();
       unlisten.then((stop) => stop());
     };
   }, []);
@@ -551,7 +580,7 @@ function Shell({ startup }: { startup: Startup }) {
       <ExportDialog />
       <ObjectExportDialog />
       <CopyTablesDialog />
-      {dragged && <DropHint {...dragged} />}
+      {dragged && <DropHint {...dragged} left={dragged.plan.tree ? treeEdge() : 0} />}
       <ImportDialog />
       <CsvImportDialog />
       <OperationDialog />

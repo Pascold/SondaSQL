@@ -9,10 +9,13 @@ export interface DropPlan {
   args?: Record<string, string>;
   /** `null` when the files cannot be dropped now. */
   run: (() => void) | null;
+  /** The tables of the tree take the files too. */
+  tree?: boolean;
 }
 
-/** Covers the window while files are dragged over it. */
-export function DropHint({ plan, paths }: { plan: DropPlan; paths: string[] }) {
+/** Covers the window while files are dragged over it, but for the tree up to
+ *  `left` where its tables take them. */
+export function DropHint({ plan, paths, left }: { plan: DropPlan; paths: string[]; left: number }) {
   const { tf } = useI18n();
   const Icon = plan.run ? FileDown : Ban;
   const names = paths.map((path) => path.split(/[\\/]/).pop());
@@ -20,6 +23,7 @@ export function DropHint({ plan, paths }: { plan: DropPlan; paths: string[] }) {
     <div
       data-drop-hint
       role="status"
+      style={{ left }}
       className="pointer-events-none fixed inset-0 z-[100] bg-background/80 p-4 backdrop-blur-xs duration-150 animate-in fade-in-0"
     >
       <div

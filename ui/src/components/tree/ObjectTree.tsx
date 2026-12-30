@@ -13,6 +13,7 @@ import {
   ContextMenuSubTrigger,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
+import { dropPlace } from "@/lib/dropTarget";
 import { useI18n } from "@/lib/i18n";
 import type { Operation, QueryKind } from "@/lib/tools";
 import { cn } from "@/lib/utils";
@@ -187,6 +188,7 @@ function DatabaseRow({ conn, database, depth = 1 }: { conn: number; database: Da
               )
             }
             label={label}
+            {...(withSchemas ? {} : dropPlace({ conn, database: database.name, table: "" }))}
           />
         </ContextMenuTrigger>
         <ContextMenuContent>
@@ -420,6 +422,7 @@ function ObjectRow({ node, depth = 2 }: { node: Extract<Node, { kind: "object" }
       icon={OBJECT_ICONS[kind]}
       label={node.object.name}
       detail={objectDetail(node.object, t)}
+      {...(kind === "table" ? dropPlace({ conn: node.conn, database: node.database, table: node.object.name }) : {})}
     />
   );
   const { conn, database } = node;
@@ -662,6 +665,7 @@ function Row({
       className={cn(
         "group flex h-6 cursor-default items-center gap-1.5 pr-2 whitespace-nowrap",
         selected ? "bg-sidebar-accent text-sidebar-accent-foreground" : "hover:bg-sidebar-accent/50",
+        "data-drop-over:bg-primary/15 data-drop-over:outline-2 data-drop-over:-outline-offset-2 data-drop-over:outline-primary",
         className,
       )}
       // A context menu trigger passes its own style; the indent stays.
