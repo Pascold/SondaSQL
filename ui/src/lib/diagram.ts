@@ -4,6 +4,7 @@
 import { invoke } from "@tauri-apps/api/core";
 
 import type { ForeignKeyInfo } from "./results";
+import { route, type Route } from "./routes";
 
 export interface DiagramColumn {
   name: string;
@@ -247,43 +248,26 @@ export function tableOf(id: string | null): string | null {
   return id?.startsWith("t:") ? id.slice(2) : null;
 }
 
-/** Where a line runs, and its ends: `side` is 1 where it leaves to the
- *  right. */
-export interface Route {
-  path: string;
-  start: Point & { side: 1 | -1 };
-  end: Point & { side: 1 | -1 };
+/** A line of the diagram and where it runs. */
+export interface Line {
+  link: Link;
+  from: Box & Point;
+  to: Box & Point;
+  route: Route;
 }
 
-/** The straight part at each end, where the marks are. */
-const STUB = 18;
-
-export function route(link: Link, from: Box & Point, to: Box & Point): Route {
+/** The lines between `boxes`, past the tables on their way. */
+export function linesOf(links: Link[], boxes: (Box & Point)[]): Line[] {
+  const byId = new Map(boxes.map((box) => [box.id, box]));
   const height = (box: Box & Point, row: number) => box.y + (row < 0 ? HEADER / 2 : HEADER + row * ROW + ROW / 2);
-  const y1 = height(from, link.fromRow);
-  const y2 = height(to, link.toRow);
-  const room = STUB * 2;
-  let side1: 1 | -1 = 1;
-  let side2: 1 | -1 = 1;
-  if (to.x + to.width + room <= from.x) side1 = -1;
-  else if (from.x + from.width + room <= to.x) side2 = -1;
-  const x1 = side1 > 0 ? from.x + from.width : from.x;
-  const x2 = side2 > 0 ? to.x + to.width : to.x;
-  let a = x1 + side1 * STUB;
-  let b = x2 + side2 * STUB;
-  let bend = Math.max(24, Math.abs(a - b) / 2);
-  if (side1 === side2) {
-    // One above the other, or a table that refers to itself: around the
-    // right side of both.
-    a = Math.max(a, b);
-    b = a;
-    bend = Math.min(60, 16 + Math.abs(y1 - y2) / 8);
-  }
-  return {
-    path: `M${x1} ${y1}H${a}C${a + side1 * bend} ${y1} ${b + side2 * bend} ${y2} ${b} ${y2}H${x2}`,
-    start: { x: x1, y: y1, side: side1 },
-    end: { x: x2, y: y2, side: side2 },
-  };
+  return links.flatMap((link) => {
+    const from = byId.get(link.from);
+    const to = byId.get(link.to);
+    if (!from || !to) return [];
+    // Lines to the same table run together.
+    const lane = to.hue ?? 0;
+    return [{ link, from, to, route: route({ box: from, y: height(from, link.fromRow) }, { box: to, y: height(to, link.toRow) }, boxes, lane) }];
+  });
 }
 
 export interface Colors {
@@ -351,16 +335,20 @@ export interface Bounds {
   height: number;
 }
 
-/** The space all boxes and the lines around them take. */
-export function boundsOf(boxes: (Box & Point)[]): Bounds {
+/** The space all boxes and the lines between them take. */
+export function boundsOf(boxes: (Box & Point)[], lines: Line[] = []): Bounds {
   if (boxes.length === 0) return { x: 0, y: 0, width: 1, height: 1 };
-  const x = Math.min(...boxes.map((b) => b.x));
-  const y = Math.min(...boxes.map((b) => b.y));
+  const all = [
+    ...boxes.map((b) => ({ left: b.x, top: b.y, right: b.x + b.width, bottom: b.y + b.height })),
+    ...lines.map((line) => line.route.bounds),
+  ];
+  const x = Math.min(...all.map((b) => b.left));
+  const y = Math.min(...all.map((b) => b.top));
   return {
     x,
     y,
-    width: Math.max(...boxes.map((b) => b.x + b.width)) - x,
-    height: Math.max(...boxes.map((b) => b.y + b.height)) - y,
+    width: Math.max(...all.map((b) => b.right)) - x,
+    height: Math.max(...all.map((b) => b.bottom)) - y,
   };
 }
 

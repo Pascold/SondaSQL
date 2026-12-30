@@ -1,6 +1,7 @@
 import { memo } from "react";
 
-import { HEADER, MARK, ROW, route, type Box, type Colors, type Link, type Point } from "@/lib/diagram";
+import { HEADER, MARK, ROW, type Box, type Colors, type Line, type Link, type Point } from "@/lib/diagram";
+import type { Route } from "@/lib/routes";
 
 /** Below this zoom only the names of the tables can be read. */
 const NAMES_ONLY = 0.45;
@@ -8,7 +9,7 @@ const NAMES_ONLY = 0.45;
 /** The tables and their relations, as parts of an SVG. */
 export function DiagramDrawing({
   boxes,
-  links,
+  lines,
   colors,
   family,
   scale = 1,
@@ -16,7 +17,7 @@ export function DiagramDrawing({
   related = null,
 }: {
   boxes: (Box & Point)[];
-  links: { link: Link; from: Box & Point; to: Box & Point }[];
+  lines: Line[];
   colors: Colors;
   family: string;
   scale?: number;
@@ -27,13 +28,13 @@ export function DiagramDrawing({
   const names = scale < NAMES_ONLY;
   return (
     <g fontFamily={family}>
-      {links.map(({ link, from, to }) => (
-        <Line
+      {lines.map(({ link, to, route }) => (
+        <Relation
           key={link.id}
           link={link}
-          from={from}
-          to={to}
-          colors={colors}
+          route={route}
+          color={to.hue === null ? colors.line : colors.hues[to.hue].line}
+          background={colors.background}
           marks={!names}
           strong={selected !== null && (link.from === selected || link.to === selected)}
           dim={selected !== null && link.from !== selected && link.to !== selected}
@@ -55,25 +56,24 @@ export function DiagramDrawing({
   );
 }
 
-function Line({
+const Relation = memo(function Relation({
   link,
-  from,
-  to,
-  colors,
+  route,
+  color,
+  background,
   marks,
   strong,
   dim,
 }: {
   link: Link;
-  from: Box & Point;
-  to: Box & Point;
-  colors: Colors;
+  route: Route;
+  color: string;
+  background: string;
   marks: boolean;
   strong: boolean;
   dim: boolean;
 }) {
-  const { path, start, end } = route(link, from, to);
-  const color = to.hue === null ? colors.line : colors.hues[to.hue].line;
+  const { path, start, end } = route;
   const at = (point: typeof start, distance: number) => point.x + point.side * distance;
   const bar = (point: typeof start, distance: number) => `M${at(point, distance)} ${point.y - 5}v10`;
   return (
@@ -92,7 +92,7 @@ function Line({
           {/* Exactly one row, or none, on the other side. */}
           <path d={bar(end, 6)} />
           {link.optional ? (
-            <circle cx={at(end, 13)} cy={end.y} r={3.5} fill={colors.background} />
+            <circle cx={at(end, 13)} cy={end.y} r={3.5} fill={background} />
           ) : (
             <path d={bar(end, 10)} />
           )}
@@ -104,7 +104,7 @@ function Line({
       </path>
     </g>
   );
-}
+});
 
 const Table = memo(function Table({
   box,

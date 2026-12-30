@@ -18,6 +18,7 @@ import {
   DIAGRAM_DETAILS,
   diagramApi,
   fontFamily,
+  linesOf,
   plainColors,
   pngOf,
   sceneOf,
@@ -293,18 +294,7 @@ export function DiagramTab({ tab, conn, database }: { tab: string; conn: number;
   };
 
   const selected = view?.selected && boxes?.some((b) => b.id === view.selected) ? view.selected : null;
-  const byId = useMemo(() => new Map((boxes ?? []).map((box) => [box.id, box])), [boxes]);
-  const lines = useMemo(
-    () =>
-      byId.size === 0 || !scene
-        ? []
-        : scene.links.flatMap((link) => {
-            const from = byId.get(link.from);
-            const to = byId.get(link.to);
-            return from && to ? [{ link, from, to }] : [];
-          }),
-    [scene, byId],
-  );
+  const lines = useMemo(() => (scene && boxes ? linesOf(scene.links, boxes) : []), [scene, boxes]);
   const related = useMemo(
     () =>
       selected
@@ -323,11 +313,8 @@ export function DiagramTab({ tab, conn, database }: { tab: string; conn: number;
     return {
       boxes: boxes.filter((b) => b.x < right && b.x + b.width > left && b.y < bottom && b.y + b.height > top),
       lines: lines.filter(
-        ({ from, to }) =>
-          Math.min(from.x, to.x) < right &&
-          Math.max(from.x + from.width, to.x + to.width) + 80 > left &&
-          Math.min(from.y, to.y) < bottom &&
-          Math.max(from.y + from.height, to.y + to.height) > top,
+        ({ route: { bounds } }) =>
+          bounds.left < right && bounds.right > left && bounds.top < bottom && bounds.bottom > top,
       ),
     };
   }, [boxes, lines, camera, size]);
@@ -337,9 +324,8 @@ export function DiagramTab({ tab, conn, database }: { tab: string; conn: number;
     if (!boxes || saving) return;
     setSaving(true);
     try {
-      const bounds = boundsOf(boxes);
-      // Lines go around the right side of tables.
-      const width = Math.ceil(bounds.width + MARGIN * 2 + 60);
+      const bounds = boundsOf(boxes, lines);
+      const width = Math.ceil(bounds.width + MARGIN * 2);
       const height = Math.ceil(bounds.height + MARGIN * 2);
       const plain = plainColors(colors);
       const holder = document.createElement("div");
@@ -353,7 +339,7 @@ export function DiagramTab({ tab, conn, database }: { tab: string; conn: number;
             viewBox={`${bounds.x - MARGIN} ${bounds.y - MARGIN} ${width} ${height}`}
           >
             <rect x={bounds.x - MARGIN} y={bounds.y - MARGIN} width={width} height={height} fill={plain.background} />
-            <DiagramDrawing boxes={boxes} links={lines} colors={plain} family={fontFamily()} />
+            <DiagramDrawing boxes={boxes} lines={lines} colors={plain} family={fontFamily()} />
           </svg>,
         ),
       );
@@ -512,7 +498,7 @@ export function DiagramTab({ tab, conn, database }: { tab: string; conn: number;
                       {inSight && (
                         <DiagramDrawing
                           boxes={inSight.boxes}
-                          links={inSight.lines}
+                          lines={inSight.lines}
                           colors={colors}
                           family={family}
                           scale={camera.scale}
