@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-30
+
+The relations of a database are shown as a diagram, Excel files go into
+tables, and tables can be copied to older servers.
+
 ### Added
 
 - **Relation diagram** (a right click on a database, a schema or a table):
@@ -26,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   column, a check or a routine are found too.
 - **CSV and Excel files dropped on the window** open in the import window,
   with the table in sight or the one with the name of the file chosen.
+- **Files dragged over the window** show what dropping them does, or why
+  they cannot be dropped now. An open import window takes the file.
 
 ### Fixed
 
@@ -916,7 +923,8 @@ Everything SondaSQL could do before is still there.
 - Release builds for Windows x86_64, Linux x86_64 and macOS (x86_64,
   aarch64) with SHA-256 checksums and build provenance attestations.
 
-[Unreleased]: https://github.com/Pascold/SondaSQL/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/Pascold/SondaSQL/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/Pascold/SondaSQL/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/Pascold/SondaSQL/compare/v0.4.2...v0.5.0
 [0.4.2]: https://github.com/Pascold/SondaSQL/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/Pascold/SondaSQL/compare/v0.4.0...v0.4.1
