@@ -227,7 +227,7 @@ oglądasz jej dane albo piszesz SQL i go uruchamiasz.
   Wiersze ze zbyt małą lub zbyt dużą liczbą pól są wskazywane. W pliku
   Excela (`.xlsx`, `.xlsm`) wybierasz arkusz; daty, godziny i wyniki
   formuł wchodzą jako takie. Pliki upuszczone na okno też się tam
-  otwierają.
+  otwierają, a podczas przeciągania okno mówi, co się stanie.
 - **Historia zapytań** (Ctrl+H): każde wykonane zapytanie, z sesją, bazą i
   czasem, z wyszukiwaniem; kliknięcie wstawia je z powrotem do edytora.
 - **Podpowiadanie nazw** (Ctrl+Spacja albo kropka po nazwie lub aliasie tabeli):

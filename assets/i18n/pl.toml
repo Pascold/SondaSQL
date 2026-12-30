@@ -602,7 +602,6 @@ cancelled = "Import anulowany po {statements} {statements:poleceniu|poleceniach|
 menu = "Importuj plik CSV lub Excel…"
 title = "Import pliku CSV lub Excel do {table}"
 title_open = "Import pliku CSV lub Excel"
-needs_connection = "Najpierw połącz się z bazą: wiersze pliku trafiają do jednej z jej tabel."
 read_only = "Sesja jest tylko do odczytu: nie można importować plików."
 hint = "Wiersze pliku są dodawane do tabeli instrukcjami po wiele wierszy, przez osobne połączenie. Wybierz format i kolumnę tabeli dla każdej kolumny pliku. To, co się wykonało, zostaje: importu nie można wycofać."
 encoding = "Kodowanie"
@@ -638,6 +637,17 @@ failed_hint = "Wiersze przed nimi zostają zaimportowane."
 cancelled = "Import anulowano po {rows} {rows:wierszu|wierszach|wierszach}; to, co weszło, zostaje."
 uneven_preview = "Wiersze z początku pliku z inną liczbą pól niż pierwsza linia ({expected}): {rows}. Linie: {lines}. Brakujące pola są importowane jako puste, a wartości mogą trafić do złych kolumn."
 uneven_done = "Wiersze pliku z inną liczbą pól niż pierwsza linia ({expected}): {rows}. Linie: {lines}. Sprawdź je w tabeli: brakujące pola przyjęto za puste, a wartości mogły trafić do złych kolumn."
+
+[drop]
+open = "Upuść, aby otworzyć w karcie zapytania"
+import = "Upuść, aby zaimportować wiersze do tabeli"
+import_into = "Upuść, aby zaimportować wiersze do {table}"
+choose = "Upuść, aby wybrać ten plik do importu"
+only_rows = "To okno importuje pliki CSV i Excel"
+only_sql = "To okno importuje pliki SQL"
+running = "Trwa import: poczekaj na koniec albo go anuluj"
+window = "Najpierw zamknij otwarte okno"
+needs_connection = "Najpierw połącz się z bazą"
 
 [template]
 menu = "Nowe zapytanie"

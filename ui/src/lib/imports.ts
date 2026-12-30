@@ -19,6 +19,8 @@ export interface ImportOptions {
 export const importsApi = {
   /** The file chosen, or `null` when the dialog was cancelled. */
   pick: () => invoke<ImportFile | null>("pick_import_file"),
+  /** A file of any kind that was dropped on the window. */
+  dropped: (path: string) => invoke<ImportFile>("dropped_file", { path }),
   start: (conn: ConnId, request: RequestId, path: string, options: ImportOptions) =>
     invoke<void>("import_file", { conn, request, path, options }),
   cancel: (request: RequestId) => invoke<void>("cancel_import", { request }),
@@ -75,8 +77,6 @@ export interface CsvImport {
 
 export const csvApi = {
   pick: () => invoke<ImportFile | null>("pick_csv_file"),
-  /** A file that was dropped on the window. */
-  dropped: (path: string) => invoke<ImportFile>("dropped_file", { path }),
   options: (driver: string) => invoke<CsvOptions>("csv_options", { driver }),
   /** Without `format` the format is found in the file. */
   preview: (path: string, format: CsvFormat | null) => invoke<CsvPreview>("csv_preview", { path, format }),

@@ -225,7 +225,8 @@ and run it.
   table can stop the import, be skipped or replace the old ones. Rows with
   too few or too many fields are pointed out. Of an Excel file (`.xlsx`,
   `.xlsm`) you choose the sheet; dates, times and the results of formulas
-  arrive as such. Files dropped on the window open there too.
+  arrive as such. Files dropped on the window open there too;
+  while they are dragged over it, the window says what will happen.
 - **Query history** (Ctrl+H): every statement run, with session, database
   and time, searchable; a click puts it back into the editor.
 - **Name completion** (Ctrl+Space, or a dot after a table name or alias):

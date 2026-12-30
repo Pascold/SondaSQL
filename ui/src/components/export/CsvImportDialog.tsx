@@ -151,7 +151,7 @@ export function CsvImportDialog() {
   );
 
   // Files dropped meanwhile must not change the import.
-  useEffect(() => useApp.setState({ csvRunning: running !== null }), [running]);
+  useEffect(() => useApp.setState({ importRunning: running !== null }), [running]);
 
   const shownRows = useMemo(() => preview?.rows.slice(0, SHOWN_ROWS) ?? [], [preview]);
 

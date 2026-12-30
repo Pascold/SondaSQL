@@ -54,6 +54,7 @@ import { InfoView } from "@/components/tabs/InfoView";
 import { ProcessesTab } from "@/components/tabs/ProcessesTab";
 import { SearchTab } from "@/components/tabs/SearchTab";
 import { UsersTab } from "@/components/tabs/UsersTab";
+import { DropHint, type DropPlan } from "@/components/shell/DropHint";
 import { DiagramTab } from "@/components/diagram/DiagramTab";
 import { VariablesTab } from "@/components/tabs/VariablesTab";
 import { CompareDialog } from "@/components/structure/CompareDialog";
@@ -71,7 +72,7 @@ import { I18nContext, makeI18n, type I18n } from "@/lib/i18n";
 import { applyTheme } from "@/lib/theme";
 import { listenToWorker, onWorkerEvent, type ObjectKind } from "@/lib/worker";
 import { showError, useApp, type AppNotice } from "@/stores/app";
-import { csvApi, isRowsFile } from "@/lib/imports";
+import { importsApi, isRowsFile, type ImportFile } from "@/lib/imports";
 import { connectionOf, useConnections, type Node } from "@/stores/connections";
 import { useData } from "@/stores/data";
 import { loadRecentFiles, openFile, restoreEditors, saveFile, watchEditors } from "@/stores/editors";
@@ -252,45 +253,59 @@ function Shell({ startup }: { startup: Startup }) {
     if (target) openFile(target.conn, target.database, path);
   };
   const saveSqlFile = queryTab ? (as: boolean) => void saveFile(queryTab, as) : null;
-  /** Opens the import window for a dropped file with rows: into the table in
-   *  sight, else the table is chosen there. */
-  const importRows = async (path: string) => {
+  /** What files dropped on the window do: those with rows go into the import
+   *  window, one at a time, with the table in sight; SQL files open in query
+   *  editors. An open import window takes the file for itself. */
+  const planDrop = (paths: string[]): DropPlan => {
     const app = useApp.getState();
-    if (app.csvRunning) return;
-    const node = activeTab?.kind === "info" || activeTab?.kind === "object" ? activeTab.node : selected;
-    const place = node && node.kind !== "server" && node.conn === currentConnection?.id ? node : null;
-    if (!app.csvImport) {
-      // Another window that waits for an answer comes first.
-      if (document.querySelector("[role=dialog], [role=alertdialog]")) return;
-      if (!currentConnection || currentConnection.session.read_only) {
-        setNotice({ key: currentConnection ? "csv.read_only" : "csv.needs_connection", args: {} });
-        return;
-      }
-    }
-    try {
-      const file = await csvApi.dropped(path);
-      const target = app.csvImport ?? {
-        conn: currentConnection!.id,
-        database: place?.database ?? "",
-        table: place?.kind === "object" && place.object.kind === "table" ? place.object.name : "",
-      };
-      useApp.setState({ csvImport: { ...target, file } });
-    } catch (error) {
-      showError(error);
-    }
-  };
-  // SQL files dropped on the window open in query editors, those with rows
-  // in the import window, one at a time.
-  const openDropped = useRef<(paths: string[]) => void>(() => {});
-  openDropped.current = (paths) => {
-    for (const path of paths.filter((p) => !isRowsFile(p))) openSqlFile(path);
     const rows = paths.find(isRowsFile);
-    if (rows) void importRows(rows);
+    const scripts = paths.filter((path) => !isRowsFile(path));
+    const take = (path: string, use: (file: ImportFile) => void) => () => {
+      importsApi.dropped(path).then(use, showError);
+    };
+    if (app.importRunning) return { key: "drop.running", run: null };
+    const { csvImport, importTarget } = app;
+    if (csvImport) {
+      if (!rows) return { key: "drop.only_rows", run: null };
+      return { key: "drop.choose", run: take(rows, (file) => useApp.setState({ csvImport: { ...csvImport, file } })) };
+    }
+    if (importTarget) {
+      if (scripts.length === 0) return { key: "drop.only_sql", run: null };
+      return { key: "drop.choose", run: take(scripts[0], (importDropped) => useApp.setState({ importDropped })) };
+    }
+    if (!currentConnection) return { key: "drop.needs_connection", run: null };
+    // Another window that waits for an answer comes first.
+    if (document.querySelector("[role=dialog], [role=alertdialog]")) return { key: "drop.window", run: null };
+    const open = () => scripts.forEach((path) => openSqlFile(path));
+    if (!rows) return { key: "drop.open", run: open };
+    if (currentConnection.session.read_only) return { key: "csv.read_only", run: null };
+    const conn = currentConnection.id;
+    const node = activeTab?.kind === "info" || activeTab?.kind === "object" ? activeTab.node : selected;
+    const place = node && node.kind !== "server" && node.conn === conn ? node : null;
+    const database = place?.database ?? "";
+    const table = place?.kind === "object" && place.object.kind === "table" ? place.object.name : "";
+    const show = take(rows, (file) => useApp.setState({ csvImport: { conn, database, table, file } }));
+    return {
+      key: table ? "drop.import_into" : "drop.import",
+      args: { table: `${database}.${table}` },
+      run: () => {
+        open();
+        show();
+      },
+    };
   };
+  const planNow = useRef(planDrop);
+  planNow.current = planDrop;
+  const [dragged, setDragged] = useState<{ plan: DropPlan; paths: string[] } | null>(null);
   useEffect(() => {
-    const unlisten = getCurrentWebview().onDragDropEvent((event) => {
-      if (event.payload.type !== "drop") return;
-      openDropped.current(event.payload.paths);
+    const unlisten = getCurrentWebview().onDragDropEvent(({ payload }) => {
+      if (payload.type === "enter") {
+        // Text or a picture from another program is no file.
+        if (payload.paths.length > 0) setDragged({ plan: planNow.current(payload.paths), paths: payload.paths });
+      } else if (payload.type !== "over") {
+        setDragged(null);
+        if (payload.type === "drop" && payload.paths.length > 0) planNow.current(payload.paths).run?.();
+      }
     });
     return () => {
       unlisten.then((stop) => stop());
@@ -536,6 +551,7 @@ function Shell({ startup }: { startup: Startup }) {
       <ExportDialog />
       <ObjectExportDialog />
       <CopyTablesDialog />
+      {dragged && <DropHint {...dragged} />}
       <ImportDialog />
       <CsvImportDialog />
       <OperationDialog />

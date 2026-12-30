@@ -75,6 +75,17 @@ export function ImportDialog() {
     [],
   );
 
+  // Files dropped meanwhile must not change the import.
+  useEffect(() => useApp.setState({ importRunning: running !== null }), [running]);
+  const dropped = useApp((s) => s.importDropped);
+  useEffect(() => {
+    if (!dropped) return;
+    setFile(dropped);
+    setOutcome(null);
+    setError(null);
+    useApp.setState({ importDropped: null });
+  }, [dropped]);
+
   if (!target) return null;
   const databases = connection?.databases.state === "loaded" ? connection.databases.value.map((d) => d.name) : [];
 

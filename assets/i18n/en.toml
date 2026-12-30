@@ -602,7 +602,6 @@ cancelled = "The import was cancelled after {statements} {statements:statement|s
 menu = "Import CSV or Excel file…"
 title = "Import a CSV or Excel file into {table}"
 title_open = "Import a CSV or Excel file"
-needs_connection = "Connect to a database first: the rows of the file go into one of its tables."
 read_only = "The session is read-only: files cannot be imported."
 hint = "The rows of the file are added to the table in statements of many rows each, over a connection of their own. Choose the format and which table column each column of the file goes to. What ran stays done: an import is not rolled back."
 encoding = "Encoding"
@@ -638,6 +637,17 @@ failed_hint = "The rows before them stay imported."
 cancelled = "The import was cancelled after {rows} {rows:row|rows}; they stay imported."
 uneven_preview = "Rows in the start of the file with another number of fields than its first line ({expected}): {rows}. Lines: {lines}. Missing fields are imported as empty ones, and values may be in the wrong columns."
 uneven_done = "Rows of the file with another number of fields than its first line ({expected}): {rows}. Lines: {lines}. Check them in the table: missing fields were taken as empty ones, and values may be in the wrong columns."
+
+[drop]
+open = "Drop to open in a query tab"
+import = "Drop to import the rows into a table"
+import_into = "Drop to import the rows into {table}"
+choose = "Drop to choose this file for the import"
+only_rows = "This window imports CSV and Excel files"
+only_sql = "This window imports SQL files"
+running = "An import is running: wait for its end or cancel it"
+window = "Close the open window first"
+needs_connection = "Connect to a database first"
 
 [template]
 menu = "New query"

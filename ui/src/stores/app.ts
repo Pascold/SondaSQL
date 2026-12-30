@@ -83,8 +83,10 @@ interface AppStore {
   importTarget: { conn: number; database: string | null } | null;
   /** The window that imports a CSV or Excel file into a table, when open. */
   csvImport: CsvTarget | null;
-  /** That window writes to the table now. */
-  csvRunning: boolean;
+  /** One of the two import windows is at work. */
+  importRunning: boolean;
+  /** An SQL file dropped on its open import window, until it takes it. */
+  importDropped: ImportFile | null;
   /** An operation from the tree waiting for its confirmation. */
   operation: { conn: number; operation: Operation } | null;
   /** The maintenance window for tables of a database; `tables` are
@@ -141,7 +143,8 @@ export const useApp = create<AppStore>((set) => ({
   objectExport: null,
   importTarget: null,
   csvImport: null,
-  csvRunning: false,
+  importRunning: false,
+  importDropped: null,
   recentFiles: [],
   operation: null,
   maintenance: null,
