@@ -15,6 +15,10 @@ import { useData } from "@/stores/data";
 import { useTabs } from "@/stores/tabs";
 import { loadStructure } from "@/stores/tools";
 
+/** What the texts are about: a function is not a procedure. */
+const wording = (operation: Operation) =>
+  operation.kind === "dropRoutine" && operation.function ? "dropFunction" : operation.kind;
+
 /** The object an operation is about, for the title. */
 function subject(operation: Operation): string {
   switch (operation.kind) {
@@ -189,7 +193,7 @@ export function OperationDialog() {
         connections.refresh({ kind: "database", conn: pending.conn, database: operation.database });
       }
       useApp.getState().setNotice({
-        key: `operation.done_${operation.kind}`,
+        key: `operation.done_${wording(operation)}`,
         args: { name: subject(operation) },
         ok: true,
       });
@@ -204,7 +208,7 @@ export function OperationDialog() {
   const title =
     operation.kind === "createDatabase"
       ? t("operation.title_createDatabase")
-      : tf(`operation.title_${operation.kind}`, { name: subject(operation) });
+      : tf(`operation.title_${wording(operation)}`, { name: subject(operation) });
   const sql = plan ? plan.statements.map((s) => (plan.statements.length > 1 ? `${s};` : s)).join("\n") : "";
 
   return (
@@ -212,7 +216,7 @@ export function OperationDialog() {
       <DialogContent className="sm:max-w-lg" showCloseButton={!running}>
         <DialogHeader>
           <DialogTitle className="break-all">{title}</DialogTitle>
-          <DialogDescription>{t(`operation.hint_${operation.kind}`)}</DialogDescription>
+          <DialogDescription>{t(`operation.hint_${wording(operation)}`)}</DialogDescription>
         </DialogHeader>
 
         {named && (
@@ -272,7 +276,7 @@ export function OperationDialog() {
           </Button>
           <Button variant={destructive ? "destructive" : "default"} onClick={run} disabled={!confirmed || running}>
             {running && <Loader2 className="size-4 animate-spin" />}
-            {t(`operation.run_${operation.kind}`)}
+            {t(`operation.run_${wording(operation)}`)}
           </Button>
         </div>
       </DialogContent>
