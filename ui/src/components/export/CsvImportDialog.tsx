@@ -133,7 +133,7 @@ export function CsvImportDialog() {
         live &&
         setColumns(
           // Generated columns take no values.
-          info.structure.columns.filter((c) => !/\bGENERATED\b/i.test(c.extra)).map((c) => c.name),
+          info.structure.columns.filter((c) => !/\b(GENERATED|ROWVERSION)\b/i.test(c.extra)).map((c) => c.name),
         ),
       (e) => live && setError(String(e)),
     );

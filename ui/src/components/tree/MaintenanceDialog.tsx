@@ -92,12 +92,12 @@ export function MaintenanceDialog() {
     setAnswer(null);
     try {
       // One statement per table where the database needs it; statements
-      // without an answer of their own say OK.
+      // without an answer of their own say OK, or what they printed.
       let merged: Answer | null = null;
       for (const statement of sql) {
         const read = await readRows(target.conn, target.database, statement);
         const part: Answer =
-          read.columns.length > 0 ? read : { columns: ["statement", "msg_text"], rows: [[statement, "OK"]] };
+          read.columns.length > 0 ? read : { columns: ["statement", "msg_text"], rows: [[statement, read.messages.join(" ") || "OK"]] };
         if (merged && merged.columns.join() === part.columns.join()) merged.rows.push(...part.rows);
         else merged = merged ? { columns: ["statement", "msg_text"], rows: [...merged.rows, ...part.rows.map((r) => [statement, r.join(" ")])] } : part;
       }
@@ -186,7 +186,7 @@ export function MaintenanceDialog() {
             </div>
 
             <div className="h-16 shrink-0 overflow-hidden rounded-md border">
-              {sql ? <SqlViewer text={sql.map((s) => `${s};`).join("\n")} /> : <p className="p-2 text-xs text-muted-foreground">{t("maintenance.pick")}</p>}
+              {sql ? <SqlViewer text={sql.map((s) => `${s}${driverInfo?.statementEnd ?? ";"}`).join("\n")} /> : <p className="p-2 text-xs text-muted-foreground">{t("maintenance.pick")}</p>}
             </div>
 
             {error && (

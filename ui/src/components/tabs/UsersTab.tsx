@@ -41,6 +41,7 @@ import { useI18n } from "@/lib/i18n";
 import { execute } from "@/lib/tools";
 import { cn } from "@/lib/utils";
 import { connectionOf, useConnections } from "@/stores/connections";
+import { useDriver } from "@/stores/drivers";
 
 const accountName = (a: Account) => (a.host ? `${a.user || "''"}@${a.host}` : a.user || "''");
 const sameDesign = (a: UserDesign | null, b: UserDesign | null) => JSON.stringify(a) === JSON.stringify(b);
@@ -52,6 +53,7 @@ export function UsersTab({ conn }: { conn: number }) {
   const { t, tf } = useI18n();
   const connection = useConnections((s) => connectionOf(s.list, conn));
   const driver = connection?.session.driver;
+  const end = useDriver(conn)?.statementEnd ?? ";";
   const readOnly = connection?.session.read_only ?? false;
   const [tools, setTools] = useState<UserTools | null | undefined>(undefined);
   const [accounts, setAccounts] = useState<Account[] | null>(null);
@@ -390,7 +392,7 @@ export function UsersTab({ conn }: { conn: number }) {
             <DialogDescription>{t("users.confirm_text")}</DialogDescription>
           </DialogHeader>
           <div className="h-72 overflow-hidden rounded-md border">
-            <SqlViewer text={(confirming?.statements ?? []).map((s) => `${s.shown};`).join("\n")} />
+            <SqlViewer text={(confirming?.statements ?? []).map((s) => `${s.shown}${end}`).join("\n")} />
           </div>
           <div className="flex justify-end gap-2">
             <Button variant="outline" onClick={() => setConfirming(null)} disabled={saving}>

@@ -165,20 +165,22 @@ export const adminApi = {
   saveFavorites: (items: Favorite[]) => invoke<Favorite[]>("save_favorites", { items }),
 };
 
-/** The rows of `sql` as text, with the names of its columns (lower case). */
+/** The rows of `sql` as text, with the names of its columns (lower case),
+ *  and what it printed. */
 export async function readRows(
   conn: ConnId,
   database: string | null,
   sql: string,
   onRequest?: (request: RequestId) => void,
-): Promise<{ columns: string[]; rows: (string | null)[][] }> {
+): Promise<{ columns: string[]; rows: (string | null)[][]; messages: string[] }> {
   const done = await execute(conn, database, [sql], true, onRequest);
   const outcome = done.done[0]?.outcomes.find((o) => o.kind === "rows");
   if (done.error) throw done.error;
-  if (!outcome || outcome.kind !== "rows") return { columns: [], rows: [] };
+  const messages = (done.done[0]?.outcomes ?? []).flatMap((o) => (o.kind === "messages" ? o.lines : []));
+  if (!outcome || outcome.kind !== "rows") return { columns: [], rows: [], messages };
   try {
     const rows = await resultsApi.rows(outcome.result.id, 0, outcome.result.rowCount);
-    return { columns: outcome.result.columns.map((c) => c.name.toLowerCase()), rows: rows.map((r) => r.cells) };
+    return { columns: outcome.result.columns.map((c) => c.name.toLowerCase()), rows: rows.map((r) => r.cells), messages };
   } finally {
     resultsApi.release(outcome.result.id);
   }

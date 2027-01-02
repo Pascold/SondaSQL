@@ -9,6 +9,7 @@ import { cn } from "@/lib/utils";
 import { sendToWorker, type RequestId } from "@/lib/worker";
 import { connectionOf, useConnections } from "@/stores/connections";
 import { filterDataTab } from "@/stores/data";
+import { useDriver } from "@/stores/drivers";
 import { useTabs } from "@/stores/tabs";
 
 const MATCHES: SearchMatch[] = ["contains", "exact", "startsWith", "regex"];
@@ -32,6 +33,10 @@ interface Progress {
 export function SearchTab({ conn, database }: { conn: number; database: string }) {
   const { t, tf } = useI18n();
   const driver = useConnections((s) => connectionOf(s.list, conn)?.session.driver);
+  const info = useDriver(conn);
+  const matches = info?.searchRegex === false ? MATCHES.filter((m) => m !== "regex") : MATCHES;
+  // Names of a database with schemas are found only from inside it.
+  const inside = info?.schemas ? database : null;
   const [text, setText] = useState("");
   const [matching, setMatching] = useState<SearchMatch>("contains");
   const [columns, setColumns] = useState<SearchColumns>("text");
@@ -66,7 +71,7 @@ export function SearchTab({ conn, database }: { conn: number; database: string }
         setError(t("search.unsupported"));
         return;
       }
-      const read = await readRows(conn, null, listing, onRequest);
+      const read = await readRows(conn, inside, listing, onRequest);
       const list = read.rows.map((row) => ({ table: row[0] ?? "", column: row[1] ?? "", dataType: row[2] ?? "" }));
       const plan = await adminApi.searchPlan(driver, database, list, { text, matching, columns });
       const results: Found[] = [];
@@ -75,7 +80,7 @@ export function SearchTab({ conn, database }: { conn: number; database: string }
         if (stop.current) break;
         setProgress({ done: k, total: plan.length, table: search.table });
         try {
-          const counted = await readRows(conn, null, search.statement, onRequest);
+          const counted = await readRows(conn, inside, search.statement, onRequest);
           // A stopped count has no rows: the table was not searched.
           if (stop.current) break;
           results.push({ search, count: Number(counted.rows[0]?.[0] ?? 0), error: null });
@@ -127,7 +132,7 @@ export function SearchTab({ conn, database }: { conn: number; database: string }
             onKeyDown={(e) => e.key === "Enter" && run()}
           />
         </div>
-        <Choice values={MATCHES} value={matching} onChange={setMatching} label={(v) => t(`search.match_${v}`)} />
+        <Choice values={matches} value={matching} onChange={setMatching} label={(v) => t(`search.match_${v}`)} />
         <Choice values={SCOPES} value={columns} onChange={setColumns} label={(v) => t(`search.columns_${v}`)} />
         {running ? (
           <Button size="sm" variant="outline" className="h-8 gap-1.5" onClick={cancel}>

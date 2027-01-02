@@ -14,6 +14,7 @@ import type { ConnId } from "@/lib/worker";
 import { showError, useApp } from "@/stores/app";
 import { connectionOf, useConnections, type Node } from "@/stores/connections";
 import { filterDataTab, useData, type DataState, type SaveError } from "@/stores/data";
+import { useDriver } from "@/stores/drivers";
 import { useTabs } from "@/stores/tabs";
 import { transactionOf, useTransactions } from "@/stores/transactions";
 
@@ -477,7 +478,8 @@ export function PreviewDialog({ tab, view }: { tab: string; view: DataState }) {
   const { t, tf } = useI18n();
   const statements = view.preview;
   const saving = view.saving !== null;
-  const script = statements?.map((s) => `${s};\n`).join("") ?? "";
+  const end = useDriver(view.conn)?.statementEnd ?? ";";
+  const script = statements?.map((s) => `${s}${end}\n`).join("") ?? "";
   // In manual commit mode, or with a transaction open, they join it.
   const joins = useTransactions((s) => {
     const state = transactionOf(s.states, view.conn);

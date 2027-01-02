@@ -18,6 +18,7 @@ import { resultsApi } from "@/lib/results";
 import { execute, toolsApi } from "@/lib/tools";
 import { cn } from "@/lib/utils";
 import { connectionOf, useConnections } from "@/stores/connections";
+import { useDriver } from "@/stores/drivers";
 
 /** Seconds between two reads of the list. */
 const EVERY = 5;
@@ -35,6 +36,7 @@ export function ProcessesTab({ conn }: { conn: number }) {
   const { t, tf } = useI18n();
   const connection = useConnections((s) => connectionOf(s.list, conn));
   const driver = connection?.session.driver;
+  const killsQueries = useDriver(conn)?.killsQueries ?? true;
   const [list, setList] = useState<List | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [unsupported, setUnsupported] = useState(false);
@@ -128,16 +130,18 @@ export function ProcessesTab({ conn }: { conn: number }) {
           {t("processes.hide_sleeping")}
         </label>
         <div className="mx-1 h-4 w-px bg-border" />
-        <Button
-          size="sm"
-          variant="ghost"
-          className="h-7 gap-1.5"
-          disabled={!canKill}
-          onClick={() => canKill && setKill({ id: selectedId!, queryOnly: true })}
-        >
-          <Square className="size-3.5" />
-          {t("processes.kill_query")}
-        </Button>
+        {killsQueries && (
+          <Button
+            size="sm"
+            variant="ghost"
+            className="h-7 gap-1.5"
+            disabled={!canKill}
+            onClick={() => canKill && setKill({ id: selectedId!, queryOnly: true })}
+          >
+            <Square className="size-3.5" />
+            {t("processes.kill_query")}
+          </Button>
+        )}
         <Button
           size="sm"
           variant="ghost"
