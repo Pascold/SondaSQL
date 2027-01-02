@@ -132,7 +132,7 @@ mod tests {
             ddl: true,
             ..Default::default()
         };
-        query_log.write("CREATE TABLE t (x int)");
+        query_log.write("CREATE TABLE t (x int)", crate::sql::SqlSyntax::MySql);
         assert_eq!(mode(&paths.query_logs()), 0o700);
         assert_eq!(mode(&paths.query_logs().join("a.sql")), 0o600);
     }
@@ -192,7 +192,7 @@ mod tests {
             ddl: true,
             ..Default::default()
         };
-        query_log.write("CREATE TABLE t (x int)");
+        query_log.write("CREATE TABLE t (x int)", crate::sql::SqlSyntax::MySql);
         assert_eq!(mode(&path), 0o644);
     }
 }
