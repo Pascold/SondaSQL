@@ -46,6 +46,8 @@ export interface Session {
   cleartext_auth?: boolean;
   /** Missing means true: the certificate must fit the host name. */
   tls_verify_host?: boolean;
+  /** SQL Server: TLS before everything else (TDS 8.0). */
+  tls_strict?: boolean;
   tls_ca?: string;
   tls_cert?: string;
   tls_key?: string;
@@ -98,7 +100,7 @@ export interface HostKey {
   fingerprint: string;
 }
 
-export type SqlSyntax = "mySql" | "postgres" | "sqlite";
+export type SqlSyntax = "mySql" | "postgres" | "sqlite" | "tSql";
 export type MaintenanceKindName = "analyze" | "check" | "optimize" | "repair";
 
 /** A database type and what it offers. */
@@ -115,6 +117,12 @@ export interface DriverInfo {
   /** An SQL export can have the privileges on its objects. */
   dumpsPrivileges: boolean;
   syntax: SqlSyntax;
+  /** What ends a statement in a script: `;`, or `GO` on a line of its own. */
+  statementEnd: string;
+  /** A search takes regular expressions. */
+  searchRegex: boolean;
+  /** A statement of another connection can be stopped alone. */
+  killsQueries: boolean;
   users: boolean;
   /** Accounts have a host. */
   hosts: boolean;

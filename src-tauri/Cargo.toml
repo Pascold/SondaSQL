@@ -1,6 +1,6 @@
 [package]
 name = "sondasql"
-description = "Lightweight, fast database client for MariaDB, MySQL, PostgreSQL and SQLite"
+description = "Lightweight, fast database client for MariaDB, MySQL, PostgreSQL, SQL Server and SQLite"
 readme = "../README.md"
 keywords = ["database", "sql", "mysql", "mariadb", "tauri"]
 categories = ["development-tools", "gui"]
@@ -29,6 +29,7 @@ tauri-build = { version = "2", features = [] }
 directories = "6.0.0"
 serde = { version = "1.0.229", features = ["derive"] }
 sondasql-core = { version = "0.5.2", path = "../crates/sondasql-core" }
+sondasql-mssql = { version = "0.5.2", path = "../crates/sondasql-mssql" }
 sondasql-mysql = { version = "0.5.2", path = "../crates/sondasql-mysql" }
 sondasql-postgres = { version = "0.5.2", path = "../crates/sondasql-postgres" }
 sondasql-sqlite = { version = "0.5.2", path = "../crates/sondasql-sqlite" }

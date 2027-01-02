@@ -880,6 +880,13 @@ export function SessionManager() {
                       value={draft.session.driver}
                       onValueChange={(id) => {
                         const driver = drivers.find((d) => d.id === id);
+                        // SQL Server logs in over TLS in any case, so a new
+                        // session encrypts the rest too; the others start
+                        // without it, as their test servers have none.
+                        const mssql = id === "mssql";
+                        if (mssql !== (draft.session.driver === "mssql")) {
+                          edit({ tls: mssql, tls_verify: mssql, tls_verify_host: true, tls_strict: false });
+                        }
                         edit({ driver: id });
                         if (driver) setDraft((d) => (d ? { ...d, port: String(driver.defaultPort) } : d));
                       }}
@@ -931,6 +938,7 @@ export function SessionManager() {
                       <Input
                         id="s-host"
                         className="flex-1"
+                        placeholder={draft.session.driver === "mssql" ? t("sessions.host_hint_instance") : undefined}
                         value={draft.session.host}
                         onChange={(e) => edit({ host: e.target.value })}
                       />

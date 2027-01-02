@@ -184,14 +184,18 @@ export function AdvancedPage({ session, edit, driver }: PageProps) {
             onChange={(keepalive) => edit({ keepalive })}
           />
           <Hint>{t("sessions.keepalive_hint")}</Hint>
-          <span />
-          <CheckField
-            id="s-time-zone"
-            checked={session.client_time_zone ?? false}
-            onChange={(client_time_zone) => edit({ client_time_zone })}
-            label={t("sessions.client_time_zone")}
-            hint={t("sessions.client_time_zone_hint")}
-          />
+          {driver?.id !== "mssql" && (
+            <>
+              <span />
+              <CheckField
+                id="s-time-zone"
+                checked={session.client_time_zone ?? false}
+                onChange={(client_time_zone) => edit({ client_time_zone })}
+                label={t("sessions.client_time_zone")}
+                hint={t("sessions.client_time_zone_hint")}
+              />
+            </>
+          )}
           {mysql && (
             <>
               <span />
@@ -250,9 +254,10 @@ type Verification = "none" | "ca" | "full";
 
 /** Encryption: whether, how the server's certificate is checked, and
  *  certificates of the session's own. */
-export function TlsPage({ session, edit }: PageProps) {
+export function TlsPage({ session, edit, driver }: PageProps) {
   const { t } = useI18n();
   const tls = session.tls;
+  if (driver?.id === "mssql") return <SqlServerTls session={session} edit={edit} />;
   const verification: Verification = !session.tls_verify ? "none" : session.tls_verify_host === false ? "ca" : "full";
   return (
     <>
@@ -307,6 +312,54 @@ export function TlsPage({ session, edit }: PageProps) {
         onChange={(tls_key) => edit({ tls_key })}
       />
       <Hint>{t("sessions.tls_files_hint")}</Hint>
+    </>
+  );
+}
+
+/** Encryption as SQL Server's own tools name it. */
+function SqlServerTls({ session, edit }: Omit<PageProps, "driver">) {
+  const { t } = useI18n();
+  const mode = !session.tls ? "off" : session.tls_strict ? "strict" : "required";
+  return (
+    <>
+      <Field id="s-encryption" label={t("sessions.encryption")}>
+        <Select value={mode} onValueChange={(value) => edit({ tls: value !== "off", tls_strict: value === "strict" })}>
+          <SelectTrigger id="s-encryption" className="w-full">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {(["off", "required", "strict"] as const).map((value) => (
+              <SelectItem key={value} value={value}>
+                {t(`sessions.encryption_${value}`)}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </Field>
+      <Hint>{t(`sessions.encryption_${mode}_hint`)}</Hint>
+      {mode === "required" && (
+        <>
+          <span />
+          <CheckField
+            id="s-trust"
+            checked={!session.tls_verify}
+            onChange={(trust) => edit({ tls_verify: !trust, tls_verify_host: true })}
+            label={t("sessions.trust_certificate")}
+            hint={t("sessions.trust_certificate_hint")}
+          />
+        </>
+      )}
+      {mode !== "off" && (
+        <FileField
+          id="s-tls-ca"
+          label={t("sessions.tls_ca")}
+          kind="pem"
+          disabled={mode === "required" && !session.tls_verify}
+          value={session.tls_ca ?? ""}
+          placeholder={t("sessions.tls_ca_hint")}
+          onChange={(tls_ca) => edit({ tls_ca })}
+        />
+      )}
     </>
   );
 }

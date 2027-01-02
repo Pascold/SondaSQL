@@ -4645,6 +4645,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sondasql-core",
+ "sondasql-mssql",
  "sondasql-mysql",
  "sondasql-postgres",
  "sondasql-sqlite",

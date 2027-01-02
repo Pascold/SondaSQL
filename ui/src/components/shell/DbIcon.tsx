@@ -1,6 +1,7 @@
 import { Database } from "lucide-react";
 
 import mariadb from "@/assets/devicon/mariadb-original.svg";
+import sqlserver from "@/assets/devicon/microsoftsqlserver-plain.svg";
 import mysql from "@/assets/devicon/mysql-original.svg";
 import postgresql from "@/assets/devicon/postgresql-plain.svg";
 import sqlite from "@/assets/devicon/sqlite-plain.svg";
@@ -16,6 +17,7 @@ const MARKS: Record<Product, { logo: string; name: string }> = {
   mysql: { logo: mysql, name: "MySQL" },
   postgresql: { logo: postgresql, name: "PostgreSQL" },
   sqlite: { logo: sqlite, name: "SQLite" },
+  sqlserver: { logo: sqlserver, name: "SQL Server" },
 };
 
 /** The products a driver connects to. */
@@ -23,6 +25,7 @@ const PRODUCTS: Record<string, Product[]> = {
   mysql: ["mariadb", "mysql"],
   postgres: ["postgresql"],
   sqlite: ["sqlite"],
+  mssql: ["sqlserver"],
 };
 
 /** The database type of a session: the server it connected to, or what

@@ -12,7 +12,7 @@ fn main() {
 const VERSION_INFO: [(&str, &str); 3] = [
     (
         "FileDescription",
-        "SondaSQL - database client for MariaDB, MySQL, PostgreSQL and SQLite",
+        "SondaSQL - database client for MariaDB, MySQL, PostgreSQL, SQL Server and SQLite",
     ),
     ("InternalName", "sondasql"),
     ("OriginalFilename", "sondasql.exe"),

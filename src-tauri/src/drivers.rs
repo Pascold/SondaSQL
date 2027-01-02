@@ -13,6 +13,7 @@ pub fn registry() -> &'static Drivers {
             Arc::new(sondasql_mysql::MySqlDriver),
             Arc::new(sondasql_postgres::PostgresDriver),
             Arc::new(sondasql_sqlite::SqliteDriver),
+            Arc::new(sondasql_mssql::SqlServerDriver),
         ])
     })
 }

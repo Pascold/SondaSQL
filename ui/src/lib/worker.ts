@@ -14,7 +14,7 @@ export type RequestId = number;
 /** A Rust `Result` as serde writes it. */
 export type Result<T> = { Ok: T } | { Err: string };
 
-export type Product = "mariadb" | "mysql" | "postgresql" | "sqlite";
+export type Product = "mariadb" | "mysql" | "postgresql" | "sqlite" | "sqlserver";
 export type ObjectKind =
   | "table"
   | "view"
@@ -247,6 +247,7 @@ const PRODUCT_NAMES: Record<Product, string> = {
   mysql: "MySQL",
   postgresql: "PostgreSQL",
   sqlite: "SQLite",
+  sqlserver: "SQL Server",
 };
 
 /** "MariaDB 11.4.4". */

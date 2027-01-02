@@ -19,6 +19,7 @@ released under the MIT License, Copyright (c) 2015 konpa.
 | MariaDB    | `ui/src/assets/devicon/mariadb-original.svg`      |
 | MySQL      | `ui/src/assets/devicon/mysql-original.svg`        |
 | PostgreSQL | `ui/src/assets/devicon/postgresql-plain.svg`      |
+| SQL Server | `ui/src/assets/devicon/microsoftsqlserver-plain.svg` |
 | SQLite     | `ui/src/assets/devicon/sqlite-plain.svg`          |
 
 The files are kept as they are in Devicon. The app draws them in one color,
@@ -34,6 +35,8 @@ affiliation with or endorsement by the owners.
 - MariaDB is a registered trademark of MariaDB plc.
 - Postgres, PostgreSQL and the Slonik Logo are trademarks or registered
   trademarks of the PostgreSQL Community Association of Canada.
+- Microsoft and SQL Server are trademarks of the Microsoft group of
+  companies.
 - The SQLite name and logo belong to their owners.
 
 HeidiSQL is a separate project. SondaSQL imports its sessions and is not

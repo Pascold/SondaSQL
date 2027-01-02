@@ -9,7 +9,7 @@ import { sessionsApi, type HeidiFound, type HeidiSource, type Session } from "@/
 import { isWindows } from "@/lib/platform";
 import { cn } from "@/lib/utils";
 
-const KIND_NAMES: Record<string, string> = { mysql: "MariaDB / MySQL", postgres: "PostgreSQL", sqlite: "SQLite" };
+const KIND_NAMES: Record<string, string> = { mysql: "MariaDB / MySQL", postgres: "PostgreSQL", sqlite: "SQLite", mssql: "Microsoft SQL Server" };
 
 /** Picks sessions of HeidiSQL, from the registry or a portable copy's
  *  settings, and adds them to the session manager; passwords only when

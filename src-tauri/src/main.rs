@@ -9,7 +9,8 @@ use tracing_subscriber::fmt::writer::MakeWriterExt;
 use tracing_subscriber::EnvFilter;
 
 /// Warnings, and what the connections do, unless `RUST_LOG` says otherwise.
-const DEFAULT_LOG: &str = "warn,sondasql_core=info,sondasql_mysql=info,sondasql_app=info";
+const DEFAULT_LOG: &str =
+    "warn,sondasql_core=info,sondasql_mysql=info,sondasql_mssql=info,sondasql_app=info";
 
 fn main() {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(DEFAULT_LOG));
