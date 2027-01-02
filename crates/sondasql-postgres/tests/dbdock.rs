@@ -3169,9 +3169,215 @@ async fn rows_are_compared() {
     let next = format!("INSERT INTO {two}.things (code) VALUES ('next') RETURNING id, number");
     let found = rows(away.as_mut(), &next).await;
     assert_eq!((int(&found[0][0]), int(&found[0][1])), (10, 5));
+
+    // No primary key, or not the same one: a unique index tells the rows
+    // apart. The identity of the second table stays as it is.
+    run_script(
+        from.as_mut(),
+        &format!(
+            "CREATE TABLE {one}.people (id int GENERATED ALWAYS AS IDENTITY, email text NOT NULL UNIQUE, name text);
+             CREATE TABLE {two}.people (id int GENERATED ALWAYS AS IDENTITY PRIMARY KEY, email text NOT NULL UNIQUE, name text);
+             INSERT INTO {one}.people (email, name) VALUES ('a', 'Ada'), ('b', 'Bob'), ('c', 'Cyd');
+             INSERT INTO {two}.people (email, name) VALUES ('z', 'Zoe'), ('b', 'Rob'), ('a', 'Ada')"
+        ),
+    )
+    .await;
+    let mut job = CompareJob {
+        table: "people".into(),
+        to_table: "people".into(),
+        ..job
+    };
+    for (key, counts, statements) in [
+        (vec![], (1, 1, 1, 1), 3),
+        (vec!["email".into()], (0, 0, 0, 3), 0),
+    ] {
+        job.key = key;
+        let (a, b) = (from.as_mut(), to.as_mut());
+        let result = data_compare::run(a, b, dialect, &job, None, &mut |_| {}, &none)
+            .await
+            .unwrap();
+        assert_eq!(
+            (result.added, result.changed, result.removed, result.same),
+            counts
+        );
+        assert_eq!((result.key, result.primary), (vec!["email".into()], false));
+        assert_eq!(
+            (result.numbered, result.statements),
+            (vec!["id".into()], statements)
+        );
+        run_script(away.as_mut(), &result.script).await;
+    }
+    job.key = vec!["name".into()];
+    run_script(
+        away.as_mut(),
+        &format!("INSERT INTO {two}.people (email) VALUES ('n')"),
+    )
+    .await;
+    let (a, b) = (from.as_mut(), to.as_mut());
+    let error = data_compare::run(a, b, dialect, &job, None, &mut |_| {}, &none)
+        .await
+        .unwrap_err();
+    assert!(error.starts_with("a row has NULL"), "{error}");
     run_script(
         from.as_mut(),
         &format!("DROP SCHEMA {one} CASCADE; DROP SCHEMA {two} CASCADE"),
+    )
+    .await;
+}
+
+/// PostgreSQL has no statement for an aggregate: the one written here makes
+/// the same one, also in another schema.
+#[tokio::test]
+#[ignore = "needs the DBDock PostgreSQL database"]
+async fn aggregates_are_shown_and_dumped() {
+    use sondasql_core::dump::{self, DumpOptions, ExportJob};
+    use sondasql_core::import::{self, ImportOptions};
+    use sondasql_core::sql::templates::Operation;
+
+    let (target, mut c) = connect().await;
+    let (one, two) = ("sondasql_agg", "sondasql agg 2");
+    let ns = namespace(&target.database, one);
+    let dialect = PostgresDriver.dialect();
+    schema(
+        c.as_mut(),
+        one,
+        "CREATE TYPE pair AS (a int, b int);
+         CREATE FUNCTION a_step(s numeric, v numeric) RETURNS numeric LANGUAGE sql IMMUTABLE AS 'SELECT s + coalesce(v, 0)';
+         CREATE FUNCTION a_back(s numeric, v numeric) RETURNS numeric LANGUAGE sql IMMUTABLE AS 'SELECT s - coalesce(v, 0)';
+         CREATE FUNCTION z_end(s numeric) RETURNS text LANGUAGE sql IMMUTABLE AS 'SELECT ''= '' || s';
+         CREATE FUNCTION z_end(s numeric, v numeric) RETURNS text LANGUAGE sql IMMUTABLE AS 'SELECT ''= '' || s';
+         CREATE FUNCTION pairs(s pair[], v pair) RETURNS pair[] LANGUAGE sql IMMUTABLE AS 'SELECT array_append(s, v)';
+         CREATE FUNCTION many(s int, VARIADIC v int[]) RETURNS int LANGUAGE sql IMMUTABLE AS 'SELECT s + cardinality(v)';
+         CREATE FUNCTION many_end(s internal, f float8) RETURNS float8 LANGUAGE internal AS 'percentile_cont_float8_final';
+         CREATE AGGREGATE \"My total\"(amount numeric) (SFUNC = a_step, STYPE = numeric, INITCOND = '0', FINALFUNC = z_end,
+           FINALFUNC_EXTRA, FINALFUNC_MODIFY = SHAREABLE, COMBINEFUNC = a_step, SSPACE = 64, PARALLEL = SAFE,
+           MSFUNC = a_step, MINVFUNC = a_back, MSTYPE = numeric, MINITCOND = '0', MFINALFUNC = z_end);
+         CREATE AGGREGATE how_many(*) (SFUNC = int8inc, STYPE = int8, INITCOND = '0');
+         CREATE AGGREGATE smallest(int) (SFUNC = int4smaller, STYPE = int, SORTOP = <);
+         CREATE AGGREGATE all_pairs(pair) (SFUNC = pairs, STYPE = pair[], INITCOND = '{}');
+         CREATE AGGREGATE args(VARIADIC v int[]) (SFUNC = many, STYPE = int, INITCOND = '0');
+         CREATE AGGREGATE middle(f float8 ORDER BY v float8) (SFUNC = ordered_set_transition, STYPE = internal, FINALFUNC = many_end);
+         CREATE AGGREGATE my_rank(VARIADIC \"any\" ORDER BY VARIADIC \"any\") (SFUNC = ordered_set_transition_multi, STYPE = internal,
+           FINALFUNC = rank_final, FINALFUNC_EXTRA, HYPOTHETICAL);
+         CREATE TABLE numbers (n int);
+         INSERT INTO numbers VALUES (3), (1), (2);
+         CREATE VIEW totals AS SELECT \"My total\"(n) AS t, how_many(*) AS m, smallest(n) AS s FROM numbers;
+         REVOKE ALL ON FUNCTION middle(float8, float8) FROM PUBLIC",
+    )
+    .await;
+    // What the server knows of each, without the numbers of its objects.
+    let known = |schema: &str| {
+        format!(
+            "SELECT p.proname::text, pg_get_function_arguments(p.oid), pg_get_function_result(p.oid), \
+             p.proparallel::text, (p.proacl IS NULL)::text, a.aggkind::text, a.aggnumdirectargs::text, \
+             replace(a.aggtransfn::oid::regproc::text, quote_ident(n.nspname) || '.', ''), replace(a.aggfinalfn::oid::regproc::text, quote_ident(n.nspname) || '.', ''), a.aggcombinefn::text, a.aggmtransfn::text, \
+             a.aggminvtransfn::text, replace(a.aggmfinalfn::text, quote_ident(n.nspname) || '.', ''), a.aggfinalextra::text, a.aggmfinalextra::text, \
+             a.aggfinalmodify::text, a.aggmfinalmodify::text, a.aggsortop::regoper::text, a.aggtranstype::regtype::text, \
+             a.aggmtranstype::regtype::text, a.aggtransspace::text, a.agginitval, a.aggminitval \
+             FROM pg_proc p JOIN pg_aggregate a ON a.aggfnoid = p.oid JOIN pg_namespace n ON n.oid = p.pronamespace \
+             WHERE n.nspname = '{schema}' ORDER BY p.proname"
+        )
+    };
+    run_script(c.as_mut(), &format!("SET search_path TO {one}")).await;
+    let before = rows(c.as_mut(), &known(one)).await;
+    assert_eq!(before.len(), 7);
+
+    let objects = c.list_objects(&ns).await.unwrap();
+    let aggregates: Vec<&str> = objects
+        .iter()
+        .filter(|o| o.detail == sondasql_core::DETAIL_AGGREGATE)
+        .map(|o| o.name.as_str())
+        .collect();
+    assert_eq!(
+        aggregates,
+        [
+            "all_pairs(pair)",
+            "args(integer[])",
+            "how_many()",
+            "middle(double precision, double precision)",
+            "My total(numeric)",
+            "my_rank(\"any\")",
+            "smallest(integer)",
+        ]
+    );
+    // The statement that is shown runs as it is.
+    for name in &aggregates {
+        let create = c
+            .create_statement(&ns, name, ObjectKind::Function)
+            .await
+            .unwrap();
+        assert!(create.contains("AGGREGATE sondasql_agg."), "{create}");
+        assert!(dialect
+            .parse_object(ObjectKind::Function, &create)
+            .is_none());
+        c.execute(&create, 0)
+            .await
+            .unwrap_or_else(|e| panic!("{create}\n{e}"));
+    }
+    assert_eq!(rows(c.as_mut(), &known(one)).await, before);
+
+    for drop_objects in [false, true] {
+        let mut out = Vec::new();
+        let job = ExportJob::Sql {
+            database: ns.clone(),
+            options: DumpOptions {
+                drop_objects,
+                ..DumpOptions::default()
+            },
+        };
+        let none = AtomicBool::new(false);
+        dump::run(c.as_mut(), dialect, &job, &mut out, &mut |_| {}, &none)
+            .await
+            .expect("export");
+        let script = String::from_utf8(out).unwrap();
+        assert!(!script.contains("sondasql_agg."), "{script}");
+        assert!(script.contains("-- aggregate \"how_many\"()\n"), "{script}");
+        // Once into an empty schema, and once over what is there.
+        run_script(
+            c.as_mut(),
+            &format!("DROP SCHEMA IF EXISTS \"{two}\" CASCADE; CREATE SCHEMA \"{two}\""),
+        )
+        .await;
+        for _ in 0..if drop_objects { 2 } else { 1 } {
+            let source = std::io::Cursor::new(script.clone().into_bytes());
+            let options = ImportOptions {
+                database: Some(namespace(&target.database, two)),
+                stop_on_error: true,
+                syntax: SqlSyntax::Postgres,
+                ..ImportOptions::default()
+            };
+            let source = import::Source::new(source, script.len() as u64);
+            import::run(c.as_mut(), source, &options, &mut |_| {}, &none)
+                .await
+                .unwrap_or_else(|e| panic!("import: {e:?}\n{script}"));
+        }
+        run_script(c.as_mut(), &format!("SET search_path TO \"{two}\"")).await;
+        assert_eq!(rows(c.as_mut(), &known(two)).await, before, "{script}");
+        assert_eq!(
+            rows(c.as_mut(), "SELECT t, m, s FROM totals").await[0],
+            [Value::Text("= 6".into()), Value::Int(3), Value::Int(1)]
+        );
+        run_script(c.as_mut(), &format!("SET search_path TO {one}")).await;
+    }
+
+    // Each can be dropped, and a bare name takes an aggregate too.
+    run_script(c.as_mut(), "DROP VIEW totals").await;
+    for name in aggregates.iter().copied().chain(["pairs"]) {
+        let operation = Operation::DropRoutine {
+            database: ns.clone(),
+            name: name.into(),
+            function: true,
+        };
+        for s in operation.statements(dialect) {
+            c.execute(&s, 1)
+                .await
+                .unwrap_or_else(|e| panic!("{s}\n{e}"));
+        }
+    }
+    assert!(rows(c.as_mut(), &known(one)).await.is_empty());
+    run_script(
+        c.as_mut(),
+        &format!("DROP SCHEMA {one} CASCADE; DROP SCHEMA \"{two}\" CASCADE"),
     )
     .await;
 }

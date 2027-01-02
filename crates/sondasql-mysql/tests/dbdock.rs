@@ -4610,6 +4610,56 @@ async fn rows_are_compared(engine: &str) {
         rows_of(from.as_mut(), &all("rows_a")).await,
         rows_of(from.as_mut(), &all("rows_b")).await
     );
+
+    // The numbers of the rows are others there: a unique index tells them
+    // apart, or a column that the user names.
+    let people = |name: &str, index: &str| {
+        format!(
+            "CREATE TABLE {name} (id INT AUTO_INCREMENT PRIMARY KEY, email VARCHAR(50) NOT NULL, \
+             name VARCHAR(20){index}) DEFAULT CHARSET = utf8mb4"
+        )
+    };
+    let fill = |name: &str, rows: &str| format!("INSERT INTO {name} (email, name) VALUES {rows}");
+    run_all(
+        from.as_mut(),
+        &[
+            drop.clone(),
+            people("rows_a", ", UNIQUE (email)"),
+            people("rows_b", ""),
+            fill("rows_a", "('a@x', 'Ada'), ('b@x', 'Bob'), ('c@x', 'Cyd')"),
+            fill("rows_b", "('z@x', 'Zoe'), ('B@x', 'Rob'), ('a@x', 'Ada')"),
+        ],
+    )
+    .await;
+    let dialect = MySqlDriver.dialect();
+    let none = std::sync::atomic::AtomicBool::new(false);
+    let job = CompareJob {
+        database: target.database.clone(),
+        table: "rows_a".into(),
+        to_database: target.database.clone(),
+        to_table: "rows_b".into(),
+        key: vec!["email".into()],
+        ignore: Vec::new(),
+        delete_extra: true,
+    };
+    let (a, b) = (from.as_mut(), to.as_mut());
+    let result = data_compare::run(a, b, dialect, &job, None, &mut |_| {}, &none)
+        .await
+        .unwrap();
+    assert_eq!(
+        (result.added, result.changed, result.removed, result.same),
+        (1, 1, 1, 1)
+    );
+    assert_eq!(
+        (result.primary, result.numbered),
+        (false, vec!["id".into()])
+    );
+    run_all(away.as_mut(), &run(result.script)).await;
+    let (a, b) = (from.as_mut(), to.as_mut());
+    let result = data_compare::run(a, b, dialect, &job, None, &mut |_| {}, &none)
+        .await
+        .unwrap();
+    assert_eq!((result.same, result.statements), (3, 0), "{engine}");
     run_all(from.as_mut(), &[drop]).await;
 }
 
