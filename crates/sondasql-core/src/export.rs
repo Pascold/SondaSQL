@@ -389,6 +389,7 @@ mod tests {
                 name: "id".into(),
                 type_name: "INT".into(),
                 source: None,
+                read_only: false,
             }],
             rows: vec![vec![Value::Int(1)], vec![Value::Null]],
         };
@@ -433,11 +434,13 @@ mod tests {
                     name: "id".into(),
                     type_name: "INT".into(),
                     source: None,
+                    read_only: false,
                 },
                 Column {
                     name: "note, text".into(),
                     type_name: "TEXT".into(),
                     source: None,
+                    read_only: false,
                 },
             ],
             rows: vec![
@@ -478,6 +481,7 @@ mod tests {
                 name: "=name".into(),
                 type_name: "TEXT".into(),
                 source: None,
+                read_only: false,
             }],
             rows: texts
                 .iter()
@@ -592,6 +596,7 @@ mod tests {
             name: "id".into(),
             type_name: "DECIMAL".into(),
             source: None,
+            read_only: false,
         });
         result.rows[0].push(Value::Decimal("-0.50".into()));
         result.rows[1].push(Value::Bytes(vec![0, 255]));

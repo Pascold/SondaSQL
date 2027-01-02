@@ -73,7 +73,7 @@ pub enum Error {
     Connect { address: String, message: String },
     /// The server answered with an error.
     #[error("{message} (error {code})")]
-    Server { code: u16, message: String },
+    Server { code: u32, message: String },
     /// The TLS handshake failed, for example because of the certificate.
     #[error("TLS: {0}")]
     Tls(String),
@@ -99,6 +99,9 @@ pub enum TlsMode {
     /// Encrypted, and the certificate must come from a trusted authority,
     /// whatever host name it is for.
     VerifiedCa,
+    /// Encrypted from the first byte, with a valid certificate: the strict
+    /// mode of SQL Server 2022 and later.
+    Strict,
 }
 
 /// Certificates of a TLS connection besides the system's: files in PEM.
@@ -228,6 +231,7 @@ pub enum Product {
     MySql,
     PostgreSql,
     Sqlite,
+    SqlServer,
 }
 
 impl Product {
@@ -237,6 +241,7 @@ impl Product {
             Product::MySql => "MySQL",
             Product::PostgreSql => "PostgreSQL",
             Product::Sqlite => "SQLite",
+            Product::SqlServer => "Microsoft SQL Server",
         }
     }
 }
@@ -294,7 +299,7 @@ pub enum ObjectKind {
     Trigger,
     /// A statement the server runs on a schedule (MySQL and MariaDB events).
     Event,
-    /// A sequence of numbers that no column owns (PostgreSQL).
+    /// A sequence of numbers that no column owns (PostgreSQL, SQL Server).
     Sequence,
     /// A type of its own: an enum, a domain, a composite type or a range
     /// (PostgreSQL).
@@ -476,6 +481,10 @@ pub struct Column {
     /// so; `None` for expressions and where it does not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<ColumnSource>,
+    /// The server fills it and takes no value for it: an identity, a
+    /// computed column or a row version of SQL Server.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
 }
 
 /// The column of a table that a column of a result shows.
@@ -617,6 +626,10 @@ impl ColumnInfo {
             "GENERATED STORED",
             "GENERATED VIRTUAL",
             "GENERATED ALWAYS AS (",
+            "GENERATED ALWAYS AS ROW",
+            "GENERATED ALWAYS AS TRANSACTION_ID",
+            "GENERATED ALWAYS AS SEQUENCE_NUMBER",
+            "ROWVERSION",
         ]
         .iter()
         .any(|words| extra.contains(words))
@@ -738,6 +751,9 @@ pub enum QueryOutcome {
         last_insert_id: Option<u64>,
         warnings: u16,
     },
+    /// What the server said meanwhile, such as the texts of `PRINT` in
+    /// SQL Server.
+    Messages { lines: Vec<String> },
 }
 
 /// An open connection to a server.
@@ -819,6 +835,12 @@ pub trait Connection: Send {
         sql: &'a str,
         max_rows: usize,
     ) -> BoxFuture<'a, Result<Vec<QueryOutcome>, Error>>;
+
+    /// The results a statement gave before it failed, where a statement can
+    /// (a batch of SQL Server goes through many); asked for after an error.
+    fn take_partial(&mut self) -> Vec<QueryOutcome> {
+        Vec::new()
+    }
 
     /// Runs one statement given as bytes: a script can hold text that is not
     /// UTF-8, such as binary data in a dump. Drivers that cannot send bytes
@@ -1053,6 +1075,7 @@ mod tests {
                 table: table.into(),
                 column: column.into(),
             }),
+            read_only: false,
         };
         let shop = |name: &str| column(name, Some(("shop", "orders", name)));
         assert_eq!(
@@ -1230,6 +1253,7 @@ mod tests {
                     name: "id".into(),
                     type_name: "INT".into(),
                     source: None,
+                    read_only: false,
                 }],
                 rows: vec![vec![Value::Int(1)], vec![Value::Null]],
             },

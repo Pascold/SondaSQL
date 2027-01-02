@@ -393,6 +393,7 @@ pub async fn run(
             privileges: false,
             collations: job.collations,
             rows_per_insert: DumpOptions::default().rows_per_insert,
+            target: dialect.dump_names_schema().then(|| job.to_database.clone()),
         },
     };
     let options = ImportOptions {

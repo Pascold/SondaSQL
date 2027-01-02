@@ -110,6 +110,7 @@ pub fn run_query(
         ),
         None => run::statements(&script, mode, start, end),
     };
+    let syntax = dialect.map_or_else(Default::default, |d| d.syntax());
     // Named parameters take the values typed for them.
     let statements = match (&params, dialect) {
         (Some(values), Some(dialect)) => statements
@@ -125,7 +126,9 @@ pub fn run_query(
         _ => statements,
     };
     let mut plan = RunPlan {
-        changes_names: statements.iter().any(|s| run::changes_names(&s.text)),
+        changes_names: statements
+            .iter()
+            .any(|s| run::changes_names(&s.text, syntax)),
         history_error: None,
         statements,
     };
@@ -228,6 +231,8 @@ pub enum OutcomeInfo {
         last_insert_id: Option<u64>,
         warnings: u16,
     },
+    /// What the statement printed.
+    Messages { lines: Vec<String> },
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -304,6 +309,7 @@ pub fn forward(app: &AppHandle, event: Event) -> tauri::Result<()> {
                                 last_insert_id,
                                 warnings,
                             },
+                            QueryOutcome::Messages { lines } => OutcomeInfo::Messages { lines },
                         })
                         .collect();
                     Ok(StatementInfo {
@@ -316,10 +322,8 @@ pub fn forward(app: &AppHandle, event: Event) -> tauri::Result<()> {
                         .get(&request)
                         .and_then(|lines| lines.get(index).copied())
                         .unwrap_or(0);
-                    Err(StatementError {
-                        line: run::error_line(first, &message),
-                        message,
-                    })
+                    let (line, message) = run::place_error(first, &message);
+                    Err(StatementError { message, line })
                 }
             };
             app.emit(
@@ -439,13 +443,18 @@ pub fn complete(
 ) -> Option<Completions> {
     let all = lock(&queries.names);
     let empty = Names::default();
+    // Without its schema SQL Server finds only what is in that of the user.
+    let schema = database
+        .as_deref()
+        .and_then(|database| sondasql_core::namespace::split(database).1);
+    let own = database.clone().unwrap_or_default();
     let names = database
         .and_then(|database| all.get(&(conn, database)))
         .unwrap_or(&empty);
     // Databases or schemas the text names before a dot, by their namespace.
     // One whose names are not read yet has none: those of the tab would be
     // of other tables.
-    let others: Vec<(&str, &Names)> = others
+    let mut others: Vec<(&str, &Names)> = others
         .iter()
         .map(|(qualifier, namespace)| {
             let names = all.get(&(conn, namespace.clone())).unwrap_or(&empty);
@@ -455,9 +464,17 @@ pub fn complete(
     let syntax = crate::drivers::registry()
         .find(&driver)
         .map_or_else(Default::default, |driver| driver.dialect().syntax());
+    let schema = schema
+        .as_deref()
+        .filter(|_| syntax == sondasql_core::sql::SqlSyntax::TSql);
+    // In SQL Server the schema of the tab is written before its tables too.
+    if let Some(schema) = schema {
+        others.extend([(schema, names), (own.as_str(), names)]);
+    }
     let context = complete::Context {
         names,
         syntax,
+        schema: schema.filter(|schema| !schema.eq_ignore_ascii_case("dbo")),
         others: &others,
     };
     let cursor = run::byte_offset(&text, cursor);
@@ -469,7 +486,6 @@ pub fn complete(
     })
 }
 
-/// `text` with `sql` added as a statement at its end.
 /// True if a result of `sql` can be edited when its columns come from one
 /// table (see [`run::selects_one_table`]).
 #[tauri::command]
@@ -479,9 +495,13 @@ pub fn selects_one_table(driver: String, sql: String) -> bool {
         .is_some_and(|driver| run::selects_one_table(&sql, driver.dialect().syntax()))
 }
 
+/// `text` with `sql` added as a statement at its end.
 #[tauri::command]
-pub fn append_statement(text: String, sql: String) -> String {
-    run::append_statement(&text, &sql)
+pub fn append_statement(driver: Option<String>, text: String, sql: String) -> String {
+    let syntax = driver
+        .and_then(|driver| crate::drivers::registry().find(&driver))
+        .map_or_else(Default::default, |driver| driver.dialect().syntax());
+    run::append_statement(&text, &sql, syntax)
 }
 
 /// An entry of the query history as the window shows it.

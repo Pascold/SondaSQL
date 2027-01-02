@@ -1219,7 +1219,14 @@ async fn tool_statements_run(engine: &str) {
         QueryKind::Select,
         QueryKind::Delete,
     ] {
-        let sql = query(dialect, "sondasql_tools_test", &columns, Some(&key), kind);
+        let sql = query(
+            dialect,
+            None,
+            "sondasql_tools_test",
+            &columns,
+            Some(&key),
+            kind,
+        );
         connection
             .execute(&sql, 10)
             .await

@@ -39,6 +39,7 @@ pub(crate) fn column(column: &mysql_async::Column) -> Column {
         name: column.name_str().into_owned(),
         type_name: type_name(Kind::of(column), flags),
         source: source.filter(|s| !s.database.is_empty()),
+        read_only: false,
     }
 }
 

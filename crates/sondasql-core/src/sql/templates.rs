@@ -92,13 +92,17 @@ fn noted_lines(items: &[(String, String)]) -> String {
 /// A ready query on `table` (in the database the editor runs in).
 pub fn query(
     dialect: &dyn Dialect,
+    database: Option<&str>,
     table: &str,
     columns: &[ColumnInfo],
     key: Option<&[String]>,
     kind: QueryKind,
 ) -> String {
     let q = |name: &str| dialect.quote_identifier(name);
-    let table = q(table);
+    let table = match database.filter(|_| dialect.dump_names_schema()) {
+        Some(database) => dialect.qualify(database, table),
+        None => q(table),
+    };
     match kind {
         QueryKind::Select => {
             let list = if columns.is_empty() {
@@ -110,9 +114,22 @@ pub fn query(
                     .collect::<Vec<_>>()
                     .join(",\n")
             };
-            format!("SELECT\n{list}\nFROM {table}\nLIMIT {SELECT_LIMIT};\n")
+            let (first, last) = dialect.first_rows(SELECT_LIMIT);
+            let first = first.trim_end();
+            let space = if first.is_empty() { "" } else { " " };
+            format!("SELECT{space}{first}\n{list}\nFROM {table}{last};\n")
         }
         QueryKind::Insert => {
+            // SQL Server takes no value, not even DEFAULT, for what it fills.
+            let filled: Vec<ColumnInfo> = columns
+                .iter()
+                .filter(|c| {
+                    dialect.syntax() != super::SqlSyntax::TSql
+                        || !(c.is_generated() || c.extra.starts_with("identity("))
+                })
+                .cloned()
+                .collect();
+            let columns = &filled;
             let names = columns
                 .iter()
                 .map(|c| q(&c.name))
@@ -132,6 +149,10 @@ pub fn query(
             let set: Vec<(String, String)> = columns
                 .iter()
                 .filter(|c| !keyed(c))
+                .filter(|c| {
+                    dialect.syntax() != super::SqlSyntax::TSql
+                        || !(c.is_generated() || c.extra.starts_with("identity("))
+                })
                 .map(|c| (format!("{} = {}", q(&c.name), placeholder(c)), note(c)))
                 .collect();
             format!(
@@ -227,7 +248,7 @@ impl Operation {
         let qualified = |database: &str, name: &str| dialect.qualify(database, name);
         match self {
             Self::CreateDatabase { database } => vec![format!("CREATE DATABASE {}", q(database))],
-            Self::DropDatabase { database } => vec![format!("DROP DATABASE {}", q(database))],
+            Self::DropDatabase { database } => vec![dialect.drop_database(database)],
             Self::EmptyTable { database, table } => vec![dialect.empty_table(database, table)],
             Self::DropTable { database, table } => {
                 vec![format!("DROP TABLE {}", qualified(database, table))]
@@ -361,11 +382,11 @@ mod tests {
         let key = vec!["id".to_owned()];
         let key = Some(key.as_slice());
         assert_eq!(
-            query(&Plain, "items", &columns(), key, QueryKind::Select),
+            query(&Plain, None, "items", &columns(), key, QueryKind::Select),
             "SELECT\n  `id`,\n  `name`,\n  `note`,\n  `price`\nFROM `items`\nLIMIT 100;\n"
         );
         assert_eq!(
-            query(&Plain, "items", &columns(), key, QueryKind::Insert),
+            query(&Plain, None, "items", &columns(), key, QueryKind::Insert),
             "INSERT INTO `items` (`id`, `name`, `note`, `price`)\nVALUES (\n  \
              DEFAULT, -- id int(11) auto_increment\n  \
              '', -- name varchar(50)\n  \
@@ -373,18 +394,18 @@ mod tests {
              DEFAULT -- price decimal(10,2)\n);\n"
         );
         assert_eq!(
-            query(&Plain, "items", &columns(), key, QueryKind::Update),
+            query(&Plain, None, "items", &columns(), key, QueryKind::Update),
             "UPDATE `items`\nSET\n  \
              `name` = '', -- name varchar(50)\n  \
              `note` = '', -- note text\n  \
              `price` = 0 -- price decimal(10,2)\nWHERE `id` = 0;\n"
         );
         assert_eq!(
-            query(&Plain, "items", &columns(), None, QueryKind::Delete),
+            query(&Plain, None, "items", &columns(), None, QueryKind::Delete),
             "DELETE FROM `items`\nWHERE /* condition */;\n"
         );
         assert_eq!(
-            query(&Plain, "v", &[], None, QueryKind::Select),
+            query(&Plain, None, "v", &[], None, QueryKind::Select),
             "SELECT\n  *\nFROM `v`\nLIMIT 100;\n"
         );
     }

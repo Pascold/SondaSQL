@@ -759,7 +759,7 @@ struct Batch<'a> {
     /// `INSERT INTO t (a, b) VALUES `.
     start: String,
     /// What follows the rows, such as `ON CONFLICT DO NOTHING`.
-    end: &'static str,
+    end: String,
     /// Positions of the imported file columns.
     positions: Vec<usize>,
     /// The types of the table columns they go to, as far as known.
@@ -794,18 +794,24 @@ impl<'a> Batch<'a> {
         if positions.is_empty() {
             return Err("no column of the file goes to the table".into());
         }
+        let written: Vec<String> = plan.columns.iter().flatten().cloned().collect();
+        let (before, after) = dialect
+            .identity_insert(&plan.database, &plan.table, columns, &written)
+            .map_or_else(Default::default, |(on, off)| {
+                (format!("{on};\n"), format!(";\n{off}"))
+            });
         Ok(Self {
             dialect,
             plan,
             start: format!(
-                "{prefix} {} ({}){} VALUES ",
+                "{before}{prefix} {} ({}){} VALUES ",
                 dialect.qualify(&plan.database, &plan.table),
                 names.join(", "),
                 dialect.insert_overriding()
             ),
             positions,
             types,
-            end: dialect.insert_suffix(plan.mode),
+            end: format!("{}{after}", dialect.insert_suffix(plan.mode)),
             sql: String::new(),
             rows: 0,
             line: 0,
@@ -851,7 +857,8 @@ impl<'a> Batch<'a> {
     }
 
     fn full(&self) -> bool {
-        self.rows as usize >= BATCH_ROWS || self.sql.len() >= BATCH_BYTES
+        self.rows as usize >= BATCH_ROWS.min(self.dialect.rows_per_insert())
+            || self.sql.len() >= BATCH_BYTES
     }
 }
 
@@ -1139,7 +1146,7 @@ async fn send(
         return Err(ImportError::Cancelled);
     }
     let mut sql = std::mem::take(&mut batch.sql);
-    sql.push_str(batch.end);
+    sql.push_str(&batch.end);
     let rows = std::mem::take(&mut batch.rows);
     state.statements += 1;
     let Err(error) = connection.execute(&sql, 0).await else {

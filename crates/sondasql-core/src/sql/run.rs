@@ -64,14 +64,14 @@ pub fn statements_in(
                 .collect()
         }
         RunMode::Selection | RunMode::Current => {
-            let statements = split(script);
+            let statements = split::pieces(script, syntax);
             split::statement_at(&statements, end)
                 .map(|s| to_run(s, 0))
                 .into_iter()
                 .collect()
         }
         RunMode::Explain => {
-            let statements = split(script);
+            let statements = split::pieces(script, syntax);
             split::statement_at(&statements, end)
                 .map(|s| {
                     let mut run = to_run(s, 0);
@@ -89,10 +89,39 @@ pub fn statements_in(
     }
 }
 
+/// What stands before the line of an error of SQL Server, which sends the
+/// line beside the message: of the batch, counted from 1. No server writes
+/// it itself.
+pub const LINE_MARK: &str = " – line ";
+
 /// The editor line (from 0) of an error the server reported for a
-/// statement starting at `statement_line`.
-pub fn error_line(statement_line: usize, message: &str) -> usize {
-    statement_line + split::error_line(message).map_or(0, |line| line - 1)
+/// statement starting at `statement_line`, and the message with the lines
+/// after [`LINE_MARK`] counted in the editor. The first of them is left
+/// out, as the error is shown with its line.
+pub fn place_error(statement_line: usize, message: &str) -> (usize, String) {
+    let mut parts = message.split(LINE_MARK);
+    let mut text = parts.next().unwrap_or_default().to_owned();
+    let mut first = None;
+    for part in parts {
+        let digits = part.len() - part.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+        let line = match part[..digits].parse::<usize>() {
+            Ok(line) if line > 0 => statement_line + line,
+            _ => {
+                text.push_str(LINE_MARK);
+                text.push_str(part);
+                continue;
+            }
+        };
+        if first.is_none() {
+            first = Some(line - 1);
+        } else {
+            text.push_str(&format!("{LINE_MARK}{line}"));
+        }
+        text.push_str(&part[digits..]);
+    }
+    let line = first
+        .unwrap_or_else(|| statement_line + split::error_line(message).map_or(0, |line| line - 1));
+    (line, text)
 }
 
 /// True if `sql` only reads, so it may run in a read-only session:
@@ -101,7 +130,10 @@ pub fn error_line(statement_line: usize, message: &str) -> usize {
 /// OUTFILE` writes a file and is refused; a `WITH` that writes is refused by
 /// the server, which runs the session read-only; what would switch that off
 /// is refused here. `/*! … */` is code for MariaDB and MySQL.
-pub fn reads_only(sql: &str) -> bool {
+pub fn reads_only(sql: &str, syntax: SqlSyntax) -> bool {
+    if syntax == SqlSyntax::TSql {
+        return super::tsql::reads_only(sql);
+    }
     let words = code_words(sql, SqlSyntax::MySql);
     let first = words.iter().find(|w| w.as_str() != "(").map(String::as_str);
     let writes_file = words
@@ -180,17 +212,25 @@ pub fn selects_one_table(sql: &str, syntax: SqlSyntax) -> bool {
     if words.first().map(|w| w.0.as_str()) != Some("SELECT") {
         return false;
     }
+    // Old versions of rows have the keys of the new ones.
+    if syntax == SqlSyntax::TSql
+        && (!super::tsql::one_query(sql) || words.iter().any(|w| w.0 == "SYSTEM_TIME"))
+    {
+        return false;
+    }
     let mut depth = 0usize;
     // Where the words of depth 0 are: 0 the columns, 1 after FROM, 2 after
     // the table list (WHERE, ORDER BY and the rest).
     let mut part = 0;
     let mut tables = 0;
-    for (word, kind) in &words {
+    for (k, (word, kind)) in words.iter().enumerate() {
         let keyword = *kind == TokenKind::Keyword || *kind == TokenKind::Identifier;
         match word.as_str() {
             "(" => {
                 // A derived table or a table function in the FROM list.
-                if depth == 0 && part == 1 {
+                // `WITH (NOLOCK)` of SQL Server is a hint.
+                let hint = k > 0 && words[k - 1].0 == "WITH" && syntax == SqlSyntax::TSql;
+                if depth == 0 && part == 1 && !hint {
                     return false;
                 }
                 depth += 1;
@@ -209,7 +249,7 @@ pub fn selects_one_table(sql: &str, syntax: SqlSyntax) -> bool {
             match word.as_str() {
                 "DISTINCT" | "DISTINCTROW" | "GROUP" | "HAVING" | "UNION" | "INTERSECT"
                 | "EXCEPT" | "INTO" | "WINDOW" | "JOIN" | "NATURAL" | "CROSS" | "LATERAL"
-                | "STRAIGHT_JOIN" => return false,
+                | "STRAIGHT_JOIN" | "APPLY" | "PIVOT" | "UNPIVOT" => return false,
                 "FROM" if part == 0 => {
                     part = 1;
                     continue;
@@ -236,6 +276,12 @@ pub fn selects_one_table(sql: &str, syntax: SqlSyntax) -> bool {
 /// or a `JOIN` picks its rows in another way.
 pub fn changes_every_row(sql: &str, syntax: SqlSyntax) -> Option<String> {
     use super::tokens::{tokenize_with, TokenKind};
+    if syntax == SqlSyntax::TSql {
+        let parts = super::tsql::statements(sql);
+        if parts.len() > 1 {
+            return parts.iter().find_map(|sql| changes_every_row(sql, syntax));
+        }
+    }
     let mut depth = 0usize;
     // What is not in parentheses.
     let outer: Vec<(&str, TokenKind)> = tokenize_with(sql, syntax)
@@ -264,6 +310,7 @@ pub fn changes_every_row(sql: &str, syntax: SqlSyntax) -> Option<String> {
     };
     if !(at(verb, "UPDATE") || at(verb, "DELETE"))
         || ["WHERE", "LIMIT", "JOIN"].into_iter().any(has)
+        || (syntax == SqlSyntax::TSql && at(verb + 1, "TOP"))
     {
         return None;
     }
@@ -304,6 +351,9 @@ pub fn stop_reading_at(sql: &str, max_rows: usize, syntax: SqlSyntax) -> Option<
     ) {
         return None;
     }
+    if syntax == SqlSyntax::TSql && !super::tsql::one_query(sql) {
+        return None;
+    }
     let tokens: Vec<(&str, TokenKind)> = tokenize_with(sql, syntax)
         .into_iter()
         .filter(|t| !matches!(t.kind, TokenKind::Whitespace | TokenKind::Comment))
@@ -326,7 +376,7 @@ pub fn stop_reading_at(sql: &str, max_rows: usize, syntax: SqlSyntax) -> Option<
             return None;
         }
         let called = tokens.get(k + 1).is_some_and(|(next, _)| *next == "(");
-        let named = text.starts_with(|c: char| c.is_alphabetic() || "_`\"".contains(c));
+        let named = text.starts_with(|c: char| c.is_alphabetic() || "_`\"[".contains(c));
         let of_schema = k > 0 && tokens[k - 1].0 == ".";
         let known =
             (*kind == TokenKind::Keyword || super::complete::built_in(text, syntax)) && !of_schema;
@@ -398,8 +448,8 @@ pub fn transaction_control(sql: &str) -> Option<TransactionControl> {
         "BEGIN" => match second {
             None
             | Some(
-                ";" | "WORK" | "TRANSACTION" | "DEFERRED" | "IMMEDIATE" | "EXCLUSIVE" | "ISOLATION"
-                | "READ",
+                ";" | "WORK" | "TRAN" | "TRANSACTION" | "DEFERRED" | "IMMEDIATE" | "EXCLUSIVE"
+                | "ISOLATION" | "READ",
             ) => Some(TransactionControl::Begin),
             _ => None,
         },
@@ -416,9 +466,30 @@ pub fn transaction_control(sql: &str) -> Option<TransactionControl> {
     }
 }
 
+/// The same in `syntax`. Of a batch of Transact-SQL with more statements than
+/// one it is not said.
+pub fn transaction_control_in(sql: &str, syntax: SqlSyntax) -> Option<TransactionControl> {
+    let control = transaction_control(sql)?;
+    (syntax != SqlSyntax::TSql || super::tsql::statements(sql).len() == 1).then_some(control)
+}
+
+/// True if `sql` starts a transaction itself, as a batch of Transact-SQL can
+/// among other statements.
+pub fn begins_transaction(sql: &str, syntax: SqlSyntax) -> bool {
+    syntax == SqlSyntax::TSql && super::tsql::begins_transaction(sql)
+}
+
 /// True if `sql` can change the names of tables and columns, so the names
 /// for completion have to be read again.
-pub fn changes_names(sql: &str) -> bool {
+pub fn changes_names(sql: &str, syntax: SqlSyntax) -> bool {
+    if syntax == SqlSyntax::TSql {
+        return code_words(sql, syntax).iter().any(|w| {
+            matches!(
+                w.as_str(),
+                "CREATE" | "ALTER" | "DROP" | "INTO" | "SP_RENAME"
+            )
+        });
+    }
     let first = sql
         .split_whitespace()
         .next()
@@ -427,11 +498,21 @@ pub fn changes_names(sql: &str) -> bool {
     matches!(first.as_str(), "CREATE" | "ALTER" | "DROP" | "RENAME")
 }
 
-/// `text` with `sql` added as a statement at its end.
-pub fn append_statement(text: &str, sql: &str) -> String {
+/// `text` with `sql` added as a statement at its end; in Transact-SQL as a
+/// batch where one of them must be alone in its.
+pub fn append_statement(text: &str, sql: &str, syntax: SqlSyntax) -> String {
     let mut text = text.to_owned();
     if !text.is_empty() && !text.ends_with('\n') {
         text.push('\n');
+    }
+    if syntax == SqlSyntax::TSql {
+        let rest = super::tsql::last(&text);
+        if rest
+            .as_deref()
+            .is_some_and(|last| super::tsql::makes_module(last) || super::tsql::makes_module(sql))
+        {
+            text.push_str("GO\n");
+        }
     }
     let sql = sql.trim_end();
     text.push_str(sql);
@@ -649,7 +730,7 @@ mod tests {
             "SET NAMES utf8mb4",
             "USE shop",
         ] {
-            assert!(reads_only(sql), "{sql}");
+            assert!(reads_only(sql, SqlSyntax::MySql), "{sql}");
         }
         for sql in [
             "INSERT INTO t VALUES (1)",
@@ -670,7 +751,7 @@ mod tests {
             "SET /*!GLOBAL*/ max_connections = 10",
             "",
         ] {
-            assert!(!reads_only(sql), "{sql}");
+            assert!(!reads_only(sql, SqlSyntax::MySql), "{sql}");
         }
     }
 
@@ -750,24 +831,39 @@ FROM t",
     #[test]
     fn error_lines() {
         let message = "You have an error in your SQL syntax near 'x' at line 2";
-        assert_eq!(error_line(4, message), 5);
-        assert_eq!(error_line(4, "Table 'a' doesn't exist"), 4);
+        assert_eq!(place_error(4, message), (5, message.to_owned()));
+        let message = "Table 'a' doesn't exist";
+        assert_eq!(place_error(4, message), (4, message.to_owned()));
+        // SQL Server counts from the start of the batch, the editor does not.
+        assert_eq!(
+            place_error(
+                71,
+                "Conversion failed. – line 7 (error 241)\nNo – line here – line 9 (error 1)"
+            ),
+            (
+                77,
+                "Conversion failed. (error 241)\nNo – line here – line 80 (error 1)".to_owned()
+            )
+        );
     }
 
     #[test]
     fn statements_that_change_names() {
-        assert!(changes_names("  create table t (id int)"));
-        assert!(changes_names("DROP VIEW v"));
-        assert!(!changes_names("SELECT * FROM t"));
-        assert!(!changes_names(""));
+        assert!(changes_names("  create table t (id int)", SqlSyntax::MySql));
+        assert!(changes_names("DROP VIEW v", SqlSyntax::MySql));
+        assert!(!changes_names("SELECT * FROM t", SqlSyntax::MySql));
+        assert!(!changes_names("", SqlSyntax::MySql));
     }
 
     #[test]
     fn appending() {
-        let text = append_statement("SELECT 1", "SELECT 2  ");
-        let text = append_statement(&text, "SELECT 3;");
+        let text = append_statement("SELECT 1", "SELECT 2  ", SqlSyntax::MySql);
+        let text = append_statement(&text, "SELECT 3;", SqlSyntax::MySql);
         assert_eq!(text, "SELECT 1\nSELECT 2;\nSELECT 3;\n");
-        assert_eq!(append_statement("", "SELECT 4"), "SELECT 4;\n");
+        assert_eq!(
+            append_statement("", "SELECT 4", SqlSyntax::MySql),
+            "SELECT 4;\n"
+        );
     }
 
     #[test]

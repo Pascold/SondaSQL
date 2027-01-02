@@ -384,6 +384,7 @@ mod tests {
             name: name.into(),
             type_name: String::new(),
             source: None,
+            read_only: false,
         }
     }
 

@@ -493,6 +493,7 @@ fn cell_view(kept: &Kept, row: usize, column: usize) -> Option<CellView> {
         binary,
         editable: kept.edits.editable(&kept.rows, row, column),
         loadable: !kept.edits.deleted.contains(&row)
+            && !meta.read_only
             && !meta.type_name.eq_ignore_ascii_case("GEOMETRY"),
     })
 }
@@ -1157,7 +1158,8 @@ fn duplicate(kept: &mut Kept, rows: &[usize], skip: &[usize]) {
             .map(|column| {
                 let shown = kept.edits.shown(&kept.rows, row, column)?;
                 Some(match shown {
-                    _ if skip.contains(&column) => None,
+                    // The server fills them for the new row too.
+                    _ if skip.contains(&column) || kept.rows.columns[column].read_only => None,
                     Shown::Value(value) => Some(value.clone()),
                     Shown::Default => None,
                 })
@@ -1361,11 +1363,13 @@ mod tests {
                     name: "id".into(),
                     type_name: "INT".into(),
                     source: None,
+                    read_only: false,
                 },
                 Column {
                     name: "name".into(),
                     type_name: "VARCHAR".into(),
                     source: None,
+                    read_only: false,
                 },
             ],
             rows: vec![
@@ -1499,6 +1503,12 @@ mod tests {
             kept.edits.inserted,
             vec![vec![None, Some(Value::Text("Zoë\nB".into()))]]
         );
+        // What the server fills itself is not copied, and takes no file.
+        kept.rows.columns[1].read_only = true;
+        kept.edits.inserted.clear();
+        duplicate(&mut kept, &[0], &[]);
+        assert_eq!(kept.edits.inserted[0][1], None);
+        assert!(!cell_view(&kept, 0, 1).unwrap().loadable);
     }
 
     #[test]

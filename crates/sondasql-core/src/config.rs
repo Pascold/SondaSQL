@@ -168,6 +168,9 @@ pub struct Session {
     /// name; otherwise only its authority is checked.
     #[serde(skip_serializing_if = "is_true")]
     pub tls_verify_host: bool,
+    /// With TLS: encrypted from the first byte (SQL Server 2022 and later).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub tls_strict: bool,
     /// Certificate files in PEM: the authority, and the client's
     /// certificate and key.
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -297,6 +300,7 @@ impl Default for Session {
             manual_commit: false,
             cleartext_auth: false,
             tls_verify_host: true,
+            tls_strict: false,
             tls_ca: String::new(),
             tls_cert: String::new(),
             tls_key: String::new(),
@@ -310,6 +314,9 @@ impl Default for Session {
 
 impl Session {
     pub fn tls_mode(&self) -> TlsMode {
+        if self.tls && self.tls_strict {
+            return TlsMode::Strict;
+        }
         match (self.tls, self.tls_verify, self.tls_verify_host) {
             (false, _, _) => TlsMode::Disabled,
             (true, false, _) => TlsMode::Unverified,

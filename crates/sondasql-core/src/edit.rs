@@ -26,6 +26,58 @@ pub trait Dialect: Send + Sync {
         " FOR UPDATE"
     }
 
+    /// A `SELECT` that reads `columns` of `target` where `condition` and
+    /// keeps others from changing these rows until the transaction ends.
+    fn locking_select(&self, columns: &str, target: &str, condition: &str) -> String {
+        format!(
+            "SELECT {columns} FROM {target} WHERE {condition}{}",
+            self.lock_rows()
+        )
+    }
+
+    /// What ends a statement in a script.
+    fn statement_end(&self) -> &'static str {
+        ";"
+    }
+
+    /// How many rows one `INSERT` can take.
+    fn rows_per_insert(&self) -> usize {
+        usize::MAX
+    }
+
+    /// Tables in a dump are named with their schema, as the database has no
+    /// setting for the one a script works in.
+    fn dump_names_schema(&self) -> bool {
+        false
+    }
+
+    /// The statements before and after an `INSERT` into `written` (empty:
+    /// all columns), if the server takes values for its counter only then.
+    fn identity_insert(
+        &self,
+        _database: &str,
+        _table: &str,
+        _columns: &[crate::ColumnInfo],
+        _written: &[String],
+    ) -> Option<(String, String)> {
+        None
+    }
+
+    /// The statement that drops a database.
+    fn drop_database(&self, database: &str) -> String {
+        format!("DROP DATABASE {}", self.quote_identifier(database))
+    }
+
+    /// The start and the end of a `SELECT` of the first `rows` rows.
+    fn first_rows(&self, rows: u32) -> (String, String) {
+        (String::new(), format!("\nLIMIT {rows}"))
+    }
+
+    /// The server can search with regular expressions.
+    fn search_regex(&self) -> bool {
+        true
+    }
+
     /// `name` in `database` (a namespace where databases have schemas),
     /// quoted for a statement.
     fn qualify(&self, database: &str, name: &str) -> String {
@@ -74,6 +126,12 @@ pub trait Dialect: Send + Sync {
             crate::ObjectKind::Extension => "EXTENSION",
         };
         format!("DROP {word} IF EXISTS {}", self.quote_identifier(name))
+    }
+
+    /// The same for an object of `database`, for databases whose dumps name
+    /// the schema.
+    fn drop_in_dump(&self, _database: &str, kind: crate::ObjectKind, name: &str) -> String {
+        self.drop_if_exists(kind, name)
     }
 
     /// The statement that deletes every row of a table.
@@ -435,6 +493,33 @@ USE {name};
         None
     }
 
+    /// The statement that lists the collations a column can have
+    /// (`Collation`, `Charset` columns).
+    fn collation_list(&self) -> Option<&'static str> {
+        self.table_option_lists().map(|(_, collations)| collations)
+    }
+
+    /// What a column that counts by itself is called.
+    fn counter_name(&self) -> &'static str {
+        "AUTO_INCREMENT"
+    }
+
+    /// The kinds of indexes the designer offers.
+    fn index_kinds(&self) -> &'static [crate::design::IndexKind] {
+        use crate::design::IndexKind::*;
+        &[Primary, Unique, Index, Fulltext, Spatial]
+    }
+
+    /// What a foreign key can do when the row it points to changes or goes.
+    fn foreign_key_actions(&self) -> &'static [&'static str] {
+        &["RESTRICT", "CASCADE", "SET NULL", "NO ACTION"]
+    }
+
+    /// Whether the columns of a table that is there can change places.
+    fn moves_columns(&self) -> bool {
+        true
+    }
+
     /// The statements that list the variables and the status counters of
     /// the server, as name and value, if the database has them.
     fn server_variables(&self) -> Option<(&'static str, &'static str)> {
@@ -666,7 +751,7 @@ impl Edits {
             && result
                 .columns
                 .get(column)
-                .is_some_and(|c| !c.type_name.eq_ignore_ascii_case("GEOMETRY"))
+                .is_some_and(|c| !c.read_only && !c.type_name.eq_ignore_ascii_case("GEOMETRY"))
             && !matches!(
                 result.rows.get(row).and_then(|r| r.get(column)),
                 Some(Value::Bytes(bytes)) if bytes.len() > MAX_TYPED_BYTES
@@ -826,12 +911,10 @@ impl Edits {
                 let found: Vec<(String, Value)> = key.iter().map(|&k| named(row, k)).collect();
                 Some(EditCheck {
                     index,
-                    sql: format!(
-                        "SELECT {} FROM {} WHERE {}{}",
-                        names.join(", "),
-                        dialect.qualify(database, table),
-                        condition(dialect, &found),
-                        dialect.lock_rows()
+                    sql: dialect.locking_select(
+                        &names.join(", "),
+                        &dialect.qualify(database, table),
+                        &condition(dialect, &found),
                     ),
                     values: cells.into_iter().map(|(_, value)| value).collect(),
                 })
@@ -877,6 +960,7 @@ pub fn is_binary_type(type_name: &str) -> bool {
         "LONGBLOB",
         "BYTEA",
         "BIT",
+        "IMAGE",
     ]
     .iter()
     .any(|t| name.eq_ignore_ascii_case(t))
@@ -1096,6 +1180,7 @@ mod tests {
                     name: name.into(),
                     type_name: String::new(),
                     source: None,
+                    read_only: false,
                 })
                 .to_vec(),
             rows: vec![
@@ -1185,6 +1270,10 @@ mod tests {
         result.rows[0][2] = Value::Bytes(vec![1]);
         assert!(edits.editable(&result, 0, 2));
         result.columns[2].type_name = "GEOMETRY".into();
+        // Nor what the server fills itself.
+        result.columns[1].read_only = true;
+        assert!(!edits.editable(&result, 0, 1));
+        result.columns[1].read_only = false;
         assert!(!edits.editable(&result, 0, 2));
     }
 
@@ -1258,6 +1347,7 @@ mod tests {
             name: name.into(),
             type_name: "INT".into(),
             source: None,
+            read_only: false,
         };
         let result = ResultSet {
             columns: vec![column("id"), column("a"), column("b")],

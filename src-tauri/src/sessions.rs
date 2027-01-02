@@ -28,6 +28,12 @@ pub struct DriverInfo {
     dumps_privileges: bool,
     /// How the editor colors SQL.
     syntax: sondasql_core::sql::SqlSyntax,
+    /// What ends a statement in a script.
+    statement_end: &'static str,
+    /// The server can search with regular expressions.
+    search_regex: bool,
+    /// A statement of another connection can be stopped alone.
+    kills_queries: bool,
     /// A user manager, and whether accounts have hosts.
     users: bool,
     hosts: bool,
@@ -63,6 +69,9 @@ pub fn drivers() -> Vec<DriverInfo> {
                 creates_databases: driver.creates_databases(),
                 dumps_privileges: driver.dumps_privileges(),
                 syntax: dialect.syntax(),
+                statement_end: dialect.statement_end(),
+                search_regex: dialect.search_regex(),
+                kills_queries: dialect.kill(1, true).is_some(),
                 users: dialect.users().is_some(),
                 hosts: dialect.users().is_some_and(|u| u.hosts()),
                 processes: dialect.process_list().is_some(),

@@ -279,6 +279,18 @@ impl Side<'_> {
         let filter = if self.key == 1 {
             let values: Vec<String> = rows.iter().map(row).collect();
             format!("{} IN ({})", columns[0], values.join(", "))
+        } else if dialect.syntax() == SqlSyntax::TSql {
+            // SQL Server compares no lists.
+            let one = |row: &&[Value]| -> String {
+                let parts: Vec<String> = columns
+                    .iter()
+                    .zip(row.iter())
+                    .map(|(column, value)| format!("{column} = {}", dialect.literal(value)))
+                    .collect();
+                format!("({})", parts.join(" AND "))
+            };
+            let all: Vec<String> = rows.iter().map(one).collect();
+            all.join(" OR ")
         } else {
             let values: Vec<String> = rows.iter().map(|r| format!("({})", row(r))).collect();
             // SQLite takes a list of rows only as a table.
@@ -304,7 +316,9 @@ struct Script<'a> {
     text: String,
     complete: bool,
     count: u64,
-    before: &'static str,
+    before: String,
+    /// What ends a statement.
+    end: &'static str,
 }
 
 impl Script<'_> {
@@ -325,10 +339,11 @@ impl Script<'_> {
 
     fn add(&mut self, statement: &str) -> Result<(), String> {
         if self.count == 0 {
-            self.write(self.before)?;
+            let before = std::mem::take(&mut self.before);
+            self.write(&before)?;
         }
         self.count += 1;
-        self.write(&format!("{statement};\n"))
+        self.write(&format!("{statement}{}\n", self.end))
     }
 }
 
@@ -630,8 +645,9 @@ async fn has(
     (database, table): (&str, &str),
     condition: &str,
 ) -> Result<bool, String> {
+    let (first, last) = dialect.first_rows(1);
     let sql = format!(
-        "SELECT count(*) FROM {} {condition} LIMIT 1",
+        "SELECT {first}count(*) FROM {} {condition}{last}",
         dialect.qualify(database, table)
     );
     let outcomes = connection.execute(&sql, 1).await;
@@ -773,7 +789,9 @@ pub async fn run(
     let primary = one_key(&their_key, &there.primary);
     // A row is another one there, so its number means nothing.
     let left_out = |c: &ColumnInfo| {
-        !primary && !their_key.contains(&c.name) && numbered(dialect, &there.primary, c)
+        // SQL Server never changes a number it gave.
+        let fixed = dialect.syntax() == SqlSyntax::TSql && c.extra.starts_with("identity(");
+        !their_key.contains(&c.name) && (fixed || !primary && numbered(dialect, &there.primary, c))
     };
     let of_key = |c: &ColumnInfo| key.iter().position(|k| alike(k, &c.name));
     let (mut here, mut there, mut only_here) = (Vec::new(), Vec::new(), Vec::new());
@@ -804,6 +822,15 @@ pub async fn run(
         .collect();
     let types: Vec<String> = there.iter().map(|c| c.data_type.clone()).collect();
     let (before, after) = dialect.around_rows(&types);
+    let (mut before, mut after) = (before.to_owned(), after.to_owned());
+    let written: Vec<String> = there.iter().map(|c| c.name.clone()).collect();
+    if let Some((on, off)) =
+        dialect.identity_insert(&job.to_database, &job.to_table, &there, &written)
+    {
+        let end = dialect.statement_end();
+        before.push_str(&format!("{on}{end}\n"));
+        after.insert_str(0, &format!("{off}{end}\n"));
+    }
     let named = |c: &ColumnInfo| ColumnChanges {
         name: c.name.clone(),
         rows: 0,
@@ -847,6 +874,7 @@ pub async fn run(
             complete: true,
             count: 0,
             before,
+            end: dialect.statement_end(),
         },
         result,
         progress,
@@ -863,7 +891,7 @@ pub async fn run(
             }
         }
         if comparer.script.count > 0 {
-            comparer.script.write(after)?;
+            comparer.script.write(&after)?;
         }
         if let Some(file) = &mut comparer.script.file {
             file.flush().map_err(|e| e.to_string())?;

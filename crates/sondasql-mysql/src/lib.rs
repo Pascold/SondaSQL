@@ -191,7 +191,7 @@ fn options(params: &ConnectParams) -> mysql_async::Opts {
         ),
         // Through an SSH tunnel the host is the local end of the tunnel;
         // the certificate is checked against the database server's name.
-        TlsMode::Verified => Some(match &params.tls_host {
+        TlsMode::Verified | TlsMode::Strict => Some(match &params.tls_host {
             Some(host) => mysql_async::SslOpts::default()
                 .with_danger_tls_hostname_override(Some(host.clone())),
             None => mysql_async::SslOpts::default(),
@@ -254,7 +254,7 @@ fn version_number(version_string: &str) -> String {
 fn map_error(error: mysql_async::Error, address: &str) -> Error {
     match error {
         mysql_async::Error::Server(e) => Error::Server {
-            code: e.code,
+            code: e.code.into(),
             message: e.message,
         },
         mysql_async::Error::Io(mysql_async::IoError::Tls(e)) => Error::Tls(e.to_string()),

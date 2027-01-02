@@ -571,10 +571,10 @@ impl ConnCommand {
     /// The command only reads, so it can run again on a new connection
     /// when the old one turns out broken: the lists, structures and pages,
     /// and a single statement that reads.
-    fn retryable(&self) -> bool {
+    fn retryable(&self, syntax: crate::sql::SqlSyntax) -> bool {
         match self {
             Self::Execute { statements, .. } => {
-                statements.len() == 1 && crate::sql::run::reads_only(&statements[0])
+                statements.len() == 1 && crate::sql::run::reads_only(&statements[0], syntax)
             }
             Self::ApplyEdits { .. } | Self::EndTransaction { .. } => false,
             _ => true,
@@ -717,6 +717,8 @@ struct Link {
     abort: tokio::sync::watch::Sender<u64>,
     /// Only statements that read run, see [`ConnectParams::read_only`].
     read_only: bool,
+    /// How its statements are read.
+    syntax: crate::sql::SqlSyntax,
     /// How long the connection may stay idle before it is checked.
     keepalive: Option<Duration>,
     /// Where the statements it runs are written down.
@@ -955,6 +957,9 @@ async fn dispatch(
                     route: route.clone(),
                     link: Arc::new(Link {
                         read_only: route.params.read_only,
+                        syntax: drivers
+                            .find(&driver)
+                            .map_or_else(Default::default, |d| d.dialect().syntax()),
                         keepalive: (route.params.setup.keepalive > 0)
                             .then(|| Duration::from_secs(u64::from(route.params.setup.keepalive))),
                         log: route.params.setup.log.clone(),
@@ -1576,8 +1581,8 @@ async fn run_connection(
         // the failed try is never shown.
         // Not in a transaction, though: on a new connection the statement
         // would not see the changes of the transaction the server rolled back.
-        let retryable =
-            work.retryable() && !(in_transaction && matches!(work, ConnCommand::Execute { .. }));
+        let retryable = work.retryable(link.syntax)
+            && !(in_transaction && matches!(work, ConnCommand::Execute { .. }));
         let held: Arc<std::sync::Mutex<Vec<Event>>> = Arc::default();
         let holding = {
             let held = held.clone();
@@ -1855,7 +1860,7 @@ async fn perform(
             } else {
                 if let Some(log) = &link.log {
                     for sql in statements {
-                        log.write(sql);
+                        log.write(sql, link.syntax);
                     }
                 }
                 apply_edits(connection, statements, checks, link).await
@@ -1900,13 +1905,9 @@ async fn perform(
                 Some(_) => {
                     let sql = if *commit { "COMMIT" } else { "ROLLBACK" };
                     if let Some(log) = &link.log {
-                        log.write(sql);
+                        log.write(sql, link.syntax);
                     }
-                    connection
-                        .execute(sql, 0)
-                        .await
-                        .map(drop)
-                        .map_err(|e| e.to_string())
+                    end_transaction(connection, sql).await
                 }
             };
             emitter.emit(Event::TransactionEnded {
@@ -1937,6 +1938,26 @@ async fn perform(
                 .await;
         }
     }
+}
+
+/// How deep transactions of SQL Server can be in each other.
+const MAX_NESTED: usize = 32;
+
+/// Ends the open transaction with `sql`. In SQL Server a `COMMIT` ends only
+/// the innermost `BEGIN TRANSACTION`, so it goes on until the transaction is
+/// gone.
+async fn end_transaction(connection: &mut dyn Connection, sql: &str) -> Result<(), String> {
+    let open = connection.transaction();
+    for _ in 0..MAX_NESTED {
+        connection
+            .execute(sql, 0)
+            .await
+            .map_err(|e| e.to_string())?;
+        if open.is_none() || connection.transaction() != open {
+            break;
+        }
+    }
+    Ok(())
 }
 
 /// The primary key the pages of `query` are sorted by; none for a view, a
@@ -2041,6 +2062,7 @@ async fn edit_check(connection: &mut dyn Connection, check: &EditCheck) -> Optio
             })
         }
     };
+    outcomes.retain(|o| matches!(o, QueryOutcome::Rows { .. }));
     let Some(QueryOutcome::Rows { mut rows, .. }) = outcomes.pop() else {
         return None;
     };
@@ -2074,7 +2096,13 @@ async fn edit_rows(
     }
     for (index, sql) in statements.iter().enumerate() {
         let failure = match connection.execute(sql, 0).await {
-            Ok(outcomes) => match outcomes.as_slice() {
+            // A trigger can say something, or even send rows.
+            Ok(outcomes) => match outcomes
+                .into_iter()
+                .filter(|o| matches!(o, QueryOutcome::Affected { .. }))
+                .collect::<Vec<_>>()
+                .as_slice()
+            {
                 [QueryOutcome::Affected { rows: 1, .. }] => None,
                 [QueryOutcome::Affected { rows, .. }] => {
                     Some(EditError::RowCount { index, rows: *rows })
@@ -2161,15 +2189,17 @@ impl Run<'_> {
                 break;
             }
             let started = Instant::now();
-            let control = crate::sql::run::transaction_control(sql);
-            let writes = !crate::sql::run::reads_only(sql);
+            let syntax = self.link.syntax;
+            let control = crate::sql::run::transaction_control_in(sql, syntax);
+            let writes = !crate::sql::run::reads_only(sql, syntax);
+            let begins = control.is_some() || crate::sql::run::begins_transaction(sql, syntax);
             let result = if self.read_only && writes {
                 Err(READ_ONLY.to_owned())
-            } else if let Err(error) = self.begin(connection, control, writes).await {
+            } else if let Err(error) = self.begin(connection, begins, writes).await {
                 Err(error)
             } else {
                 if let Some(log) = self.log {
-                    log.write(sql);
+                    log.write(sql, syntax);
                 }
                 let before = connection.transaction();
                 let running = connection.execute(sql, max_rows);
@@ -2194,6 +2224,13 @@ impl Run<'_> {
                     writes && outcome.is_ok(),
                     outcome.is_ok(),
                 );
+                if outcome.is_err() && !self.is_cancelled() {
+                    // What a batch gave before its error is not lost.
+                    let partial = connection.take_partial();
+                    if !partial.is_empty() {
+                        self.statement(index, Ok((partial, started.elapsed())));
+                    }
+                }
                 outcome
                     .map(|outcomes| (outcomes, started.elapsed()))
                     .map_err(|e| e.to_string())
@@ -2220,19 +2257,19 @@ impl Run<'_> {
     async fn begin(
         &self,
         connection: &mut dyn Connection,
-        control: Option<crate::sql::run::TransactionControl>,
+        begins: bool,
         writes: bool,
     ) -> Result<(), String> {
         let starts = self.user
             && writes
-            && control.is_none()
+            && !begins
             && self.link.manual.load(Ordering::SeqCst)
             && connection.transaction().is_none();
         if !starts {
             return Ok(());
         }
         if let Some(log) = self.log {
-            log.write("BEGIN");
+            log.write("BEGIN", self.link.syntax);
         }
         connection
             .execute("BEGIN", 0)

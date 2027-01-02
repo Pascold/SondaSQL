@@ -2,8 +2,8 @@
 //! with tables, columns, functions and keywords; after `table.` (or an
 //! alias) only that table's columns, after `database.` its tables.
 
-use super::split::{split_with, statement_at};
-use super::tokens::{tokenize_with, Token, TokenKind, KEYWORDS};
+use super::split::{pieces, statement_at};
+use super::tokens::{keywords, tokenize_with, Token, TokenKind};
 use super::SqlSyntax;
 
 /// Tables and columns of the database the editor runs in.
@@ -57,6 +57,9 @@ pub struct Context<'a> {
     /// Tables and columns of the database the editor runs in.
     pub names: &'a Names,
     pub syntax: SqlSyntax,
+    /// The schema of `names`, where a table of it is only found with the
+    /// schema before its name.
+    pub schema: Option<&'a str>,
     /// Other databases (or schemas) the text names before a dot, and their
     /// names, for `other.table`, `other.table.column` and the columns of
     /// `FROM other.table alias`.
@@ -548,6 +551,174 @@ const SQLITE_FUNCTIONS: &[&str] = &[
     "ZEROBLOB",
 ];
 
+const TSQL_FUNCTIONS: &[&str] = &[
+    "ACOS",
+    "APPROX_COUNT_DISTINCT",
+    "APP_NAME",
+    "ASCII",
+    "ASIN",
+    "ATAN",
+    "ATN2",
+    "BINARY_CHECKSUM",
+    "BIT_COUNT",
+    "CEILING",
+    "CHAR",
+    "CHARINDEX",
+    "CHECKSUM",
+    "CHECKSUM_AGG",
+    "CHOOSE",
+    "COL_LENGTH",
+    "COL_NAME",
+    "COMPRESS",
+    "CONCAT",
+    "CONCAT_WS",
+    "CONVERT",
+    "COS",
+    "COT",
+    "COUNT_BIG",
+    "CURRENT_TIMESTAMP",
+    "DATABASEPROPERTYEX",
+    "DATALENGTH",
+    "DATEADD",
+    "DATEDIFF",
+    "DATEDIFF_BIG",
+    "DATEFROMPARTS",
+    "DATENAME",
+    "DATEPART",
+    "DATETIME2FROMPARTS",
+    "DATETIMEFROMPARTS",
+    "DATETIMEOFFSETFROMPARTS",
+    "DATETRUNC",
+    "DATE_BUCKET",
+    "DAY",
+    "DB_ID",
+    "DB_NAME",
+    "DECOMPRESS",
+    "DEGREES",
+    "DIFFERENCE",
+    "EOMONTH",
+    "ERROR_LINE",
+    "ERROR_MESSAGE",
+    "ERROR_NUMBER",
+    "ERROR_PROCEDURE",
+    "ERROR_SEVERITY",
+    "ERROR_STATE",
+    "EXP",
+    "FLOOR",
+    "FORMAT",
+    "FORMATMESSAGE",
+    "GENERATE_SERIES",
+    "GETANSINULL",
+    "GETDATE",
+    "GETUTCDATE",
+    "GREATEST",
+    "GROUPING",
+    "GROUPING_ID",
+    "HASHBYTES",
+    "HAS_DBACCESS",
+    "HAS_PERMS_BY_NAME",
+    "HOST_ID",
+    "HOST_NAME",
+    "IDENT_CURRENT",
+    "IDENT_INCR",
+    "IDENT_SEED",
+    "IIF",
+    "INDEX_COL",
+    "ISDATE",
+    "ISJSON",
+    "ISNULL",
+    "ISNUMERIC",
+    "IS_MEMBER",
+    "IS_SRVROLEMEMBER",
+    "JSON_ARRAY",
+    "JSON_ARRAYAGG",
+    "JSON_MODIFY",
+    "JSON_OBJECT",
+    "JSON_OBJECTAGG",
+    "JSON_PATH_EXISTS",
+    "JSON_QUERY",
+    "JSON_VALUE",
+    "LEAST",
+    "LEFT",
+    "LEN",
+    "LOG",
+    "LOG10",
+    "MONTH",
+    "NCHAR",
+    "NEWID",
+    "OBJECTPROPERTY",
+    "OBJECTPROPERTYEX",
+    "OBJECT_DEFINITION",
+    "OBJECT_ID",
+    "OBJECT_NAME",
+    "OBJECT_SCHEMA_NAME",
+    "OPENJSON",
+    "ORIGINAL_LOGIN",
+    "PARSE",
+    "PARSENAME",
+    "PATINDEX",
+    "PERCENTILE_CONT",
+    "PERCENTILE_DISC",
+    "PI",
+    "POWER",
+    "QUOTENAME",
+    "RADIANS",
+    "RAND",
+    "REGEXP_COUNT",
+    "REGEXP_INSTR",
+    "REGEXP_LIKE",
+    "REGEXP_REPLACE",
+    "REGEXP_SUBSTR",
+    "REPLICATE",
+    "REVERSE",
+    "RIGHT",
+    "ROWCOUNT_BIG",
+    "SCHEMA_ID",
+    "SCHEMA_NAME",
+    "SCOPE_IDENTITY",
+    "SERVERPROPERTY",
+    "SIN",
+    "SMALLDATETIMEFROMPARTS",
+    "SOUNDEX",
+    "SPACE",
+    "SQL_VARIANT_PROPERTY",
+    "SQRT",
+    "SQUARE",
+    "STATS_DATE",
+    "STDEV",
+    "STDEVP",
+    "STR",
+    "STRING_AGG",
+    "STRING_ESCAPE",
+    "STRING_SPLIT",
+    "STUFF",
+    "SUSER_SNAME",
+    "SWITCHOFFSET",
+    "SYSDATETIME",
+    "SYSDATETIMEOFFSET",
+    "SYSUTCDATETIME",
+    "TAN",
+    "TIMEFROMPARTS",
+    "TODATETIMEOFFSET",
+    "TRANSLATE",
+    "TRY_CAST",
+    "TRY_CONVERT",
+    "TRY_PARSE",
+    "TYPE_ID",
+    "TYPE_NAME",
+    "UNICODE",
+    "USER_NAME",
+    "VAR",
+    "VARP",
+    "VECTOR_DISTANCE",
+    "VECTOR_NORM",
+    "XACT_STATE",
+    "YEAR",
+];
+
+/// Functions that come with most databases, but not with SQL Server.
+const NOT_TSQL: &[&str] = &["LENGTH", "NTH_VALUE"];
+
 /// True if `name` is a function that comes with the database: it changes
 /// nothing.
 pub(super) fn built_in(name: &str, syntax: SqlSyntax) -> bool {
@@ -561,8 +732,12 @@ fn functions(syntax: SqlSyntax) -> Vec<&'static str> {
         SqlSyntax::MySql => MYSQL_FUNCTIONS,
         SqlSyntax::Postgres => POSTGRES_FUNCTIONS,
         SqlSyntax::Sqlite => SQLITE_FUNCTIONS,
+        SqlSyntax::TSql => TSQL_FUNCTIONS,
     };
     let mut all: Vec<&str> = COMMON_FUNCTIONS.iter().chain(own).copied().collect();
+    if syntax == SqlSyntax::TSql {
+        all.retain(|name| !NOT_TSQL.contains(name));
+    }
     all.sort_unstable();
     all.dedup();
     all
@@ -592,13 +767,21 @@ fn identifier(name: &str) -> String {
 }
 
 /// `name` as it can be typed: plain, or quoted (backticks in MySQL, double
-/// quotes elsewhere) when it needs it.
+/// quotes or brackets elsewhere) when it needs it.
 fn identifier_in(name: &str, syntax: SqlSyntax) -> String {
     let plain = !name.is_empty()
         && name.chars().all(is_word_char)
         && !name.starts_with(|c: char| c.is_ascii_digit())
         // Unquoted names are folded to lower case in PostgreSQL.
         && (syntax != SqlSyntax::Postgres || !name.chars().any(char::is_uppercase));
+    if syntax == SqlSyntax::TSql {
+        // A name can be a word of the language there, such as `user`.
+        return if plain && !super::tokens::is_keyword(name, syntax) {
+            name.to_owned()
+        } else {
+            format!("[{}]", name.replace(']', "]]"))
+        };
+    }
     let quote = if syntax == SqlSyntax::MySql { '`' } else { '"' };
     if plain {
         name.to_owned()
@@ -608,9 +791,13 @@ fn identifier_in(name: &str, syntax: SqlSyntax) -> String {
     }
 }
 
-/// The name `head` ends with and where it starts: plain, in backticks or in
-/// double quotes.
+/// The name `head` ends with and where it starts: plain, in backticks, in
+/// double quotes or in brackets.
 fn last_name_at(head: &str) -> Option<(String, usize)> {
+    if let Some(inner) = head.strip_suffix(']') {
+        let start = inner.rfind('[')?;
+        return Some((inner[start + 1..].replace("]]", "]"), start));
+    }
     for quote in ['`', '"'] {
         let Some(inner) = head.strip_suffix(quote) else {
             continue;
@@ -654,11 +841,7 @@ fn token_name(text: &str, token: &Token) -> String {
             };
             let inner = raw.strip_prefix(open).unwrap_or(raw);
             let inner = inner.strip_suffix(close).unwrap_or(inner);
-            if open == '[' {
-                inner.to_owned()
-            } else {
-                inner.replace(&format!("{close}{close}"), &close.to_string())
-            }
+            inner.replace(&format!("{close}{close}"), &close.to_string())
         }
         _ => raw.to_owned(),
     }
@@ -691,7 +874,7 @@ pub fn spaces_used(text: &str, cursor: usize, syntax: SqlSyntax) -> Vec<String> 
 /// `JOIN orders AS o` or `UPDATE items i`, in the order the statement names
 /// them.
 fn statement_tables(text: &str, cursor: usize, syntax: SqlSyntax) -> Vec<UsedTable> {
-    let statements = split_with(text, syntax);
+    let statements = pieces(text, syntax);
     let range = statement_at(&statements, cursor).map_or(0..text.len(), |s| s.start..s.end);
     let sql = &text[range];
     let tokens: Vec<Token> = tokenize_with(sql, syntax)
@@ -732,6 +915,13 @@ fn statement_tables(text: &str, cursor: usize, syntax: SqlSyntax) -> Vec<UsedTab
                 table = token_name(sql, &tokens[i + 1]);
                 i += 2;
             }
+            // `database.schema.table` of SQL Server: the namespace.
+            if syntax == SqlSyntax::TSql && word(i) == Some(".") && is_name(i + 1) {
+                let database = space.take().unwrap_or_default();
+                space = Some(crate::namespace::join(&database, &table));
+                table = token_name(sql, &tokens[i + 1]);
+                i += 2;
+            }
             if word(i).is_some_and(|w| w.eq_ignore_ascii_case("AS")) {
                 i += 1;
             }
@@ -761,6 +951,7 @@ pub fn suggest(text: &str, cursor: usize, names: &Names, explicit: bool) -> Opti
     let context = Context {
         names,
         syntax: SqlSyntax::MySql,
+        schema: None,
         others: &[],
     };
     suggest_in(text, cursor, &context, explicit)
@@ -823,6 +1014,11 @@ pub fn suggest_in(
             .find(|(o, _)| o.eq_ignore_ascii_case(q))
             .map(|(_, n)| *n)
     };
+    let in_schema = |outer: Option<&str>, schema: &str| {
+        outer
+            .filter(|_| syntax == SqlSyntax::TSql)
+            .and_then(|database| other(&crate::namespace::join(database, schema)))
+    };
     // The names of the database a table of the statement is in.
     let home = |used: &UsedTable| used.space.as_deref().and_then(other).unwrap_or(names);
     let columns_of = |names: &Names, table: &str, items: &mut Vec<Suggestion>| {
@@ -839,6 +1035,13 @@ pub fn suggest_in(
 
     let mut items: Vec<Suggestion> = Vec::new();
     match qualifier.filter(|q| !q.is_empty()) {
+        // `db.schema.` of SQL Server: the tables of that schema.
+        Some(schema) if in_schema(outer.as_deref(), &schema).is_some() => {
+            let names = in_schema(outer.as_deref(), &schema).expect("checked");
+            for table in names.tables.iter().filter(|t| matches(t)) {
+                items.push(suggestion(table, Kind::Table, None));
+            }
+        }
         // `db.table.`: the columns of a table of another database.
         Some(table) if outer.as_deref().and_then(other).is_some() => {
             let names = outer.as_deref().and_then(other).expect("checked");
@@ -894,7 +1097,11 @@ pub fn suggest_in(
                 }
             }
             for table in names.tables.iter().filter(|t| matches(t)) {
-                items.push(suggestion(table, Kind::Table, None));
+                let mut item = suggestion(table, Kind::Table, None);
+                if let Some(schema) = context.schema {
+                    item.text = format!("{}.{}", name(schema), item.text);
+                }
+                items.push(item);
             }
             let mut columns: Vec<&str> = names
                 .columns
@@ -925,12 +1132,17 @@ pub fn suggest_in(
                 );
             }
             if !prefix.is_empty() || explicit {
-                items.extend(KEYWORDS.iter().filter(|k| matches(k)).map(|k| Suggestion {
-                    label: (*k).to_owned(),
-                    text: (*k).to_owned(),
-                    kind: Kind::Keyword,
-                    detail: None,
-                }));
+                items.extend(
+                    keywords(syntax)
+                        .iter()
+                        .filter(|k| matches(k))
+                        .map(|k| Suggestion {
+                            label: (*k).to_owned(),
+                            text: (*k).to_owned(),
+                            kind: Kind::Keyword,
+                            detail: None,
+                        }),
+                );
             }
         }
     }
@@ -1099,6 +1311,7 @@ mod tests {
         let context = Context {
             names: &names(),
             syntax: SqlSyntax::MySql,
+            schema: None,
             others: &[("audit", &audit)],
         };
         let at = |text: &str| {
@@ -1134,6 +1347,7 @@ mod tests {
         let context = |syntax| Context {
             names: &empty,
             syntax,
+            schema: None,
             others: &[],
         };
         let labels_in = |text: &str, syntax| {
@@ -1193,6 +1407,7 @@ mod tests {
         let context = Context {
             names: &names,
             syntax: SqlSyntax::Postgres,
+            schema: None,
             others: &[],
         };
         let text = "SELECT o. FROM \"Orders\" o";
@@ -1218,6 +1433,7 @@ mod tests {
         let context = Context {
             names: &names(),
             syntax: SqlSyntax::MySql,
+            schema: None,
             others: &[("audit", &other)],
         };
         let text = "SELECT * FROM audit.";
@@ -1226,6 +1442,40 @@ mod tests {
         let text = "SELECT audit.logs.m";
         let found = suggest_in(text, text.len(), &context, false).unwrap();
         assert_eq!(labels(&Some(found)), ["message"]);
+    }
+
+    #[test]
+    fn schemas_of_sql_server() {
+        let sales = Names::from_columns(vec![("orders".into(), "total".into())]);
+        let own = names();
+        let context = Context {
+            names: &own,
+            syntax: SqlSyntax::TSql,
+            schema: Some("shop"),
+            others: &[
+                ("shop", &own),
+                ("db.shop", &own),
+                ("db2.sales", &sales),
+                ("we]ird", &sales),
+            ],
+        };
+        let after = |text: &str| -> Vec<String> {
+            let found = suggest_in(text, text.len(), &context, false);
+            labels(&found).into_iter().map(str::to_owned).collect()
+        };
+        let tables = after("SELECT * FROM shop.");
+        assert!(tables.contains(&"customers".to_owned()), "{tables:?}");
+        assert_eq!(after("SELECT * FROM db.shop."), tables);
+        assert_eq!(after("SELECT * FROM [db2].[sales]."), ["orders"]);
+        assert_eq!(after("SELECT * FROM [we]]ird]."), ["orders"]);
+        assert_eq!(
+            after("SELECT * FROM db2.sales.orders o WHERE o."),
+            ["total"]
+        );
+        // A table of the schema of the tab is written with it.
+        let text = "SELECT * FROM cust";
+        let found = suggest_in(text, text.len(), &context, false).unwrap();
+        assert_eq!(found.items[0].text, "shop.customers");
     }
 
     #[test]

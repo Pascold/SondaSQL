@@ -26,6 +26,9 @@ pub fn split(script: &str) -> Vec<Statement> {
 
 /// The statements of a script in `syntax`.
 pub fn split_with(script: &str, syntax: SqlSyntax) -> Vec<Statement> {
+    if syntax == SqlSyntax::TSql {
+        return super::tsql::batches(script);
+    }
     let mut part = split_part(script, ";", syntax);
     if let Some(from) = part.copy {
         // No rows follow the statement: what comes after it is more of the
@@ -56,6 +59,15 @@ pub fn split_with(script: &str, syntax: SqlSyntax) -> Vec<Statement> {
         });
     }
     part.statements
+}
+
+/// The statements the cursor can be in: those of [`split_with`], and in a
+/// batch of Transact-SQL those that semicolons end.
+pub fn pieces(script: &str, syntax: SqlSyntax) -> Vec<Statement> {
+    match syntax {
+        SqlSyntax::TSql => super::tsql::pieces(script),
+        _ => split_with(script, syntax),
+    }
 }
 
 /// The statements of a piece of a script, as far as they end with the
@@ -423,6 +435,18 @@ impl Splitter {
     /// The statements left at the end of the script.
     pub fn finish(&mut self) -> Vec<Statement> {
         let mut statements = self.take(self.buffer.len());
+        if self.syntax == SqlSyntax::TSql {
+            if let Some(last) = super::tsql::last_batch(&self.buffer, 0) {
+                statements.push(Statement {
+                    start: 0,
+                    end: 0,
+                    line: self.line + last.line,
+                    text: last.text,
+                });
+            }
+            self.buffer.clear();
+            return statements;
+        }
         // What is left is one statement without its delimiter.
         let last = split_part(&self.buffer, &self.delimiter, self.syntax);
         if let Some(begin) = last.tail {
@@ -455,6 +479,21 @@ impl Splitter {
                 return Vec::new();
             }
             upto -= end.unwrap_or_default();
+        }
+        if self.syntax == SqlSyntax::TSql {
+            let batches = super::tsql::complete(&self.buffer[..upto]);
+            let line = self.line;
+            self.skip(batches.rest);
+            return batches
+                .statements
+                .into_iter()
+                .map(|s| Statement {
+                    start: 0,
+                    end: 0,
+                    line: line + s.line,
+                    text: s.text,
+                })
+                .collect();
         }
         let part = split_part(&self.buffer[..upto], &self.delimiter, self.syntax);
         self.rows = part.copy.is_some();

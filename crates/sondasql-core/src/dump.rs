@@ -57,6 +57,9 @@ pub struct DumpOptions {
     /// Collations written as others, for a server that does not have them.
     pub collations: BTreeMap<String, String>,
     pub rows_per_insert: usize,
+    /// The namespace the objects go to, where a dump names their schema.
+    #[serde(skip)]
+    pub target: Option<String>,
 }
 
 impl Default for DumpOptions {
@@ -70,6 +73,7 @@ impl Default for DumpOptions {
             privileges: true,
             collations: BTreeMap::new(),
             rows_per_insert: 100,
+            target: None,
         }
     }
 }
@@ -219,6 +223,7 @@ impl Code {
     fn add(&mut self, object: &DbObject, create: String, syntax: SqlSyntax) {
         // The body of a routine is only looked at when it runs.
         let checked = match object.kind {
+            _ if syntax == SqlSyntax::TSql => create.as_str(),
             ObjectKind::View => create.as_str(),
             _ => create.split("\nAS ").next().unwrap_or_default(),
         };
@@ -236,8 +241,30 @@ impl Code {
             return Vec::new();
         }
         let mut order = Vec::new();
-        self.collect(&names_in(create, syntax), &mut order);
+        if syntax == SqlSyntax::TSql {
+            self.called(create, &mut order);
+        } else {
+            self.collect(&names_in(create, syntax), &mut order);
+        }
         order
+    }
+
+    /// The functions `create` calls, each after those it calls itself. A
+    /// table of SQL Server needs nothing else, and what reads tables has to
+    /// wait for them.
+    fn called(&mut self, create: &str, order: &mut Vec<usize>) {
+        let names = calls_in(create);
+        for at in 0..self.objects.len() {
+            let object = &self.objects[at].object;
+            if object.kind == ObjectKind::Function
+                && names.contains(&object.name)
+                && !std::mem::replace(&mut self.written[at], true)
+            {
+                let create = self.objects[at].create.clone();
+                self.called(&create, order);
+                order.push(at);
+            }
+        }
     }
 
     /// Everything not written yet, in order.
@@ -367,6 +394,104 @@ pub(crate) fn collations_in(code: &str, syntax: SqlSyntax) -> BTreeSet<String> {
     found
 }
 
+/// The names of the functions T-SQL calls: always `schema.name(`.
+fn calls_in(sql: &str) -> BTreeSet<String> {
+    use crate::sql::tokens::{tokenize_with, TokenKind};
+    let code: Vec<(TokenKind, &str)> = tokenize_with(sql, SqlSyntax::TSql)
+        .into_iter()
+        .filter(|t| !matches!(t.kind, TokenKind::Whitespace | TokenKind::Comment))
+        .map(|t| (t.kind, &sql[t.start..t.end]))
+        .collect();
+    code.windows(3)
+        .filter(|w| w[0].1 == "." && w[2].1 == "(")
+        .map(|w| bare_name(w[1].0, w[1].1))
+        .collect()
+}
+
+/// A name of T-SQL without its brackets or quotes.
+fn bare_name(kind: crate::sql::tokens::TokenKind, text: &str) -> String {
+    if kind != crate::sql::tokens::TokenKind::QuotedIdentifier {
+        return text.to_owned();
+    }
+    let inner = unquoted(text);
+    if text.starts_with('[') {
+        inner.replace("]]", "]")
+    } else {
+        inner.replace("\"\"", "\"")
+    }
+}
+
+/// The T-SQL `text` with what it names in the schema `from` in `to`: the
+/// `names` that are there, and the schema where a statement of a dump takes
+/// it as a text.
+fn with_schema(text: &str, from: &str, to: &str, names: &BTreeSet<String>) -> String {
+    use crate::sql::tokens::{tokenize_with, TokenKind};
+    if from == to {
+        return text.to_owned();
+    }
+    let bracket = |name: &str| format!("[{}]", name.replace(']', "]]"));
+    let tokens = tokenize_with(text, SqlSyntax::TSql);
+    let code: Vec<(TokenKind, &str, usize)> = tokens
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| !matches!(t.kind, TokenKind::Whitespace | TokenKind::Comment))
+        .map(|(at, t)| (t.kind, &text[t.start..t.end], at))
+        .collect();
+    let word = |k: usize, word: &str| code.get(k).is_some_and(|c| c.1.eq_ignore_ascii_case(word));
+    let is_name = |kind: TokenKind| {
+        matches!(
+            kind,
+            TokenKind::Identifier | TokenKind::QuotedIdentifier | TokenKind::Keyword
+        )
+    };
+    let mut changed: BTreeMap<usize, String> = BTreeMap::new();
+    for (k, (kind, part, at)) in code.iter().enumerate() {
+        let before = |back: usize, text: &str| k >= back && word(k - back, text);
+        if is_name(*kind) && bare_name(*kind, part).eq_ignore_ascii_case(from) {
+            let after = code.get(k + 2).filter(|_| word(k + 1, "."));
+            let named = after.is_some_and(|c| {
+                is_name(c.0)
+                    && names
+                        .iter()
+                        .any(|n| n.eq_ignore_ascii_case(&bare_name(c.0, c.1)))
+            });
+            // `db.schema.name` and `ON SCHEMA::name`.
+            let whole = !before(1, ".") || before(3, ".");
+            if named && whole || before(1, ":") && before(3, "SCHEMA") {
+                changed.insert(*at, bracket(to));
+            }
+        } else if *kind == TokenKind::String {
+            let value = part.strip_prefix(['N', 'n']).unwrap_or(part);
+            let value = unquoted(value).replace("''", "'");
+            let taken = before(1, "(")
+                && ["OBJECT_ID", "CHECKIDENT", "EXEC"]
+                    .iter()
+                    .any(|w| before(2, w));
+            let schema = before(1, "(") && before(2, "SCHEMA_ID")
+                || before(1, ",") && before(2, "N'SCHEMA'");
+            let new = if schema && value.eq_ignore_ascii_case(from) {
+                to.to_owned()
+            } else if taken {
+                with_schema(&value, from, to, names).replace(
+                    &format!("CREATE SCHEMA {}", bracket(from)),
+                    &format!("CREATE SCHEMA {}", bracket(to)),
+                )
+            } else {
+                continue;
+            };
+            changed.insert(*at, format!("N'{}'", new.replace('\'', "''")));
+        }
+    }
+    let mut out = String::with_capacity(text.len());
+    for (at, token) in tokens.iter().enumerate() {
+        match changed.get(&at) {
+            Some(new) => out.push_str(new),
+            None => out.push_str(&text[token.start..token.end]),
+        }
+    }
+    out
+}
+
 /// The names in `sql`, without their quotes.
 fn names_in(sql: &str, syntax: SqlSyntax) -> BTreeSet<String> {
     use crate::sql::tokens::{tokenize_with, TokenKind};
@@ -377,7 +502,8 @@ fn names_in(sql: &str, syntax: SqlSyntax) -> BTreeSet<String> {
             match t.kind {
                 TokenKind::Identifier | TokenKind::Keyword => Some(text.to_owned()),
                 TokenKind::QuotedIdentifier => {
-                    let quote = &text[..1];
+                    // Of brackets the closing one is doubled.
+                    let quote = &text[text.len() - 1..];
                     let inner = text.get(1..text.len().saturating_sub(1))?;
                     Some(inner.replace(&quote.repeat(2), quote))
                 }
@@ -426,6 +552,8 @@ impl Export<'_> {
         database: &str,
         options: &DumpOptions,
     ) -> Result<ExportSummary, ExportError> {
+        let end = self.dialect.statement_end();
+        let target = options.target.as_deref().unwrap_or(database);
         // Names of this database stand alone, so that the dump loads into
         // another one.
         self.connection.use_database(database).await?;
@@ -443,7 +571,39 @@ impl Export<'_> {
                 .cloned()
                 .collect()
         };
-        let extras = self.connection.dump_extras(database).await?;
+        let mut extras = self.connection.dump_extras(database).await?;
+        let names: BTreeSet<String> = objects.iter().map(|o| o.name.clone()).collect();
+        let schemas = (
+            crate::namespace::split(database).1.unwrap_or_default(),
+            crate::namespace::split(target).1.unwrap_or_default(),
+        );
+        let elsewhere = options.target.is_some() && schemas.0 != schemas.1;
+        let moved = |sql: String| {
+            if elsewhere {
+                with_schema(&sql, &schemas.0, &schemas.1, &names)
+            } else {
+                sql
+            }
+        };
+        if elsewhere {
+            let move_all = |list: &mut Vec<String>| {
+                for statement in list {
+                    *statement = moved(std::mem::take(statement));
+                }
+            };
+            move_all(&mut extras.before);
+            extras.after_table.values_mut().for_each(move_all);
+            extras.counters.values_mut().for_each(move_all);
+            for list in [
+                &mut extras.at_end,
+                &mut extras.protection,
+                &mut extras.privileges,
+            ] {
+                for (_, statement) in list {
+                    *statement = moved(std::mem::take(statement));
+                }
+            }
+        }
         let mut tables = of_kind(ObjectKind::Table);
         tables.retain(|t| !extras.skip.contains(&t.name));
         with_parts(&mut tables, &objects, &extras.parts);
@@ -520,7 +680,7 @@ impl Export<'_> {
         if options.content.structure() && !extras.before.is_empty() {
             writeln!(self.out, "\n-- Requirements")?;
             for statement in &extras.before {
-                writeln!(self.out, "{statement};")?;
+                writeln!(self.out, "{statement}{end}")?;
             }
         }
         let functions = || {
@@ -542,8 +702,8 @@ impl Export<'_> {
                 .chain(&sequences)
                 .chain(types.iter().rev())
             {
-                let drop = self.dialect.drop_if_exists(object.kind, &object.name);
-                writeln!(self.out, "{drop};")?;
+                let drop = self.dialect.drop_in_dump(target, object.kind, &object.name);
+                writeln!(self.out, "{drop}{end}")?;
             }
         }
         for object in types.iter().chain(&sequences) {
@@ -552,13 +712,14 @@ impl Export<'_> {
                 .connection
                 .dump_statement(database, &object.name, object.kind)
                 .await?;
+            let create = moved(create);
             let word = if object.kind == ObjectKind::Type {
                 "Type"
             } else {
                 "Sequence"
             };
             write!(self.out, "\n-- {word} {}\n", in_comment(&q(&object.name)))?;
-            writeln!(self.out, "{create};")?;
+            writeln!(self.out, "{create}{end}")?;
             self.done += 1;
         }
 
@@ -569,7 +730,7 @@ impl Export<'_> {
                 .dump_statement(database, &object.name, object.kind)
                 .await?;
             let syntax = self.dialect.syntax();
-            let create = with_collations(create, &options.collations, syntax);
+            let create = moved(with_collations(create, &options.collations, syntax));
             code.add(object, create, syntax);
         }
 
@@ -584,56 +745,81 @@ impl Export<'_> {
                 String::new()
             };
             let create = with_collations(create, &options.collations, self.dialect.syntax());
+            let create = moved(create);
             if self.dialect.tables_use_functions() {
                 for at in code.needed(&create, self.dialect.syntax()) {
-                    self.write_code(&code.objects[at], options.drop_objects, &extras.settings)?;
+                    self.write_code(
+                        &code.objects[at],
+                        target,
+                        options.drop_objects,
+                        &extras.settings,
+                    )?;
                 }
             }
             write!(self.out, "\n-- Table {}\n", in_comment(&q(&table.name)))?;
             if options.content.structure() {
                 if options.drop_objects {
-                    let drop = self.dialect.drop_if_exists(ObjectKind::Table, &table.name);
-                    writeln!(self.out, "{drop};")?;
+                    let drop = self
+                        .dialect
+                        .drop_in_dump(target, ObjectKind::Table, &table.name);
+                    writeln!(self.out, "{drop}{end}")?;
                 }
                 let (now, later) = self.dialect.defer_in_dump(&create);
-                writeln!(self.out, "{now};")?;
+                writeln!(self.out, "{now}{end}")?;
                 deferred.extend(later);
                 for statement in extras.after_table.get(&table.name).into_iter().flatten() {
-                    writeln!(self.out, "{statement};")?;
+                    writeln!(self.out, "{statement}{end}")?;
                 }
             }
             if options.content.data() {
-                let columns: Vec<String> = self
-                    .connection
-                    .table_columns(database, &table.name)
-                    .await?
-                    .into_iter()
+                let all = self.connection.table_columns(database, &table.name).await?;
+                let columns: Vec<String> = all
+                    .iter()
                     .filter(|c| !c.is_generated())
-                    .map(|c| c.name)
+                    .map(|c| c.name.clone())
                     .collect();
+                let identity = self
+                    .dialect
+                    .identity_insert(target, &table.name, &all, &columns);
+                let named = self.dialect.dump_names_schema().then_some(target);
+                let most = options.rows_per_insert.min(self.dialect.rows_per_insert());
+                let mut started = false;
                 self.rows_of(
                     database,
                     &table.name,
                     Some(columns),
                     |out, dialect, rows| {
-                        let text = export::inserts(
-                            dialect,
-                            None,
-                            &table.name,
-                            rows,
-                            options.rows_per_insert,
-                        );
-                        out.write_all(text.as_bytes())
+                        let text = export::inserts(dialect, named, &table.name, rows, most);
+                        if let Some((on, _)) = identity.as_ref().filter(|_| !started) {
+                            if !text.is_empty() {
+                                writeln!(out, "{on}{end}")?;
+                                started = true;
+                            }
+                        }
+                        out.write_all(text.as_bytes())?;
+                        // A batch of SQL Server ends with the chunk.
+                        if end != ";" && !text.is_empty() {
+                            writeln!(out, "{}", end.trim_start())?;
+                        }
+                        Ok(())
                     },
                 )
                 .await?;
+                if let Some((_, off)) = identity.as_ref().filter(|_| started) {
+                    writeln!(self.out, "{off}{end}")?;
+                }
             }
             self.done += 1;
         }
         write!(self.out, "\n{}", self.dialect.dump_code_prologue())?;
         for at in code.rest() {
             self.report(&code.objects[at].object.name)?;
-            self.write_code(&code.objects[at], options.drop_objects, &extras.settings)?;
+            self.write_code(
+                &code.objects[at],
+                target,
+                options.drop_objects,
+                &extras.settings,
+            )?;
         }
         for routine in routines
             .iter()
@@ -646,10 +832,14 @@ impl Export<'_> {
                 .await?;
             let object = CodeObject {
                 object: routine.clone(),
-                create: with_collations(create, &options.collations, self.dialect.syntax()),
+                create: moved(with_collations(
+                    create,
+                    &options.collations,
+                    self.dialect.syntax(),
+                )),
                 uses: BTreeSet::new(),
             };
-            self.write_code(&object, options.drop_objects, &extras.settings)?;
+            self.write_code(&object, target, options.drop_objects, &extras.settings)?;
         }
         if options.content.structure() {
             let written = |name: &String| tables.iter().any(|t| t.name == *name);
@@ -667,7 +857,7 @@ impl Export<'_> {
         if !deferred.is_empty() {
             writeln!(self.out, "\n-- Keys and counters")?;
             for statement in &deferred {
-                writeln!(self.out, "{statement};")?;
+                writeln!(self.out, "{statement}{end}")?;
             }
         }
         if options.content.structure() {
@@ -697,7 +887,7 @@ impl Export<'_> {
                         if let Some(title) = title.take() {
                             writeln!(self.out, "\n-- {title}")?;
                         }
-                        writeln!(self.out, "{statement};")?;
+                        writeln!(self.out, "{statement}{end}")?;
                     }
                 }
             }
@@ -710,9 +900,11 @@ impl Export<'_> {
     fn write_code(
         &mut self,
         code: &CodeObject,
+        target: &str,
         drop_objects: bool,
         settings: &[crate::CodeSettings],
     ) -> Result<(), ExportError> {
+        let end = self.dialect.statement_end();
         let CodeObject { object, create, .. } = code;
         let view = object.kind == ObjectKind::View;
         let word = match object.kind {
@@ -730,22 +922,22 @@ impl Export<'_> {
         };
         write!(self.out, "\n-- {word} {}\n", in_comment(&label))?;
         if drop_objects {
-            let drop = self.dialect.drop_if_exists(object.kind, &object.name);
-            writeln!(self.out, "{drop};")?;
+            let drop = self.dialect.drop_in_dump(target, object.kind, &object.name);
+            writeln!(self.out, "{drop}{end}")?;
         }
         if view {
-            writeln!(self.out, "{create};")?;
+            writeln!(self.out, "{create}{end}")?;
         } else {
             let settings = settings
                 .iter()
                 .find(|s| s.kind == object.kind && s.name == object.name);
             if let Some(settings) = settings {
-                writeln!(self.out, "{};", settings.before)?;
+                writeln!(self.out, "{}{end}", settings.before)?;
             }
             let text = self.dialect.routine_in_script(create);
             self.out.write_all(text.as_bytes())?;
             if let Some(settings) = settings {
-                writeln!(self.out, "{};", settings.after)?;
+                writeln!(self.out, "{}{end}", settings.after)?;
             }
         }
         self.done += 1;
@@ -947,6 +1139,11 @@ pub(crate) fn after_last(
         let kind = rows.columns[k].type_name.split('(').next()?.trim();
         let sure = match &last[k] {
             Value::Int(_) | Value::UInt(_) => true,
+            // Of SQL Server a `varchar` may be sorted by other rules than it
+            // is compared with a text of Unicode.
+            Value::Text(_) if dialect.syntax() == SqlSyntax::TSql => {
+                ["NVARCHAR", "NCHAR", "UNIQUEIDENTIFIER"].contains(&kind)
+            }
             Value::Text(_) => ["VARCHAR", "CHAR", "BPCHAR", "TEXT", "UUID"]
                 .iter()
                 .any(|t| kind.eq_ignore_ascii_case(t)),
@@ -1074,6 +1271,7 @@ mod tests {
                             name: "id".into(),
                             type_name: "INT".into(),
                             source: None,
+                            read_only: false,
                         }],
                         rows: (from..to).map(|i| vec![Value::UInt(i)]).collect(),
                     },
@@ -1358,6 +1556,7 @@ mod tests {
                     name: (*name).into(),
                     type_name: (*kind).into(),
                     source: None,
+                    read_only: false,
                 })
                 .collect(),
             rows: vec![last],
@@ -1406,6 +1605,7 @@ mod tests {
                 privileges: true,
                 collations: BTreeMap::new(),
                 rows_per_insert: 100,
+                target: None,
             },
         };
         let (result, text, _, fake) = export(job, None);

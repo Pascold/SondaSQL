@@ -6,6 +6,8 @@ use std::path::PathBuf;
 
 use serde::Deserialize;
 
+use crate::sql::SqlSyntax;
+
 /// What a statement does, for the log.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StatementKind {
@@ -19,12 +21,12 @@ pub enum StatementKind {
 }
 
 impl StatementKind {
-    pub fn of(sql: &str) -> Self {
-        use crate::sql::tokens::{tokenize, TokenKind};
-        if crate::sql::run::reads_only(sql) {
+    pub fn of(sql: &str, syntax: SqlSyntax) -> Self {
+        use crate::sql::tokens::{tokenize_with, TokenKind};
+        if crate::sql::run::reads_only(sql, syntax) {
             return Self::Read;
         }
-        let first = tokenize(sql)
+        let first = tokenize_with(sql, syntax)
             .into_iter()
             .find(|t| !matches!(t.kind, TokenKind::Whitespace | TokenKind::Comment))
             .map(|t| sql[t.start..t.end].to_ascii_uppercase())
@@ -77,20 +79,25 @@ impl QueryLog {
     /// Appends `sql` with the time it ran, if the log wants its kind. A
     /// file that cannot be written is only noted in the program log, as the
     /// statement itself has run.
-    pub fn write(&self, sql: &str) {
-        if self.path.trim().is_empty() || !self.wants(StatementKind::of(sql)) {
+    pub fn write(&self, sql: &str, syntax: SqlSyntax) {
+        if self.path.trim().is_empty() || !self.wants(StatementKind::of(sql, syntax)) {
             return;
         }
         let now = jiff::ZonedDateTime::now();
         let file = self.file(&now);
         let entry = format!(
-            "-- {}\n{};\n",
+            "-- {}\n{}{}\n",
             now.strftime("%Y-%m-%d %H:%M:%S"),
             without_passwords(sql)
                 .as_deref()
                 .unwrap_or(sql)
                 .trim()
-                .trim_end_matches(';')
+                .trim_end_matches(';'),
+            if syntax == SqlSyntax::TSql {
+                "\nGO"
+            } else {
+                ";"
+            }
         );
         let result = (|| -> std::io::Result<()> {
             if let Some(folder) = file.parent().filter(|f| !f.as_os_str().is_empty()) {
@@ -111,12 +118,62 @@ impl QueryLog {
 /// `sql` with `***` for the passwords of users, roles and other servers in
 /// it; `None` if it has none.
 pub fn without_passwords(sql: &str) -> Option<String> {
-    use crate::sql::SqlSyntax;
     // A string can end elsewhere in the other syntax: what is a password
     // in either is left out.
     let once = mask(sql, SqlSyntax::MySql);
     let twice = mask(once.as_deref().unwrap_or(sql), SqlSyntax::Postgres);
-    twice.or(once)
+    let twice = twice.or(once);
+    mask_tsql(twice.as_deref().unwrap_or(sql)).or(twice)
+}
+
+/// The passwords and secrets of SQL Server, such as
+/// `CREATE LOGIN a WITH PASSWORD = N'…'`, anywhere in a batch.
+fn mask_tsql(sql: &str) -> Option<String> {
+    use crate::sql::tokens::{tokenize_with, TokenKind};
+    // Most statements have nothing of the kind, and can be long.
+    let about = |word: &str| {
+        sql.as_bytes()
+            .windows(word.len())
+            .any(|w| w.eq_ignore_ascii_case(word.as_bytes()))
+    };
+    if !(about("PASSWORD") || about("SECRET")) {
+        return None;
+    }
+    let mut made = false;
+    let mut of_logins = false;
+    let mut before = [String::new(), String::new()];
+    let mut out = String::new();
+    let mut from = 0;
+    for token in tokenize_with(sql, SqlSyntax::TSql) {
+        if matches!(token.kind, TokenKind::Whitespace | TokenKind::Comment) {
+            continue;
+        }
+        let text = &sql[token.start..token.end];
+        let word = if text.len() > 40 {
+            String::new()
+        } else {
+            text.to_ascii_uppercase()
+        };
+        match word.as_str() {
+            "CREATE" | "ALTER" | "OPEN" | "BACKUP" | "RESTORE" => (made, of_logins) = (true, false),
+            "LOGIN" | "USER" | "ROLE" | "CREDENTIAL" | "KEY" | "CERTIFICATE" if made => {
+                of_logins = true;
+            }
+            _ => {}
+        }
+        let named = before[0].ends_with("PASSWORD") || before[0] == "SECRET";
+        if token.kind == TokenKind::String && of_logins && named && before[1] == "=" {
+            out.push_str(&sql[from..token.start]);
+            out.push_str("'***'");
+            from = token.end;
+        }
+        before = [std::mem::take(&mut before[1]), word];
+    }
+    if from == 0 {
+        return None;
+    }
+    out.push_str(&sql[from..]);
+    Some(out)
 }
 
 fn mask(sql: &str, syntax: crate::sql::SqlSyntax) -> Option<String> {
@@ -256,17 +313,26 @@ mod tests {
 
     #[test]
     fn statements_by_kind() {
-        assert_eq!(StatementKind::of("SELECT 1"), StatementKind::Read);
         assert_eq!(
-            StatementKind::of("  -- note\n create table t (x int)"),
+            StatementKind::of("SELECT 1", SqlSyntax::MySql),
+            StatementKind::Read
+        );
+        assert_eq!(
+            StatementKind::of("  -- note\n create table t (x int)", SqlSyntax::MySql),
             StatementKind::Ddl
         );
-        assert_eq!(StatementKind::of("TRUNCATE t"), StatementKind::Ddl);
         assert_eq!(
-            StatementKind::of("insert into t values (1)"),
+            StatementKind::of("TRUNCATE t", SqlSyntax::MySql),
+            StatementKind::Ddl
+        );
+        assert_eq!(
+            StatementKind::of("insert into t values (1)", SqlSyntax::MySql),
             StatementKind::Dml
         );
-        assert_eq!(StatementKind::of("CALL p()"), StatementKind::Dml);
+        assert_eq!(
+            StatementKind::of("CALL p()", SqlSyntax::MySql),
+            StatementKind::Dml
+        );
     }
 
     #[test]
@@ -283,10 +349,10 @@ mod tests {
             dml: false,
             reads: true,
         };
-        log.write("CREATE TABLE t (x int);");
-        log.write("INSERT INTO t VALUES (1)");
-        log.write("SELECT * FROM t");
-        log.write("CREATE USER a IDENTIFIED BY 'geheim'");
+        log.write("CREATE TABLE t (x int);", SqlSyntax::MySql);
+        log.write("INSERT INTO t VALUES (1)", SqlSyntax::MySql);
+        log.write("SELECT * FROM t", SqlSyntax::MySql);
+        log.write("CREATE USER a IDENTIFIED BY 'geheim'", SqlSyntax::MySql);
         let file = log.file(&jiff::ZonedDateTime::now());
         let text = std::fs::read_to_string(&file).unwrap();
         assert!(text.contains("CREATE TABLE t (x int);\n"), "{text}");
@@ -304,6 +370,6 @@ mod tests {
             path: String::new(),
             ..log
         }
-        .write("SELECT 2");
+        .write("SELECT 2", SqlSyntax::MySql);
     }
 }

@@ -1,5 +1,6 @@
 //! Query plans as a tree: the JSON plans of MariaDB, MySQL and PostgreSQL
-//! and the rows of `EXPLAIN QUERY PLAN` of SQLite become the same nodes,
+//! and the rows of `EXPLAIN QUERY PLAN` of SQLite and of `SHOWPLAN_ALL` of
+//! SQL Server become the same nodes,
 //! with their cost, their rows and a mark on full table scans.
 
 use serde::Serialize;
@@ -46,6 +47,9 @@ pub fn plan_of(result: &ResultSet) -> Option<PlanNode> {
         .collect();
     if names.iter().any(|n| n == "parent") && names.iter().any(|n| n == "detail") {
         return sqlite_plan(result, &names);
+    }
+    if names.iter().any(|n| n == "physicalop") && names.iter().any(|n| n == "nodeid") {
+        return sql_server_plan(result, &names);
     }
     let text = match result.rows.first()?.first()? {
         Value::Text(text) => text.clone(),
@@ -313,6 +317,79 @@ fn sqlite_plan(result: &ResultSet, names: &[String]) -> Option<PlanNode> {
     Some(root)
 }
 
+// ---- SQL Server ----
+
+/// Each row is a step, or the text of a statement with the steps below it.
+fn sql_server_plan(result: &ResultSet, names: &[String]) -> Option<PlanNode> {
+    let at = |name: &str| names.iter().position(|n| n == name);
+    let (text, statement, id, parent) =
+        (at("stmttext")?, at("stmtid")?, at("nodeid")?, at("parent")?);
+    let columns = [
+        at("physicalop")?,
+        at("logicalop")?,
+        at("argument")?,
+        at("estimaterows")?,
+        at("totalsubtreecost")?,
+    ];
+    let cell = |row: &[Value], k: usize| -> Option<String> {
+        row.get(k).filter(|v| !v.is_null()).map(Value::to_text)
+    };
+    let number = |row: &[Value], k: usize| cell(row, k)?.parse::<i64>().ok();
+    let short = |number: String| match number.parse::<f64>() {
+        Ok(n) if n >= 100.0 => format!("{n:.0}"),
+        Ok(n) => format!("{n:.4}")
+            .trim_end_matches('0')
+            .trim_end_matches('.')
+            .to_owned(),
+        Err(_) => number,
+    };
+    let mut steps: Vec<((i64, i64), i64, PlanNode)> = Vec::new();
+    for row in &result.rows {
+        let (Some(of), Some(id), Some(parent)) =
+            (number(row, statement), number(row, id), number(row, parent))
+        else {
+            continue;
+        };
+        let [physical, logical, argument, rows, cost] = columns.map(|k| cell(row, k));
+        let mut node = match &physical {
+            None => PlanNode::new(super::import::preview(
+                cell(row, text).unwrap_or_default().trim(),
+            )),
+            Some(physical) => PlanNode::new(physical.clone()),
+        };
+        if let Some(physical) = physical {
+            node.full_scan = matches!(
+                physical.as_str(),
+                "Table Scan" | "Clustered Index Scan" | "Columnstore Index Scan"
+            );
+            if let Some(logical) = logical.filter(|l| *l != physical) {
+                node.details.push(logical);
+            }
+            node.details.extend(argument);
+        }
+        node.rows = rows.map(short);
+        node.cost = cost.map(short);
+        steps.push(((of, id), parent, node));
+    }
+    // Steps come after the one they belong to.
+    let mut root = PlanNode::new("SHOWPLAN");
+    while let Some(((of, _), parent, node)) = steps.pop() {
+        let above = steps
+            .iter_mut()
+            .rev()
+            .find(|(key, _, _)| parent != 0 && *key == (of, parent));
+        match above {
+            Some((_, _, above)) => above.children.insert(0, node),
+            None => root.children.insert(0, node),
+        }
+    }
+    match root.children.len() {
+        0 => None,
+        1 => root.children.pop(),
+        _ => Some(root),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -324,6 +401,7 @@ mod tests {
                 name: "EXPLAIN".into(),
                 type_name: "TEXT".into(),
                 source: None,
+                read_only: false,
             }],
             rows: vec![vec![Value::Text(text.into())]],
         }
@@ -422,6 +500,7 @@ mod tests {
             name: name.into(),
             type_name: String::new(),
             source: None,
+            read_only: false,
         };
         let result = ResultSet {
             columns: vec![

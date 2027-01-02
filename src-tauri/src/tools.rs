@@ -48,6 +48,7 @@ pub fn format_sql(state: State<'_, AppState>, text: String, driver: Option<Strin
 pub fn query_template(
     state: State<'_, AppState>,
     driver: String,
+    database: Option<String>,
     table: String,
     columns: Vec<ColumnInfo>,
     primary_key: Option<Vec<String>>,
@@ -55,6 +56,7 @@ pub fn query_template(
 ) -> Result<String, String> {
     Ok(templates::query(
         dialect(&state, &driver)?,
+        database.as_deref(),
         &table,
         &columns,
         primary_key.as_deref(),
@@ -367,6 +369,12 @@ pub struct DesignChoices {
     table_options: bool,
     /// Columns and tables keep a comment.
     comments: bool,
+    /// What a column that counts by itself is called.
+    counter: &'static str,
+    index_kinds: &'static [design::IndexKind],
+    foreign_key_actions: &'static [&'static str],
+    /// The columns of a table that is there can change places.
+    moves_columns: bool,
 }
 
 #[tauri::command]
@@ -376,9 +384,13 @@ pub fn design_choices(state: State<'_, AppState>, driver: String) -> Result<Desi
     Ok(DesignChoices {
         table_options: lists.is_some(),
         comments: dialect.comments(),
+        counter: dialect.counter_name(),
+        index_kinds: dialect.index_kinds(),
+        foreign_key_actions: dialect.foreign_key_actions(),
+        moves_columns: dialect.moves_columns(),
         types: dialect.data_types(),
         engines: lists.map(|l| l.0),
-        collations: lists.map(|l| l.1),
+        collations: dialect.collation_list(),
     })
 }
 

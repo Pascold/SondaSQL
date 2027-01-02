@@ -870,6 +870,7 @@ impl PgConnection {
                                     .is_some()
                                     .then(|| sources.get(k).cloned().flatten())
                                     .flatten(),
+                                read_only: false,
                             })
                             .collect(),
                     );

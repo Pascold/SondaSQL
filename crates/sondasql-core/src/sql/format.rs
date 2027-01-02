@@ -256,6 +256,28 @@ pub fn format(sql: &str) -> String {
 
 /// `sql` in `syntax`, formatted for reading.
 pub fn format_with(sql: &str, syntax: super::SqlSyntax) -> String {
+    if syntax == super::SqlSyntax::TSql {
+        let parts = super::tsql::with_go(sql);
+        if parts.len() > 1 {
+            let mut out = String::with_capacity(sql.len() + sql.len() / 4);
+            for (batch, go) in parts {
+                let batch = format_batch(batch, syntax);
+                if !batch.trim().is_empty() {
+                    out.push_str(batch.trim_end());
+                    out.push('\n');
+                }
+                if !go.is_empty() {
+                    out.push_str(go);
+                    out.push('\n');
+                }
+            }
+            return out;
+        }
+    }
+    format_batch(sql, syntax)
+}
+
+fn format_batch(sql: &str, syntax: super::SqlSyntax) -> String {
     let pieces = pieces(sql, syntax);
     if pieces
         .iter()
@@ -611,7 +633,12 @@ mod tests {
             "SELECT a=-1, b*-1, c<-1",
             "SELECT @a := 1, a->>'$.b', a<=>b, a||b, a&&b, !a",
         ] {
-            for syntax in [SqlSyntax::MySql, SqlSyntax::Postgres, SqlSyntax::Sqlite] {
+            for syntax in [
+                SqlSyntax::MySql,
+                SqlSyntax::Postgres,
+                SqlSyntax::Sqlite,
+                SqlSyntax::TSql,
+            ] {
                 assert_eq!(
                     tokens(&format_with(sql, syntax), syntax),
                     tokens(sql, syntax)

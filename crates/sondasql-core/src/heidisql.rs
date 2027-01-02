@@ -112,7 +112,8 @@ fn kind(net_type: u32) -> Result<(&'static str, bool), &'static str> {
         9 => Ok(("postgres", true)),
         10 => Ok(("sqlite", false)),
         1 => Err("MariaDB / MySQL (named pipe)"),
-        3..=7 => Err("Microsoft SQL Server"),
+        4 => Ok(("mssql", false)),
+        3 | 5..=7 => Err("Microsoft SQL Server (not TCP/IP)"),
         12 | 13 => Err("InterBase"),
         14 | 15 => Err("Firebird"),
         _ => Err("?"),
@@ -167,6 +168,7 @@ fn session(node: &Node, folder: &str, driver: &'static str, tunnel: bool) -> Ses
         },
         port: node.value("Port").parse().unwrap_or(match driver {
             "postgres" => 5432,
+            "mssql" => 1433,
             "sqlite" => 0,
             _ => 3306,
         }),
@@ -176,7 +178,8 @@ fn session(node: &Node, folder: &str, driver: &'static str, tunnel: bool) -> Ses
         } else {
             database.to_owned()
         },
-        tls: !sqlite && node.value("SSL_Active") == "1",
+        // The login of SQL Server is encrypted at least, so all of it can be.
+        tls: !sqlite && (node.value("SSL_Active") == "1" || driver == "mssql"),
         // 0 checks nothing, 1 the authority, 2 also the host name.
         tls_verify: !sqlite && matches!(node.value("SSL_Verification"), "1" | "2"),
         tls_verify_host: node.value("SSL_Verification") != "1",
@@ -379,6 +382,8 @@ mod tests {
              Servers\\Files\\NetType<|||>3<|||>10\r\n\
              Servers\\Files\\Host<|||>1<|||>C:\\data\\a.db;C:\\data\\b.db\r\n\
              Servers\\MS\\NetType<|||>3<|||>4\r\n\
+             Servers\\MS\\Host<|||>1<|||>BOX\\SQLEXPRESS\r\n\
+             Servers\\Pipe\\NetType<|||>3<|||>3\r\n\
              Settings\\Other<|||>1<|||>x\r\n",
             encode("secret", 4)
         );
@@ -393,7 +398,8 @@ mod tests {
                 ("Local", ""),
                 ("Shop PG", "Prod / EU"),
                 ("Files", ""),
-                ("MS", "")
+                ("MS", ""),
+                ("Pipe", "")
             ]
         );
         let local = found[0].session.as_ref().unwrap();
@@ -432,8 +438,14 @@ mod tests {
             (file.driver.as_str(), file.host.as_str()),
             ("sqlite", "C:\\data\\a.db")
         );
-        assert!(found[3].session.is_none());
-        assert_eq!(found[3].kind, "Microsoft SQL Server");
+        let server = found[3].session.as_ref().unwrap();
+        assert_eq!(
+            (server.driver.as_str(), server.host.as_str(), server.port),
+            ("mssql", "BOX\\SQLEXPRESS", 1433)
+        );
+        assert!(server.tls && !server.tls_verify);
+        assert!(found[4].session.is_none());
+        assert_eq!(found[4].kind, "Microsoft SQL Server (not TCP/IP)");
     }
 
     #[test]

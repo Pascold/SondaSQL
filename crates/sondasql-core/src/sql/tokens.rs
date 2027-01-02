@@ -1,5 +1,5 @@
 //! A small SQL tokenizer for MariaDB and MySQL, and with [`SqlSyntax`] for
-//! PostgreSQL and SQLite. It never fails: anything unknown becomes an
+//! PostgreSQL, SQLite and SQL Server. It never fails: anything unknown becomes an
 //! operator token, and unterminated strings and comments run to the end of
 //! the text, so it can color text while it is typed.
 
@@ -207,8 +207,256 @@ pub(crate) const KEYWORDS: &[&str] = &[
     "ZEROFILL",
 ];
 
-pub fn is_keyword(word: &str) -> bool {
-    KEYWORDS
+/// The same for Transact-SQL.
+pub(crate) const TSQL_KEYWORDS: &[&str] = &[
+    "ADD",
+    "ALL",
+    "ALTER",
+    "AND",
+    "ANY",
+    "APPLY",
+    "AS",
+    "ASC",
+    "AUTHORIZATION",
+    "BACKUP",
+    "BEGIN",
+    "BETWEEN",
+    "BIGINT",
+    "BINARY",
+    "BIT",
+    "BREAK",
+    "BROWSE",
+    "BULK",
+    "BY",
+    "CASCADE",
+    "CASE",
+    "CATCH",
+    "CHAR",
+    "CHECK",
+    "CHECKPOINT",
+    "CLOSE",
+    "CLUSTERED",
+    "COLLATE",
+    "COLUMN",
+    "COLUMNSTORE",
+    "COMMIT",
+    "COMPUTE",
+    "CONSTRAINT",
+    "CONTAINS",
+    "CONTAINSTABLE",
+    "CONTINUE",
+    "CREATE",
+    "CROSS",
+    "CURRENT",
+    "CURRENT_DATE",
+    "CURRENT_TIME",
+    "CURRENT_TIMESTAMP",
+    "CURRENT_USER",
+    "CURSOR",
+    "DATABASE",
+    "DATE",
+    "DATETIME",
+    "DATETIME2",
+    "DATETIMEOFFSET",
+    "DBCC",
+    "DEALLOCATE",
+    "DECIMAL",
+    "DECLARE",
+    "DEFAULT",
+    "DELETE",
+    "DENY",
+    "DESC",
+    "DISABLE",
+    "DISTINCT",
+    "DISTRIBUTED",
+    "DOUBLE",
+    "DROP",
+    "ELSE",
+    "ENABLE",
+    "END",
+    "ERRLVL",
+    "ESCAPE",
+    "EXCEPT",
+    "EXEC",
+    "EXECUTE",
+    "EXISTS",
+    "EXIT",
+    "EXTERNAL",
+    "FETCH",
+    "FILE",
+    "FILLFACTOR",
+    "FLOAT",
+    "FOR",
+    "FOREIGN",
+    "FREETEXT",
+    "FREETEXTTABLE",
+    "FROM",
+    "FULL",
+    "FUNCTION",
+    "GEOGRAPHY",
+    "GEOMETRY",
+    "GO",
+    "GOTO",
+    "GRANT",
+    "GROUP",
+    "HAVING",
+    "HIERARCHYID",
+    "HOLDLOCK",
+    "IDENTITY",
+    "IDENTITYCOL",
+    "IDENTITY_INSERT",
+    "IF",
+    "IMAGE",
+    "IN",
+    "INCLUDE",
+    "INDEX",
+    "INNER",
+    "INSERT",
+    "INT",
+    "INTERSECT",
+    "INTO",
+    "IS",
+    "JOIN",
+    "JSON",
+    "KEY",
+    "KILL",
+    "LEFT",
+    "LIKE",
+    "LINENO",
+    "LOAD",
+    "LOGIN",
+    "MERGE",
+    "MONEY",
+    "NATIONAL",
+    "NCHAR",
+    "NEXT",
+    "NOCHECK",
+    "NOCOUNT",
+    "NOLOCK",
+    "NONCLUSTERED",
+    "NOT",
+    "NTEXT",
+    "NULL",
+    "NUMERIC",
+    "NVARCHAR",
+    "OF",
+    "OFF",
+    "OFFSET",
+    "OFFSETS",
+    "ON",
+    "ONLY",
+    "OPEN",
+    "OPENDATASOURCE",
+    "OPENJSON",
+    "OPENQUERY",
+    "OPENROWSET",
+    "OPENXML",
+    "OPTION",
+    "OR",
+    "ORDER",
+    "OUT",
+    "OUTER",
+    "OUTPUT",
+    "OVER",
+    "PARTITION",
+    "PERCENT",
+    "PIVOT",
+    "PLAN",
+    "PRIMARY",
+    "PRINT",
+    "PROC",
+    "PROCEDURE",
+    "PUBLIC",
+    "RAISERROR",
+    "READ",
+    "READTEXT",
+    "REAL",
+    "RECONFIGURE",
+    "REFERENCES",
+    "REPLICATION",
+    "RESTORE",
+    "RESTRICT",
+    "RETURN",
+    "RETURNS",
+    "REVERT",
+    "REVOKE",
+    "RIGHT",
+    "ROLLBACK",
+    "ROW",
+    "ROWCOUNT",
+    "ROWGUIDCOL",
+    "ROWS",
+    "ROWVERSION",
+    "RULE",
+    "SAVE",
+    "SCHEMA",
+    "SELECT",
+    "SEQUENCE",
+    "SESSION_USER",
+    "SET",
+    "SETUSER",
+    "SHUTDOWN",
+    "SMALLDATETIME",
+    "SMALLINT",
+    "SMALLMONEY",
+    "SOME",
+    "SPARSE",
+    "SQL_VARIANT",
+    "STATISTICS",
+    "SYNONYM",
+    "SYSTEM_USER",
+    "TABLE",
+    "TABLESAMPLE",
+    "TEXT",
+    "TEXTSIZE",
+    "THEN",
+    "THROW",
+    "TIME",
+    "TIMESTAMP",
+    "TINYINT",
+    "TO",
+    "TOP",
+    "TRAN",
+    "TRANSACTION",
+    "TRIGGER",
+    "TRUNCATE",
+    "TRY",
+    "TSEQUAL",
+    "TYPE",
+    "UNION",
+    "UNIQUE",
+    "UNIQUEIDENTIFIER",
+    "UNPIVOT",
+    "UPDATE",
+    "UPDATETEXT",
+    "USE",
+    "USER",
+    "VALUES",
+    "VARBINARY",
+    "VARCHAR",
+    "VARYING",
+    "VECTOR",
+    "VIEW",
+    "WAITFOR",
+    "WHEN",
+    "WHERE",
+    "WHILE",
+    "WITH",
+    "WITHIN",
+    "WRITETEXT",
+    "XML",
+];
+
+/// The keywords of `syntax`.
+pub(crate) fn keywords(syntax: SqlSyntax) -> &'static [&'static str] {
+    match syntax {
+        SqlSyntax::TSql => TSQL_KEYWORDS,
+        _ => KEYWORDS,
+    }
+}
+
+pub fn is_keyword(word: &str, syntax: SqlSyntax) -> bool {
+    keywords(syntax)
         .binary_search(&word.to_ascii_uppercase().as_str())
         .is_ok()
 }
@@ -299,8 +547,10 @@ pub fn tokenize_with(text: &str, syntax: SqlSyntax) -> Vec<Token> {
                             depth -= 1;
                             i += 2;
                         }
-                        // Only PostgreSQL knows comments in comments.
-                        (Some('/'), Some('*')) if syntax == SqlSyntax::Postgres => {
+                        // MySQL and SQLite know no comments in comments.
+                        (Some('/'), Some('*'))
+                            if matches!(syntax, SqlSyntax::Postgres | SqlSyntax::TSql) =>
+                        {
                             depth += 1;
                             i += 2;
                         }
@@ -328,6 +578,33 @@ pub fn tokenize_with(text: &str, syntax: SqlSyntax) -> Vec<Token> {
                 i = (i + 1).min(chars.len());
                 TokenKind::QuotedIdentifier
             }
+            // A doubled `]` stays inside.
+            '[' if syntax == SqlSyntax::TSql => {
+                i = quoted_end(&chars, i, ']', false);
+                TokenKind::QuotedIdentifier
+            }
+            // `N'…'`.
+            'N' | 'n'
+                if syntax == SqlSyntax::TSql
+                    && char_at(i + 1) == Some('\'')
+                    && (i == 0 || !is_word_char(chars[i - 1].1)) =>
+            {
+                i = quoted_end(&chars, i + 1, '\'', false);
+                TokenKind::String
+            }
+            // `#temp` and `##global` tables.
+            '#' if syntax == SqlSyntax::TSql => {
+                while char_at(i).is_some_and(|c| is_word_char(c) || matches!(c, '#' | '@')) {
+                    i += 1;
+                }
+                TokenKind::Identifier
+            }
+            '@' if syntax == SqlSyntax::TSql => {
+                while char_at(i).is_some_and(|c| is_word_char(c) || matches!(c, '#' | '@')) {
+                    i += 1;
+                }
+                TokenKind::Variable
+            }
             '$' if syntax == SqlSyntax::Postgres && dollar_quoted_end(&chars, i).is_some() => {
                 i = dollar_quoted_end(&chars, i).unwrap_or(chars.len());
                 TokenKind::String
@@ -341,7 +618,7 @@ pub fn tokenize_with(text: &str, syntax: SqlSyntax) -> Vec<Token> {
                 i = quoted_end(&chars, i + 1, '\'', true);
                 TokenKind::String
             }
-            '`' => {
+            '`' if syntax != SqlSyntax::TSql => {
                 i = quoted_end(&chars, i, '`', false);
                 TokenKind::QuotedIdentifier
             }
@@ -365,7 +642,7 @@ pub fn tokenize_with(text: &str, syntax: SqlSyntax) -> Vec<Token> {
             {
                 i = number_end(&chars, i);
                 // `1abc` is an identifier in MySQL.
-                if char_at(i).is_some_and(is_word_char) {
+                if syntax != SqlSyntax::TSql && char_at(i).is_some_and(is_word_char) {
                     while char_at(i).is_some_and(is_word_char) {
                         i += 1;
                     }
@@ -375,10 +652,13 @@ pub fn tokenize_with(text: &str, syntax: SqlSyntax) -> Vec<Token> {
                 }
             }
             c if is_word_char(c) && (mysql || c != '$') => {
-                while char_at(i).is_some_and(is_word_char) {
+                let tsql = syntax == SqlSyntax::TSql;
+                while char_at(i)
+                    .is_some_and(|c| is_word_char(c) || (tsql && matches!(c, '#' | '@')))
+                {
                     i += 1;
                 }
-                if is_keyword(&text[byte_at(start)..byte_at(i)]) {
+                if is_keyword(&text[byte_at(start)..byte_at(i)], syntax) {
                     TokenKind::Keyword
                 } else {
                     TokenKind::Identifier
@@ -473,11 +753,41 @@ mod tests {
 
     #[test]
     fn keywords_are_sorted_and_upper_case() {
-        let mut sorted = KEYWORDS.to_vec();
-        sorted.sort_unstable();
-        sorted.dedup();
-        assert_eq!(sorted, KEYWORDS);
-        assert!(KEYWORDS.iter().all(|k| k.to_ascii_uppercase() == *k));
+        for keywords in [KEYWORDS, TSQL_KEYWORDS] {
+            let mut sorted = keywords.to_vec();
+            sorted.sort_unstable();
+            sorted.dedup();
+            assert_eq!(sorted, keywords);
+            assert!(keywords.iter().all(|k| k.to_ascii_uppercase() == *k));
+        }
+    }
+
+    #[test]
+    fn transact_sql() {
+        use TokenKind::*;
+        let text = "SELECT [a]]b], N'it''s', \"q\", @x, @@ROWCOUNT, 0xAB FROM #t -- c\n/* a /* b */ c */ `";
+        let seen: Vec<(TokenKind, &str)> = tokenize_with(text, SqlSyntax::TSql)
+            .into_iter()
+            .filter(|t| t.kind != Whitespace && &text[t.start..t.end] != ",")
+            .map(|t| (t.kind, &text[t.start..t.end]))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                (Keyword, "SELECT"),
+                (QuotedIdentifier, "[a]]b]"),
+                (String, "N'it''s'"),
+                (QuotedIdentifier, "\"q\""),
+                (Variable, "@x"),
+                (Variable, "@@ROWCOUNT"),
+                (Number, "0xAB"),
+                (Keyword, "FROM"),
+                (Identifier, "#t"),
+                (Comment, "-- c"),
+                (Comment, "/* a /* b */ c */"),
+                (Operator, "`"),
+            ]
+        );
     }
 
     #[test]

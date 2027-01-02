@@ -79,7 +79,7 @@ pub(crate) fn sets_autocommit(sql: &str) -> Option<bool> {
 /// transaction with something to commit.
 pub(crate) fn changes_data(sql: &str) -> bool {
     let words = sondasql_core::sql::run::words(sql);
-    !sondasql_core::sql::run::reads_only(sql)
+    !sondasql_core::sql::run::reads_only(sql, sondasql_core::sql::SqlSyntax::MySql)
         && !matches!(
             words.first().map(String::as_str),
             None | Some("SET" | "SAVEPOINT" | "RELEASE" | "ROLLBACK" | "KILL" | "UNLOCK")

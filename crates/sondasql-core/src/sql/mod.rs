@@ -9,6 +9,7 @@ pub mod run;
 pub mod split;
 pub mod templates;
 pub mod tokens;
+pub mod tsql;
 
 use serde::{Deserialize, Serialize};
 
@@ -30,4 +31,7 @@ pub enum SqlSyntax {
     Postgres,
     /// `"names"` and `[names]`, `BEGIN … END` blocks in triggers.
     Sqlite,
+    /// Transact-SQL: `[names]`, `N'…'`, and a script is batches between
+    /// `GO` lines instead of statements.
+    TSql,
 }

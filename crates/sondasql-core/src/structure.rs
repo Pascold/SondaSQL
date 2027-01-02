@@ -29,6 +29,7 @@ fn list(headers: &[&str], rows: Vec<Vec<Value>>, t: &dyn Fn(&str) -> String) -> 
                 name: t(key),
                 type_name: String::new(),
                 source: None,
+                read_only: false,
             })
             .collect(),
         rows,
