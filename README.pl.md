@@ -158,9 +158,10 @@ oglądasz jej dane albo piszesz SQL i go uruchamiasz.
   zapytania.
 - **Porównanie danych** (prawy klik na tabeli): wiersze, których tabela na
   dowolnym otwartym połączeniu tego samego typu nie ma, ma z innymi
-  wartościami albo ma za dużo, łączone po kluczu głównym, oraz polecenia
-  `INSERT`, `UPDATE` i `DELETE`, po których będzie taka sama, do
-  skopiowania, otwarcia w karcie zapytania albo zapisania do pliku.
+  wartościami albo ma za dużo, łączone po kluczu głównym, unikalnym
+  indeksie albo wybranych kolumnach, oraz polecenia `INSERT`, `UPDATE`
+  i `DELETE`, po których będzie taka sama, do skopiowania, otwarcia
+  w karcie zapytania albo zapisania do pliku.
 - **Diagram relacji** (prawy klik na bazie albo tabeli): tabele i klucze
   obce między nimi, do przesuwania, przeszukiwania i zapisania jako obraz
   PNG albo rysunek SVG.

@@ -15,10 +15,11 @@ table, and several tables go into one Excel file.
 - **Compare data** (a right click on a table): which rows another table of
   the same type of database does not have, has with other values or has
   too many, such as a test and a production server. Rows are matched by
-  the primary key, columns can be left out, and the `INSERT`, `UPDATE`
-  and, if wanted, `DELETE` statements that make the other table the same
-  are there to copy, open in a query tab or save as a file. Nothing runs
-  by itself.
+  the primary key, a unique index or columns that you choose, such as an
+  email when the numbers differ between the servers. Columns can be left
+  out, and the `INSERT`, `UPDATE` and, if wanted, `DELETE` statements that
+  make the other table the same are there to copy, open in a query tab or
+  save as a file. Nothing runs by itself.
 - **New table from a CSV or Excel file**: drop the file on the window or
   on a database, or use the *New* menu of a database. SondaSQL reads the
   file and proposes a name, columns, types and a primary key to correct.
@@ -32,6 +33,9 @@ table, and several tables go into one Excel file.
 
 ### Fixed
 
+- **PostgreSQL:** aggregates (`CREATE AGGREGATE`) are in the tree and in the
+  SQL export of a database, which left them out without a word.
+- The window that drops a function no longer calls it a procedure.
 - **Import of CSV and Excel files:** the preview of a file with many
   columns stays inside the window, and choosing another table keeps the
   format that was set.

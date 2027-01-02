@@ -160,9 +160,9 @@ and run it.
   any open connection, look like this one, to copy or open in a query tab.
 - **Compare data** (a right click on a table): the rows that a table on
   any open connection of the same type lacks, has with other values or has
-  too many, matched by the primary key, and the `INSERT`, `UPDATE` and
-  `DELETE` statements that make it the same, to copy, open in a query tab
-  or save as a file.
+  too many, matched by the primary key, a unique index or columns you
+  choose, and the `INSERT`, `UPDATE` and `DELETE` statements that make it
+  the same, to copy, open in a query tab or save as a file.
 - **Relation diagram** (a right click on a database or a table): the tables
   and the foreign keys between them, to move around, search and save as a
   PNG picture or an SVG drawing.
