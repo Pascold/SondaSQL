@@ -229,7 +229,8 @@ and run it.
   for each column of the file. Rows go in as `INSERT` statements of many
   rows each, with progress and cancel; rows whose key is already in the
   table can stop the import, be skipped or replace the old ones. Rows with
-  too few or too many fields are pointed out. Of an Excel file (`.xlsx`,
+  too few or too many fields are pointed out. Amounts with a decimal comma
+  (`1,5`, `1 234,50`) become numbers. Of an Excel file (`.xlsx`,
   `.xlsm`) you choose the sheet; dates, times and the results of formulas
   arrive as such. Files dropped on the window open there too, and those
   dropped on a table in the tree go into that table;

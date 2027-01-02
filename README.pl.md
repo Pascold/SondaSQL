@@ -231,7 +231,8 @@ oglądasz jej dane albo piszesz SQL i go uruchamiasz.
   kolumny pliku. Wiersze wchodzą instrukcjami `INSERT` po wiele wierszy,
   z postępem i możliwością anulowania; wiersze z kluczem, który już jest
   w tabeli, mogą zatrzymać import, zostać pominięte albo zastąpić stare.
-  Wiersze ze zbyt małą lub zbyt dużą liczbą pól są wskazywane. W pliku
+  Wiersze ze zbyt małą lub zbyt dużą liczbą pól są wskazywane. Kwoty
+  z przecinkiem (`1,5`, `1 234,50`) stają się liczbami. W pliku
   Excela (`.xlsx`, `.xlsm`) wybierasz arkusz; daty, godziny i wyniki
   formuł wchodzą jako takie. Pliki upuszczone na okno też się tam
   otwierają, a upuszczone na tabelę w drzewie trafiają do tej tabeli;

@@ -24,6 +24,10 @@ table, and several tables go into one Excel file.
   on a database, or use the *New* menu of a database. SondaSQL reads the
   file and proposes a name, columns, types and a primary key to correct.
   If the import stops, the table is not kept.
+- **Decimal commas in CSV and Excel files:** amounts such as `1,5` or
+  `1 234,50` go into decimal and floating point columns as numbers, where
+  they stopped the import before. SondaSQL finds them in the file, and a
+  checkbox in the import window turns this on or off.
 - **Files dropped on a table of the tree** are imported into that table,
   also of another connection than the one in sight. The row under the
   cursor is marked, closed databases open while the file rests on them,
