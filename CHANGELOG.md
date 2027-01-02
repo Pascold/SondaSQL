@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.2] - 2027-01-02
+
 The rows of two tables are compared, a CSV or Excel file becomes a new
 table, and several tables go into one Excel file.
 
@@ -960,7 +962,8 @@ Everything SondaSQL could do before is still there.
 - Release builds for Windows x86_64, Linux x86_64 and macOS (x86_64,
   aarch64) with SHA-256 checksums and build provenance attestations.
 
-[Unreleased]: https://github.com/Pascold/SondaSQL/compare/v0.5.1...HEAD
+[Unreleased]: https://github.com/Pascold/SondaSQL/compare/v0.5.2...HEAD
+[0.5.2]: https://github.com/Pascold/SondaSQL/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/Pascold/SondaSQL/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/Pascold/SondaSQL/compare/v0.4.2...v0.5.0
 [0.4.2]: https://github.com/Pascold/SondaSQL/compare/v0.4.1...v0.4.2
