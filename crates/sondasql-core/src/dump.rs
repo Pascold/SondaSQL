@@ -493,7 +493,8 @@ impl Export<'_> {
                 (1, place.unwrap_or(usize::MAX))
             }
             ObjectKind::Event => (2, 0),
-            _ => (0, 0),
+            // Aggregates are made of functions.
+            _ => (0, usize::from(r.detail == crate::DETAIL_AGGREGATE)),
         });
         self.total = types.len() + sequences.len() + tables.len() + views.len() + routines.len();
 
@@ -534,7 +535,8 @@ impl Export<'_> {
             // use earlier ones.
             writeln!(self.out)?;
             let first = tables.iter().chain(views.iter().filter(|_| early));
-            let then = functions().filter(|_| early);
+            // The aggregates, which come last, go before their functions.
+            let then = functions().rev().filter(|_| early);
             for object in first
                 .chain(then)
                 .chain(&sequences)
@@ -718,6 +720,7 @@ impl Export<'_> {
             ObjectKind::Procedure => "procedure",
             ObjectKind::Trigger => "trigger",
             ObjectKind::Event => "event",
+            _ if object.detail == crate::DETAIL_AGGREGATE => "aggregate",
             _ => "function",
         };
         let label = if view {

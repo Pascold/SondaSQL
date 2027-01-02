@@ -1350,7 +1350,16 @@ impl Connection for PgConnection {
                     found(texts(client, sql::VIEW_SQL, &[&schema, name], &address).await?)
                 }
                 ObjectKind::Procedure | ObjectKind::Function => {
-                    found(texts(client, sql::ROUTINE_SQL, &[&schema, name], &address).await?)
+                    let mut rows =
+                        texts(client, sql::ROUTINE_SQL, &[&schema, name], &address).await?;
+                    let aggregate = rows
+                        .first_mut()
+                        .filter(|r| r[0].is_none())
+                        .and_then(|r| r[1].take());
+                    if let Some(oid) = aggregate {
+                        rows = texts(client, &sql::aggregate_sql(false), &[&oid], &address).await?;
+                    }
+                    found(rows)
                 }
                 ObjectKind::Trigger => {
                     found(texts(client, sql::TRIGGER_SQL, &[&schema, name], &address).await?)
@@ -1458,6 +1467,17 @@ impl Connection for PgConnection {
                         texts(client, sql::VIEW_EXTRAS_SQL, &[&schema, name], &address).await?,
                     ));
                     all.join(";\n")
+                }
+                ObjectKind::Function if create.contains(" AGGREGATE ") => {
+                    let rows = texts(client, sql::ROUTINE_SQL, &[&schema, name], &address).await?;
+                    let oid = rows.into_iter().next().filter(|r| r[0].is_none());
+                    match oid.and_then(|mut r| r.remove(1)) {
+                        Some(oid) => several(
+                            texts(client, &sql::aggregate_sql(true), &[&oid], &address).await?,
+                        )
+                        .remove(0),
+                        None => create.replacen(&own, "", 1),
+                    }
                 }
                 ObjectKind::Procedure | ObjectKind::Function | ObjectKind::Type => {
                     create.replacen(&own, "", 1)

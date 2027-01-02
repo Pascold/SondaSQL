@@ -275,11 +275,106 @@ const SIGNATURE: &str = "p.proname || '(' || oidvectortypes(p.proargtypes) || ')
 
 /// `CREATE` of the routine `$2`: a signature (see [`SIGNATURE`]) names one
 /// overload; a bare name, the first one.
-pub(crate) const ROUTINE_SQL: &str = "SELECT pg_get_functiondef(p.oid) FROM pg_proc p \
+/// An aggregate has none to ask for: NULL comes, and its number.
+pub(crate) const ROUTINE_SQL: &str =
+    "SELECT CASE p.prokind WHEN 'a' THEN NULL ELSE pg_get_functiondef(p.oid) END, \
+     p.oid::text FROM pg_proc p \
      JOIN pg_namespace n ON n.oid = p.pronamespace \
      WHERE n.nspname = $1 AND ((p.proname || '(' || oidvectortypes(p.proargtypes) || ')') = $2 \
        OR p.proname = $2::text) \
      ORDER BY p.proname = $2::text, p.oid LIMIT 1";
+
+/// `CREATE AGGREGATE` of the function with the number `$1`, which PostgreSQL
+/// does not write itself. Names outside of `pg_catalog` get their schema,
+/// but in a dump (`bare`) not those of the schema of the aggregate.
+pub(crate) fn aggregate_sql(bare: bool) -> String {
+    let own = if bare {
+        "WHEN s.oid = p.pronamespace THEN '' "
+    } else {
+        ""
+    };
+    let schema = format!(
+        "CASE WHEN s.nspname = 'pg_catalog' THEN '' {own}ELSE quote_ident(s.nspname) || '.' END"
+    );
+    let named = |oid: &str| {
+        format!(
+            "(SELECT {schema} || quote_ident(f.proname) FROM pg_proc f \
+             JOIN pg_namespace s ON s.oid = f.pronamespace WHERE f.oid = {oid})"
+        )
+    };
+    let typed = |oid: &str| {
+        format!(
+            "(SELECT CASE WHEN s.nspname = 'pg_catalog' THEN format_type(t.oid, NULL) \
+             ELSE {schema} || quote_ident(b.typname) || CASE WHEN b.oid <> t.oid THEN '[]' ELSE '' END END \
+             FROM pg_type t JOIN pg_type b ON b.oid = \
+               CASE WHEN t.typcategory = 'A' AND t.typelem <> 0 THEN t.typelem ELSE t.oid END \
+             JOIN pg_namespace s ON s.oid = b.typnamespace WHERE t.oid = {oid})"
+        )
+    };
+    let arguments = |which: &str| {
+        format!(
+            "(SELECT string_agg(CASE WHEN p.provariadic <> 0 AND x.n = p.pronargs THEN 'VARIADIC ' ELSE '' END \
+             || coalesce(quote_ident(nullif(p.proargnames[x.n], '')) || ' ', '') || {}, ', ' ORDER BY x.n) \
+             FROM unnest(p.proargtypes) WITH ORDINALITY x(t, n) WHERE {which})",
+            typed("x.t")
+        )
+    };
+    let function = |word: &str, column: &str| {
+        format!(
+            "CASE WHEN a.{column} <> 0 THEN '{word} = ' || {} END",
+            named(&format!("a.{column}"))
+        )
+    };
+    // The moving variants repeat the words with an `M`.
+    let last = |m: &str, name: &str| {
+        let usual = "CASE a.aggkind WHEN 'n' THEN 'r' ELSE 'w' END";
+        format!(
+            "{}, CASE WHEN a.{name}extra THEN '{m}FINALFUNC_EXTRA' END, \
+             CASE WHEN a.{name}fn <> 0 AND a.{name}modify::text <> {usual} THEN '{m}FINALFUNC_MODIFY = ' \
+             || CASE a.{name}modify WHEN 'r' THEN 'READ_ONLY' WHEN 's' THEN 'SHAREABLE' ELSE 'READ_WRITE' END END",
+            function(&format!("{m}FINALFUNC"), &format!("{name}fn"))
+        )
+    };
+    let parts = [
+        format!("'SFUNC = ' || {}", named("a.aggtransfn")),
+        format!("'STYPE = ' || {}", typed("a.aggtranstype")),
+        "'SSPACE = ' || nullif(a.aggtransspace, 0)".into(),
+        last("", "aggfinal"),
+        function("COMBINEFUNC", "aggcombinefn"),
+        function("SERIALFUNC", "aggserialfn"),
+        function("DESERIALFUNC", "aggdeserialfn"),
+        "'INITCOND = ' || quote_literal(a.agginitval)".into(),
+        function("MSFUNC", "aggmtransfn"),
+        function("MINVFUNC", "aggminvtransfn"),
+        format!("'MSTYPE = ' || {}", typed("nullif(a.aggmtranstype, 0)")),
+        "'MSSPACE = ' || nullif(a.aggmtransspace, 0)".into(),
+        last("M", "aggmfinal"),
+        "'MINITCOND = ' || quote_literal(a.aggminitval)".into(),
+        format!(
+            "(SELECT 'SORTOP = OPERATOR(' || CASE s.nspname WHEN 'pg_catalog' THEN 'pg_catalog.' ELSE {schema} END \
+             || o.oprname || ')' FROM pg_operator o JOIN pg_namespace s ON s.oid = o.oprnamespace \
+             WHERE o.oid = a.aggsortop)"
+        ),
+        "CASE p.proparallel WHEN 's' THEN 'PARALLEL = SAFE' WHEN 'r' THEN 'PARALLEL = RESTRICTED' END".into(),
+        "CASE a.aggkind WHEN 'h' THEN 'HYPOTHETICAL' END".into(),
+    ];
+    // An ordered-set aggregate has direct arguments and sorted ones; a last
+    // VARIADIC one stands for both.
+    let sorted = "x.n > least(a.aggnumdirectargs, p.pronargs - 1)";
+    format!(
+        "SELECT 'CREATE ' || CASE WHEN current_setting('server_version_num')::int >= 120000 \
+         THEN 'OR REPLACE ' ELSE '' END || 'AGGREGATE ' || {} || '(' || \
+         CASE WHEN a.aggkind = 'n' THEN coalesce({}, '*') \
+         ELSE concat_ws(' ', {}, 'ORDER BY', {}) END \
+         || E') (\n  ' || concat_ws(E',\n  ', {}) || E'\n)' \
+         FROM pg_proc p JOIN pg_aggregate a ON a.aggfnoid = p.oid WHERE p.oid = $1::text::oid",
+        named("p.oid"),
+        arguments("true"),
+        arguments("x.n <= a.aggnumdirectargs"),
+        arguments(sorted),
+        parts.join(", ")
+    )
+}
 
 /// What a dump adds to a view: its comment, and the indexes of a
 /// materialized one.
@@ -321,10 +416,11 @@ pub(crate) const OBJECTS_SQL: &str = "SELECT c.relname::text, \
      WHERE n.nspname = $1 AND c.relkind IN ('r', 'p', 'f', 'v', 'm') \
      UNION ALL \
      SELECT DISTINCT p.proname::text || '(' || oidvectortypes(p.proargtypes) || ')', \
-     CASE p.prokind WHEN 'p' THEN 'procedure' ELSE 'function' END, '' \
+     CASE p.prokind WHEN 'p' THEN 'procedure' ELSE 'function' END, \
+     CASE p.prokind WHEN 'a' THEN 'aggregate' ELSE '' END \
      FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace \
      LEFT JOIN pg_depend d ON d.classid = 'pg_proc'::regclass AND d.objid = p.oid AND d.deptype IN ('e', 'i') \
-     WHERE n.nspname = $1 AND p.prokind IN ('f', 'p') AND d.objid IS NULL \
+     WHERE n.nspname = $1 AND p.prokind IN ('f', 'p', 'a') AND d.objid IS NULL \
      UNION ALL \
      SELECT t.tgname::text || CASE WHEN count(*) OVER (PARTITION BY t.tgname) > 1 \
        THEN ' ON ' || c.relname::text ELSE '' END, 'trigger', '' FROM pg_trigger t \
@@ -466,19 +562,23 @@ pub(crate) fn hypertables(
 /// (see [`SIGNATURE`]), or every one of a bare name, whatever their
 /// arguments, which PostgreSQL needs when there are several.
 fn drop_routines(schema_sql: &str, name: &str, procedure: bool) -> String {
-    let (kind, word) = if procedure {
-        ("p", "PROCEDURE")
+    // Aggregates go before the functions they are made of.
+    let (kinds, word) = if procedure {
+        ("'p'", "'PROCEDURE '")
     } else {
-        ("f", "FUNCTION")
+        (
+            "'f', 'a'",
+            "CASE r.k WHEN 'a' THEN 'ROUTINE ' ELSE 'FUNCTION ' END",
+        )
     };
     let name = quote_text(name);
     format!(
         "DO $sondasql$ DECLARE r record; BEGIN \
-         FOR r IN SELECT p.oid::regprocedure AS f FROM pg_proc p \
+         FOR r IN SELECT p.oid::regprocedure AS f, p.prokind AS k FROM pg_proc p \
          JOIN pg_namespace n ON n.oid = p.pronamespace \
          WHERE n.nspname = {schema_sql} AND (p.proname = {name} OR {SIGNATURE} = {name}) \
-         AND p.prokind = '{kind}' LOOP \
-         EXECUTE 'DROP {word} ' || r.f; END LOOP; END $sondasql$"
+         AND p.prokind IN ({kinds}) ORDER BY p.prokind LOOP \
+         EXECUTE 'DROP ' || {word} || r.f; END LOOP; END $sondasql$"
     )
 }
 
@@ -1208,15 +1308,15 @@ mod tests {
             drop.contains("n.nspname = 'sales' AND (p.proname = 'add' OR "),
             "{drop}"
         );
-        assert!(drop.contains("AND p.prokind = 'f'"));
-        assert!(drop.contains("EXECUTE 'DROP FUNCTION ' || r.f"));
+        assert!(drop.contains("AND p.prokind IN ('f', 'a')"));
+        assert!(drop.contains("ELSE 'FUNCTION ' END || r.f"));
         // One overload by its signature.
         let drop =
             PostgresDialect.drop_object(ObjectKind::Function, "shop.sales", "add(integer, text)");
         assert!(drop.contains("|| ')' = 'add(integer, text)')"), "{drop}");
         let drop = PostgresDialect.drop_if_exists(ObjectKind::Procedure, "touch");
         assert!(drop.contains("n.nspname = current_schema()"), "{drop}");
-        assert!(drop.contains("p.prokind = 'p'"));
+        assert!(drop.contains("p.prokind IN ('p')"));
         assert_eq!(
             PostgresDialect.drop_object(ObjectKind::Sequence, "shop.sales", "counter"),
             "DROP SEQUENCE \"sales\".\"counter\""

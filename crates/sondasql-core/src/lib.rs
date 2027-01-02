@@ -309,7 +309,8 @@ pub struct DbObject {
     pub name: String,
     pub kind: ObjectKind,
     /// What else the tree tells about it, empty for nothing:
-    /// [`DETAIL_MATERIALIZED`] for a view, `enum`, `domain`, `composite` or
+    /// [`DETAIL_MATERIALIZED`] for a view, [`DETAIL_AGGREGATE`] for a
+    /// function, `enum`, `domain`, `composite` or
     /// `range` for a type.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub detail: String,
@@ -317,6 +318,9 @@ pub struct DbObject {
 
 /// The [`DbObject::detail`] of a materialized view.
 pub const DETAIL_MATERIALIZED: &str = "materialized";
+
+/// The [`DbObject::detail`] of an aggregate function.
+pub const DETAIL_AGGREGATE: &str = "aggregate";
 
 /// A value in a result. Dates and times keep the server's text, so values
 /// such as `0000-00-00` survive unchanged.

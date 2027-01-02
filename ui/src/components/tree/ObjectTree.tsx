@@ -399,6 +399,8 @@ function objectDetail(object: DbObject, t: (key: string) => string): string | un
       return undefined;
     case "view":
       return detail === "materialized" ? t("tree.materialized_view") : t(KIND_KEYS.view);
+    case "function":
+      return detail === "aggregate" ? t("tree.aggregate") : t(KIND_KEYS.function);
     case "type":
       return TYPE_DETAILS.includes(detail) ? t(`tree.type_${detail}`) : t(KIND_KEYS.type);
     case "extension":
@@ -434,8 +436,9 @@ function ObjectRow({ node, depth = 2 }: { node: Extract<Node, { kind: "object" }
     if (opened) useTabs.getState().setView(opened, "structure");
   };
 
-  // Sequences, types and extensions show their CREATE statement.
-  if (SHOWN.includes(kind)) {
+  // Sequences, types, extensions and aggregates show their CREATE statement.
+  const aggregate = kind === "function" && node.object.detail === "aggregate";
+  if (SHOWN.includes(kind) || aggregate) {
     return (
       <ContextMenu>
         <ContextMenuTrigger asChild>{row}</ContextMenuTrigger>
@@ -448,10 +451,14 @@ function ObjectRow({ node, depth = 2 }: { node: Extract<Node, { kind: "object" }
           <ContextMenuItem
             variant="destructive"
             disabled={readOnly}
-            onSelect={() => operate({ kind: "dropObject", database, name, object: kind })}
+            onSelect={() =>
+              operate(
+                aggregate ? { kind: "dropRoutine", database, name, function: true } : { kind: "dropObject", database, name, object: kind },
+              )
+            }
           >
             <Trash2 />
-            {t(`objects.menu_drop_${kind}`)}
+            {t(`objects.menu_drop_${aggregate ? "aggregate" : kind}`)}
           </ContextMenuItem>
         </ContextMenuContent>
       </ContextMenu>

@@ -28,8 +28,9 @@ export function StructureView({ tab, node }: Props) {
   const unsupported = useDesigner((s) => s.views[tab]?.unsupported ?? false);
   const noEditor = useObjectEditor((s) => s.views[tab]?.unsupported ?? false);
   const kind = node.object.kind;
-  // Sequences, types and extensions only show their statement.
-  const shownOnly = kind === "sequence" || kind === "type" || kind === "extension";
+  // Sequences, types, extensions and aggregates only show their statement.
+  const aggregate = node.object.detail === "aggregate";
+  const shownOnly = kind === "sequence" || kind === "type" || kind === "extension" || aggregate;
   if (kind !== "table" && !noEditor && !shownOnly) {
     return (
       <ObjectEditor

@@ -346,8 +346,9 @@ const PRIVILEGES_SQL: &str = "WITH acl AS (\
      FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1 AND c.relkind = 'S' \
      UNION ALL SELECT 4, CASE p.prokind WHEN 'p' THEN 'PROCEDURE' ELSE 'FUNCTION' END, \
        p.proname::text || '(' || oidvectortypes(p.proargtypes) || ')', \
-       quote_ident(p.proname) || '(' || pg_get_function_identity_arguments(p.oid) || ')', NULL, p.proowner, p.proacl \
-     FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = $1 AND p.prokind IN ('f', 'p') \
+       quote_ident(p.proname) || '(' || CASE p.prokind WHEN 'a' THEN oidvectortypes(p.proargtypes) \
+         ELSE pg_get_function_identity_arguments(p.oid) END || ')', NULL, p.proowner, p.proacl \
+     FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = $1 AND p.prokind IN ('f', 'p', 'a') \
      UNION ALL SELECT 5, 'TYPE', t.typname::text, quote_ident(t.typname), NULL, t.typowner, t.typacl \
      FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace WHERE n.nspname = $1 AND t.typtype IN ('e', 'd', 'r', 'c')) \
      SELECT x.k, x.need, x.target, x.col, x.role, x.pass, x.what FROM (\
