@@ -4680,6 +4680,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "sondasql-mssql"
+version = "0.5.2"
+dependencies = [
+ "bytes",
+ "directories",
+ "encoding_rs",
+ "rustls",
+ "sondasql-core",
+ "tds-protocol",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
+ "toml",
+ "tracing",
+ "webpki-roots",
+]
+
+[[package]]
 name = "sondasql-mysql"
 version = "0.5.2"
 dependencies = [
@@ -5339,6 +5357,18 @@ dependencies = [
  "dunce",
  "embed-resource",
  "toml",
+]
+
+[[package]]
+name = "tds-protocol"
+version = "0.20.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "53d292e27bb815636b601439985150784165d39171a9af7e96589cf27539ac6a"
+dependencies = [
+ "bitflags",
+ "bytes",
+ "encoding_rs",
+ "thiserror 2.0.24",
 ]
 
 [[package]]
