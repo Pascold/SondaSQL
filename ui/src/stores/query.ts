@@ -275,7 +275,7 @@ export const useQueries = create<QueryStore>((set, get) => {
     append(id, sql) {
       const tab = get().tabs[id];
       if (!tab) return;
-      queriesApi.append(tab.text, sql).then((text) => patch(id, { text }), showError);
+      queriesApi.append(connectionOf(useConnections.getState().list, tab.conn)?.session.driver ?? null, tab.text, sql).then((text) => patch(id, { text }), showError);
     },
 
     loadNames(id, force = false) {

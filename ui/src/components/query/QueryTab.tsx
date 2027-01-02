@@ -31,6 +31,10 @@ const DEFAULT_DATABASE = "\u0000default";
 /** The name `text` ends with, plain or in quotes, and the text before it. */
 function lastName(text: string): [string, string] | null {
   const quote = text.at(-1);
+  if (quote === "]") {
+    const open = text.lastIndexOf("[");
+    return open < 0 ? null : [text.slice(open + 1, -1).replaceAll("]]", "]"), text.slice(0, open)];
+  }
   if (quote === "`" || quote === '"') {
     const open = text.lastIndexOf(quote, text.length - 2);
     return open < 0 ? null : [text.slice(open + 1, -1), text.slice(0, open)];
@@ -40,15 +44,16 @@ function lastName(text: string): [string, string] | null {
 }
 
 /** The database or schema that the text before the cursor names before a
- *  dot: `audit.` or `audit.logs.`. */
-function typedSpace(head: string): string | null {
+ *  dot: `audit.` or `audit.logs.`. SQL Server also writes
+ *  `database.schema.`. */
+function typedSpaces(head: string): string[] {
   const typed = head.replace(/[\p{L}\p{N}_$]*$/u, "");
-  if (!typed.endsWith(".")) return null;
-  let found = lastName(typed.slice(0, -1));
-  if (!found) return null;
+  if (!typed.endsWith(".")) return [];
+  const found = lastName(typed.slice(0, -1));
+  if (!found) return [];
   // `db.table.`: the database is the name before the table.
-  if (found[1].endsWith(".")) found = lastName(found[1].slice(0, -1)) ?? found;
-  return found[0];
+  const before = found[1].endsWith(".") ? lastName(found[1].slice(0, -1)) : null;
+  return before ? [before[0], `${before[0]}.${found[0]}`] : [found[0]];
 }
 
 /** The database or schema `name` and its namespace, if the connection has
@@ -61,7 +66,8 @@ function otherNamespace(name: string, connection: Connection | undefined, databa
   const parent = own?.parent ?? own?.name;
   const node =
     nodes.find((d) => d.parent !== undefined && d.parent === parent && (d.label ?? d.name) === name) ??
-    nodes.find((d) => d.parent === undefined && d.name === name);
+    // Also `database.schema` of SQL Server, which is the name of the node.
+    nodes.find((d) => d.name === name);
   if (!node || node.name === database) return null;
   return [name, node.name];
 }
@@ -98,8 +104,7 @@ export function QueryTab({ id }: { id: string }) {
       const connection = connectionOf(useConnections.getState().list, current.conn);
       const driver = connection?.session.driver ?? "";
       const spaces = new Set(await queriesApi.spacesUsed(driver, text, cursor));
-      const typed = typedSpace(text.slice(0, cursor));
-      if (typed) spaces.add(typed);
+      for (const typed of typedSpaces(text.slice(0, cursor))) spaces.add(typed);
       const others = [...spaces]
         .map((name) => otherNamespace(name, connection, current.database))
         .filter((other) => other !== null);
@@ -451,6 +456,8 @@ function Messages({ run, i18n }: { run: QueryRun; i18n: I18n }) {
       if (outcome.kind === "rows") {
         const key = outcome.stopped ? "query.message_rows_more" : "query.message_rows";
         lines.push({ text: tf(key, { line, rows: outcome.stopped ? outcome.result.rowCount : outcome.total, seconds }) });
+      } else if (outcome.kind === "messages") {
+        for (const text of outcome.lines) lines.push({ text });
       } else {
         let text = tf("query.message_affected", { line, rows: outcome.rows, seconds });
         if (outcome.lastInsertId) text += tf("query.message_insert_id", { id: outcome.lastInsertId });

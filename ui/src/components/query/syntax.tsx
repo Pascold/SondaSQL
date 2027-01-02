@@ -1,11 +1,13 @@
 // The SQL of the connection a tab belongs to, for the highlighting of the
 // editors and viewers inside it.
-import { MySQL, PostgreSQL, SQLite, type SQLDialect } from "@codemirror/lang-sql";
+import { MSSQL, MySQL, PostgreSQL, SQLite, type SQLDialect } from "@codemirror/lang-sql";
 import { createContext, useContext, type ReactNode } from "react";
 
 import type { SqlSyntax } from "@/lib/sessions";
 import type { ConnId } from "@/lib/worker";
 import { useDriver } from "@/stores/drivers";
+
+const DIALECTS: Record<SqlSyntax, SQLDialect> = { mySql: MySQL, postgres: PostgreSQL, sqlite: SQLite, tSql: MSSQL };
 
 const SyntaxContext = createContext<SqlSyntax>("mySql");
 
@@ -18,5 +20,5 @@ export function SyntaxOf({ conn, children }: { conn: ConnId | null; children: Re
 /** The CodeMirror dialect of the SQL around. */
 export function useDialect(): SQLDialect {
   const syntax = useContext(SyntaxContext);
-  return syntax === "postgres" ? PostgreSQL : syntax === "sqlite" ? SQLite : MySQL;
+  return DIALECTS[syntax];
 }

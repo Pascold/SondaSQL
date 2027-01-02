@@ -32,8 +32,8 @@ export interface OperationPlan {
 
 export const toolsApi = {
   format: (text: string, driver: string | null) => invoke<string>("format_sql", { text, driver }),
-  queryTemplate: (driver: string, table: string, columns: ColumnInfo[], primaryKey: string[] | null, kind: QueryKind) =>
-    invoke<string>("query_template", { driver, table, columns, primaryKey, kind }),
+  queryTemplate: (driver: string, database: string, table: string, columns: ColumnInfo[], primaryKey: string[] | null, kind: QueryKind) =>
+    invoke<string>("query_template", { driver, database, table, columns, primaryKey, kind }),
   operation: (driver: string, operation: Operation) => invoke<OperationPlan>("operation_statement", { driver, operation }),
   processStatements: (driver: string) => invoke<{ list: string } | null>("process_statements", { driver }),
   variableStatements: (driver: string) =>

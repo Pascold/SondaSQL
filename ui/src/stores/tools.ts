@@ -46,6 +46,7 @@ export async function openQueryTemplate(
     const info = await loadStructure(conn, database, name, objectKind);
     const text = await toolsApi.queryTemplate(
       connection.session.driver,
+      database,
       name,
       info.structure.columns,
       info.primaryKey,

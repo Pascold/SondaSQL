@@ -17,7 +17,7 @@ import { tabConn, useTabs } from "@/stores/tabs";
 const SHOWN = 100;
 
 /** Databases of the server itself, read only once they are open in the tree. */
-const SYSTEM = new Set(["information_schema", "mysql", "performance_schema", "sys"]);
+const SYSTEM = new Set(["information_schema", "mysql", "performance_schema", "sys", "master", "model", "msdb", "tempdb"]);
 
 /** What of a connection still has to be read. A database of PostgreSQL
  *  needs a connection of its own, so only the one of the session and those

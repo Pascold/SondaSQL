@@ -21,7 +21,9 @@ export interface RunPlan {
 
 export type OutcomeInfo =
   | { kind: "rows"; result: ResultInfo; truncated: boolean; total: number; /** There are more than `total`. */ stopped: boolean }
-  | { kind: "affected"; rows: number; lastInsertId: number | null; warnings: number };
+  | { kind: "affected"; rows: number; lastInsertId: number | null; warnings: number }
+  /** What the statement printed. */
+  | { kind: "messages"; lines: string[] };
 
 export interface StatementInfo {
   outcomes: OutcomeInfo[];
@@ -91,7 +93,8 @@ export const queriesApi = {
     driver: string,
     others: [string, string][],
   ) => invoke<Completions | null>("complete", { conn, database, text, cursor, explicit, driver, others }),
-  append: (text: string, sql: string) => invoke<string>("append_statement", { text, sql }),
+  append: (driver: string | null, text: string, sql: string) =>
+    invoke<string>("append_statement", { driver, text, sql }),
   /** True if a result of `sql` shows one row of its table per row. */
   selectsOneTable: (driver: string, sql: string) => invoke<boolean>("selects_one_table", { driver, sql }),
   history: (filter: string) => invoke<[HistoryItem[], number]>("history_entries", { filter }),

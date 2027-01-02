@@ -11,6 +11,7 @@ import { useI18n } from "@/lib/i18n";
 import { execute, toolsApi, type Operation, type OperationPlan } from "@/lib/tools";
 import { useApp } from "@/stores/app";
 import { connectionOf, useConnections } from "@/stores/connections";
+import { useDriver } from "@/stores/drivers";
 import { useData } from "@/stores/data";
 import { useTabs } from "@/stores/tabs";
 import { loadStructure } from "@/stores/tools";
@@ -133,7 +134,7 @@ export function OperationDialog() {
     if (pending && start?.kind === "copyTable") {
       loadStructure(pending.conn, start.database, start.table, "table").then(
         (info) => {
-          setCopyColumns(info.structure.columns.filter((c) => !/generated/i.test(c.extra)).map((c) => c.name));
+          setCopyColumns(info.structure.columns.filter((c) => !/generated|rowversion/i.test(c.extra)).map((c) => c.name));
           setCopyCreate(info.structure.createStatement);
         },
         () => {},
@@ -142,6 +143,7 @@ export function OperationDialog() {
   }, [pending]);
 
   const driver = connection?.session.driver;
+  const driverInfo = useDriver(pending?.conn);
   const key = operation ? JSON.stringify(operation) : "";
   const unnamed =
     (operation?.kind === "createDatabase" && !operation.database) ||
@@ -209,7 +211,8 @@ export function OperationDialog() {
     operation.kind === "createDatabase"
       ? t("operation.title_createDatabase")
       : tf(`operation.title_${wording(operation)}`, { name: subject(operation) });
-  const sql = plan ? plan.statements.map((s) => (plan.statements.length > 1 ? `${s};` : s)).join("\n") : "";
+  const end = driverInfo?.statementEnd ?? ";";
+  const sql = plan ? plan.statements.map((s) => (plan.statements.length > 1 ? `${s}${end}` : s)).join("\n") : "";
 
   return (
     <Dialog open onOpenChange={(open) => !open && !running && close()}>
