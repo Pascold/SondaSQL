@@ -172,6 +172,25 @@ fn kind_of(text: &str) -> ColumnKind {
     as_text
 }
 
+/// As [`kind_of`], in a file with decimal commas.
+fn kind_with_comma(text: &str) -> ColumnKind {
+    match csv_import::with_decimal_point(text) {
+        Some(number) => match kind_of(&number) {
+            ColumnKind::Text { .. } => kind_of(text),
+            kind => kind,
+        },
+        None => match kind_of(text) {
+            // `1.234` may be over a thousand there.
+            ColumnKind::Decimal { whole, places: 3 } if whole <= 3 && !text.contains("0.") => {
+                ColumnKind::Text {
+                    chars: text.chars().count(),
+                }
+            }
+            kind => kind,
+        },
+    }
+}
+
 /// What takes both kinds, `None` if only a text does.
 fn both(a: ColumnKind, b: ColumnKind) -> Option<ColumnKind> {
     use ColumnKind::*;
@@ -223,13 +242,17 @@ struct Column {
 }
 
 impl Column {
-    fn add(&mut self, text: &str) {
+    fn add(&mut self, text: &str, decimal_comma: bool) {
         let chars = text.chars().count();
         self.chars = self.chars.max(chars);
         if let Some(ColumnKind::Text { .. }) = self.kind {
             return;
         }
-        let kind = kind_of(text);
+        let kind = if decimal_comma {
+            kind_with_comma(text)
+        } else {
+            kind_of(text)
+        };
         self.kind = match self.kind {
             None => Some(kind),
             Some(known) => both(known, kind).or(Some(ColumnKind::Text { chars })),
@@ -318,6 +341,7 @@ fn guess_within(
         (text.is_empty() && options.empty_as_null)
             || (!options.null_text.is_empty() && text == options.null_text)
     };
+    let decimal_comma = options.format.decimal_comma == Some(true);
     let mut each = |record: Record| {
         if !std::mem::replace(&mut header_read, true) {
             header = Some(record.fields);
@@ -327,7 +351,7 @@ fn guess_within(
         for (at, column) in columns.iter_mut().enumerate() {
             match record.fields.get(at).map_or("", String::as_str) {
                 text if is_null(text) => column.nulls = true,
-                text => column.add(text),
+                text => column.add(text, decimal_comma),
             }
         }
         if rows % 256 == 0 && started.elapsed() > patience {
@@ -436,6 +460,18 @@ mod tests {
             "",
         ] {
             assert!(matches!(kind_of(text), Text { .. }), "{text}");
+        }
+    }
+
+    #[test]
+    fn decimal_commas_make_numbers() {
+        use ColumnKind::*;
+        for (text, whole, places) in [("1,50", 1, 2), ("1 234,5", 4, 1), ("0.125", 1, 3)] {
+            assert_eq!(kind_with_comma(text), Decimal { whole, places }, "{text}");
+        }
+        assert_eq!(kind_with_comma("-12"), Integer { big: false });
+        for text in ["007,5", "1.234", "1,2,3", "1 234"] {
+            assert!(matches!(kind_with_comma(text), Text { .. }), "{text}");
         }
     }
 

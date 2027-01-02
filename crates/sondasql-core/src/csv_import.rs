@@ -87,6 +87,10 @@ pub struct CsvFormat {
     /// encoding to choose; `None` for a CSV file.
     #[serde(default)]
     pub sheet: Option<String>,
+    /// Fractions are written as `1,5`. `None` for the preview to look for
+    /// them in the file, which means no elsewhere.
+    #[serde(default)]
+    pub decimal_comma: Option<bool>,
 }
 
 impl Default for CsvFormat {
@@ -97,6 +101,7 @@ impl Default for CsvFormat {
             header: true,
             encoding: Encoding::Utf8,
             sheet: None,
+            decimal_comma: None,
         }
     }
 }
@@ -537,6 +542,101 @@ fn guess_delimiter(text: &str, quote: Option<char>) -> char {
         .map_or(',', |(delimiter, ..)| delimiter)
 }
 
+/// The number `1,5`, also `1 234,50` or `1.234,50`, as databases read it:
+/// with a point and nothing between the thousands. `None` for another text.
+pub(crate) fn with_decimal_point(text: &str) -> Option<String> {
+    let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    let (sign, unsigned) = match text.strip_prefix('-') {
+        Some(unsigned) => ("-", unsigned),
+        None => ("", text),
+    };
+    let (whole, places) = unsigned.split_once(',')?;
+    let fraction = match places.split_once(['e', 'E']) {
+        Some((fraction, power)) => {
+            let power = power.strip_prefix(['+', '-']).unwrap_or(power);
+            digits(power).then_some(fraction)?
+        }
+        None => places,
+    };
+    // Spaces that do not break the line stand there too.
+    let between = [' ', '\u{a0}', '\u{202f}', '.'];
+    let whole = match whole.chars().find(|c| between.contains(c)) {
+        None => whole.to_owned(),
+        Some(between) => {
+            let mut groups = whole.split(between);
+            let first = groups.next().unwrap_or_default();
+            let fits = (1..=3).contains(&first.len()) && groups.all(|g| g.len() == 3);
+            fits.then(|| whole.replace(between, ""))?
+        }
+    };
+    (digits(&whole) && digits(fraction)).then(|| format!("{sign}{whole}.{places}"))
+}
+
+/// `1,234` is a fraction in one country and over a thousand in another.
+fn may_be_thousands(text: &str) -> bool {
+    let text = text.strip_prefix('-').unwrap_or(text);
+    text.split_once(',').is_some_and(|(whole, places)| {
+        (1..=3).contains(&whole.len()) && !whole.starts_with('0') && places.len() == 3
+    })
+}
+
+/// `1,234,567` or `1,234.50`.
+fn has_thousands_commas(text: &str) -> bool {
+    let text = text.strip_prefix('-').unwrap_or(text);
+    let (whole, places) = text.split_once('.').unwrap_or((text, ""));
+    let groups: Vec<&str> = whole.split(',').collect();
+    let digits = |text: &str| text.bytes().all(|b| b.is_ascii_digit());
+    let enough = groups.len() > 2 || (groups.len() == 2 && !places.is_empty());
+    enough
+        && digits(places)
+        && (1..=3).contains(&groups[0].len())
+        && groups[1..].iter().all(|g| g.len() == 3)
+        && groups.iter().all(|g| digits(g))
+}
+
+/// Whether the numbers in `rows` have a decimal comma. Files that say
+/// neither are read as they are, except for those split by semicolons, as
+/// programs write them where the comma is taken by the numbers.
+fn has_decimal_commas(format: &CsvFormat, rows: &[Vec<String>]) -> bool {
+    let (mut sure, mut maybe) = (false, false);
+    for text in rows.iter().flatten().filter(|t| t.contains(',')) {
+        if has_thousands_commas(text) {
+            return false;
+        }
+        if with_decimal_point(text).is_some() {
+            if may_be_thousands(text) {
+                maybe = true;
+            } else {
+                sure = true;
+            }
+        }
+    }
+    sure || (maybe && format.sheet.is_none() && format.delimiter == ';')
+}
+
+/// Columns that take fractions. A whole number refuses `1,5`, as it would
+/// be rounded.
+fn takes_fractions(data_type: &str) -> bool {
+    let name = data_type
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    matches!(
+        name.as_str(),
+        "decimal"
+            | "numeric"
+            | "dec"
+            | "fixed"
+            | "number"
+            | "double"
+            | "float"
+            | "float4"
+            | "float8"
+            | "real"
+    )
+}
+
 /// The start of the file at `path`. Without `format` the encoding and the
 /// separator are found in the file (`fallback` is the encoding of a file
 /// that is not UTF-8) and the first record is taken for the header.
@@ -547,8 +647,9 @@ pub fn preview(
 ) -> std::io::Result<CsvPreview> {
     let sheet = format.as_ref().and_then(|f| f.sheet.clone());
     if sheet.is_some() || (format.is_none() && excel::is_workbook(path)?) {
-        let header = format.is_none_or(|f| f.header);
-        return excel::preview(path, sheet, header).map_err(std::io::Error::other);
+        let header = format.as_ref().is_none_or(|f| f.header);
+        let decimal_comma = format.and_then(|f| f.decimal_comma);
+        return excel::preview(path, sheet, header, decimal_comma).map_err(std::io::Error::other);
     }
     let mut source = Source::open(path)?;
     let size = source.total;
@@ -624,10 +725,14 @@ pub(crate) fn each_record(
 
 impl CsvPreview {
     /// A preview of the first `records` of a file.
-    pub(crate) fn of(format: CsvFormat, records: Vec<Record>, size: u64) -> Self {
+    pub(crate) fn of(mut format: CsvFormat, records: Vec<Record>, size: u64) -> Self {
         let mut records = records.into_iter().map(|r| r.fields);
         let header = if format.header { records.next() } else { None };
-        let rows: Vec<Vec<String>> = records.take(PREVIEW_ROWS).collect();
+        let mut rows: Vec<Vec<String>> = records.collect();
+        if format.decimal_comma.is_none() {
+            format.decimal_comma = Some(has_decimal_commas(&format, &rows));
+        }
+        rows.truncate(PREVIEW_ROWS);
         let columns = rows
             .iter()
             .chain(header.iter())
@@ -714,7 +819,14 @@ impl<'a> Batch<'a> {
         if null {
             self.dialect.literal(&Value::Null)
         } else {
-            let value = self.dialect.typed_value(data_type, field.to_owned());
+            let number =
+                if self.plan.format.decimal_comma == Some(true) && takes_fractions(data_type) {
+                    with_decimal_point(field)
+                } else {
+                    None
+                };
+            let text = number.unwrap_or_else(|| field.to_owned());
+            let value = self.dialect.typed_value(data_type, text);
             self.dialect.literal(&value)
         }
     }
@@ -1225,6 +1337,106 @@ mod tests {
         let uneven = shown(&format!("a,b\n{}", "1\n".repeat(50)), true);
         assert_eq!((uneven.rows, uneven.lines.len()), (50, UNEVEN_LINES));
         assert_eq!(shown("a,b\n1,2\n", true).rows, 0);
+    }
+
+    #[test]
+    fn decimal_commas_become_points() {
+        for (text, number) in [
+            ("1,5", "1.5"),
+            ("-0,25", "-0.25"),
+            ("1 234,50", "1234.50"),
+            ("1\u{a0}234\u{202f}567,5", ""),
+            ("12\u{a0}345\u{a0}678,5", "12345678.5"),
+            ("1.234,50", "1234.50"),
+            ("1,5E+10", "1.5E+10"),
+        ] {
+            let found = with_decimal_point(text).unwrap_or_default();
+            assert_eq!(found, number, "{text}");
+        }
+        for text in [
+            "",
+            ",",
+            "1,",
+            ",5",
+            "15",
+            "1.5",
+            "1,2,3",
+            "12 34,5",
+            "1234 567,5",
+            "1,5 zł",
+            "1,5E",
+            "1,234.50",
+            "a,5",
+            "--1,5",
+            "+1,5",
+            " 1,5",
+        ] {
+            assert_eq!(with_decimal_point(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn decimal_commas_are_found() {
+        let found = |delimiter, fields: &[&str]| {
+            let format = CsvFormat {
+                delimiter,
+                ..CsvFormat::default()
+            };
+            has_decimal_commas(&format, &rows(&[fields]))
+        };
+        assert!(found(';', &["Ewa", "1,5"]));
+        assert!(found(',', &["0,125"]));
+        assert!(found(';', &["1,234"]));
+        // May be over a thousand.
+        assert!(!found(',', &["1,234"]));
+        assert!(!found('\t', &["1,234"]));
+        assert!(!found(';', &["1,5", "1,234.50"]));
+        assert!(!found(';', &["1,5", "1,234,567"]));
+        assert!(!found(';', &["1.5", "a, b", "7"]));
+    }
+
+    #[test]
+    fn commas_change_only_where_fractions_go() {
+        let mut plan = CsvImport {
+            format: CsvFormat {
+                decimal_comma: Some(true),
+                ..CsvFormat::default()
+            },
+            database: "shop".into(),
+            table: "prices".into(),
+            columns: ["price", "note", "count"].map(|c| Some(c.into())).into(),
+            empty_as_null: true,
+            null_text: String::new(),
+            mode: InsertMode::Insert,
+            stop_on_error: true,
+            create: Vec::new(),
+        };
+        let columns = [
+            ("price", "DECIMAL(8,2)"),
+            ("note", "text"),
+            ("count", "int"),
+        ]
+        .map(|(name, data_type)| ColumnInfo {
+            name: name.into(),
+            data_type: data_type.into(),
+            nullable: true,
+            default: None,
+            extra: String::new(),
+            collation: None,
+            comment: String::new(),
+        });
+        let record = Record {
+            line: 2,
+            fields: vec!["1 234,5".into(), "1,5".into(), "1,5".into()],
+        };
+        let sql = |plan: &CsvImport| {
+            let mut batch = Batch::new(&TestDialect, plan, &columns).unwrap();
+            batch.add(&record);
+            batch.sql
+        };
+        assert!(sql(&plan).ends_with("('1234.5', '1,5', '1,5')"));
+        plan.format.decimal_comma = Some(false);
+        assert!(sql(&plan).ends_with("('1 234,5', '1,5', '1,5')"));
     }
 
     struct TestDialect;

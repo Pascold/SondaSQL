@@ -609,6 +609,7 @@ async fn dumps_come_back_and_csv_files_go_in() {
             header: true,
             encoding: Encoding::Utf8,
             sheet: None,
+            decimal_comma: None,
         },
         database: "main".into(),
         table: "customers".into(),
@@ -1485,6 +1486,56 @@ async fn rows_are_matched_by_other_columns() {
     job.key = vec!["email".into()];
     let error = compared(a.as_mut(), b.as_mut(), &job).await.unwrap_err();
     assert!(error.starts_with("a row has NULL"), "{error}");
+}
+
+/// Amounts as programs write them where the comma separates the places.
+#[tokio::test]
+async fn decimal_commas_become_numbers() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = open(&dir).await;
+    let dialect = SqliteDriver.dialect();
+    let path = dir.path().join("prices.csv");
+    let text = "id;price;note\n1;1,5;1,5\n2;-3;x\n3;1\u{a0}234,25;\n";
+    std::fs::write(&path, text).unwrap();
+    let shown = csv_import::preview(&path, None, Encoding::Windows1250).unwrap();
+    assert_eq!(shown.format.decimal_comma, Some(true));
+    let options = GuessOptions {
+        format: shown.format.clone(),
+        columns: 3,
+        empty_as_null: true,
+        null_text: String::new(),
+    };
+    let guessed = table_guess::guess(&path, dialect, &options).unwrap();
+    let design = TableDesign {
+        name: "prices".into(),
+        columns: guessed.columns,
+        ..TableDesign::default()
+    };
+    let plan = CsvImport {
+        format: shown.format,
+        database: "main".into(),
+        table: "prices".into(),
+        columns: ["id", "price", "note"].map(|n| Some(n.into())).to_vec(),
+        empty_as_null: true,
+        null_text: String::new(),
+        mode: InsertMode::Insert,
+        stop_on_error: true,
+        create: dialect.table_statements("main", None, &design),
+    };
+    csv_import::run_file(
+        c.as_mut(),
+        dialect,
+        &path,
+        sondasql_core::import::Source::open(&path).unwrap(),
+        &plan,
+        &mut |_| {},
+        &AtomicBool::new(false),
+    )
+    .await
+    .unwrap();
+    let found = rows(c.as_mut(), "SELECT sum(price), min(note) FROM prices").await;
+    assert_eq!(found[0][0].to_text(), "1232.75");
+    assert_eq!(found[0][1].to_text(), "1,5");
 }
 
 #[tokio::test(flavor = "multi_thread")]

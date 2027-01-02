@@ -196,7 +196,9 @@ export function CsvImportDialog() {
     if (!file || !preview) return;
     // The header decides the names the columns are matched by, and another
     // sheet has other columns.
-    reread(file.path, { ...preview.format, ...change }, change.header === undefined && change.sheet === undefined);
+    // Fields split in another way are other numbers.
+    const found = change.header !== undefined ? {} : { decimalComma: null };
+    reread(file.path, { ...preview.format, ...found, ...change }, change.header === undefined && change.sheet === undefined);
   };
 
   // Columns found once the table's columns arrive after the file.
@@ -371,6 +373,13 @@ export function CsvImportDialog() {
                 <label className="flex h-8 items-center gap-2 text-sm">
                   <Checkbox checked={format.header} onCheckedChange={(v) => changeFormat({ header: v === true })} />
                   {t("csv.header")}
+                </label>
+                <label className="flex h-8 items-center gap-2 text-sm" title={t("csv.decimal_comma_hint")}>
+                  <Checkbox
+                    checked={format.decimalComma === true}
+                    onCheckedChange={(v) => changeFormat({ decimalComma: v === true })}
+                  />
+                  {t("csv.decimal_comma")}
                 </label>
               </div>
             )}

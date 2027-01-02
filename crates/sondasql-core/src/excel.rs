@@ -242,6 +242,7 @@ pub(crate) fn preview(
     path: &Path,
     sheet: Option<String>,
     header: bool,
+    decimal_comma: Option<bool>,
 ) -> Result<CsvPreview, String> {
     let mut book = open(path, Arc::default())?;
     let sheets: Vec<_> = book
@@ -270,6 +271,7 @@ pub(crate) fn preview(
     let format = CsvFormat {
         header,
         sheet: Some(sheet),
+        decimal_comma,
         ..CsvFormat::default()
     };
     let size = path.metadata().map_err(|e| e.to_string())?.len();
@@ -429,7 +431,7 @@ mod tests {
         ]);
         let names = ["id", "name", "price", "part", "day", "at", "long"];
         let file = file(&names, rows);
-        let preview = preview(file.path(), None, true).unwrap();
+        let preview = preview(file.path(), None, true, None).unwrap();
         assert_eq!(preview.sheets, ["people"]);
         assert_eq!(preview.format.sheet.as_deref(), Some("people"));
         assert_eq!(preview.header.unwrap(), names);
@@ -526,9 +528,11 @@ mod tests {
         };
         let old = write("old.xls", OLD_FILE);
         assert!(is_workbook(&old).unwrap());
-        assert!(preview(&old, None, true).unwrap_err().contains("(.xls)"));
+        assert!(preview(&old, None, true, None)
+            .unwrap_err()
+            .contains("(.xls)"));
         let broken = write("broken.xlsx", b"PK\x03\x04 and nothing more");
-        assert!(preview(&broken, None, true)
+        assert!(preview(&broken, None, true, None)
             .unwrap_err()
             .starts_with("the Excel file cannot be read"));
         assert!(read(&broken, &[]).is_err());

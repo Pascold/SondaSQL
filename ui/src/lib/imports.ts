@@ -38,6 +38,8 @@ export interface CsvFormat {
   encoding: CsvEncoding;
   /** The sheet read of an Excel file, which has only a header to choose. */
   sheet: string | null;
+  /** Fractions are written as `1,5`; `null` looks for them in the file. */
+  decimalComma: boolean | null;
 }
 
 /** Files with rows for a table, not with SQL. */
