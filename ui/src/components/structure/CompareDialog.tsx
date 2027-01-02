@@ -15,6 +15,7 @@ import { compareApi, type Comparison } from "@/lib/tools";
 import { onWorkerEvent, requestId, type ConnId, type DbObject } from "@/lib/worker";
 import { showError, useApp } from "@/stores/app";
 import { connectionOf, useConnections } from "@/stores/connections";
+import { useDriver } from "@/stores/drivers";
 import { useTabs } from "@/stores/tabs";
 
 /** The structure of a table, or `null` when it cannot be read. */
@@ -80,6 +81,7 @@ export function CompareDialog() {
   const targets = list.filter((c) => c.session.driver === driver);
 
   const [conn, setConn] = useState<ConnId | null>(null);
+  const end = useDriver(conn ?? undefined)?.statementEnd ?? ";";
   const [database, setDatabase] = useState("");
   const [table, setTable] = useState("");
   const [tables, setTables] = useState<string[]>([]);
@@ -142,7 +144,7 @@ export function CompareDialog() {
     }
   };
 
-  const script = result ? result.statements.map((s) => (s.startsWith("-- ") ? `\n${s}` : `${s};`)).join("\n").trim() : "";
+  const script = result ? result.statements.map((s) => (s.startsWith("-- ") ? `\n${s}` : `${s}${end}`)).join("\n").trim() : "";
   const openInQuery = () => {
     if (conn === null) return;
     useTabs.getState().openQuery(conn, database, `${script}\n`);

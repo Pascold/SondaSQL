@@ -11,6 +11,7 @@ import { resultsApi } from "@/lib/results";
 import { execute } from "@/lib/tools";
 import { cn } from "@/lib/utils";
 import { connectionOf, useConnections } from "@/stores/connections";
+import { useDriver } from "@/stores/drivers";
 import { isDirty, useDesigner, type DesignerSection } from "@/stores/designer";
 import { useTabs } from "@/stores/tabs";
 
@@ -24,10 +25,29 @@ export interface Choices {
   /** Engines, character sets and unsigned numbers (MariaDB, MySQL). */
   tableOptions: boolean;
   comments: boolean;
+  /** What a column that counts by itself is called. */
+  counter: string;
+  indexKinds: DesignChoices["indexKinds"];
+  foreignKeyActions: string[];
+  /** The columns of a table that is there can change places. */
+  movesColumns: boolean;
   engines: string[];
   /** Collation → its character set. */
   collations: Map<string, string>;
 }
+
+/** Before the lists came. */
+const NO_CHOICES: Choices = {
+  types: [],
+  tableOptions: false,
+  comments: true,
+  counter: "AUTO_INCREMENT",
+  indexKinds: ["primary", "unique", "index"],
+  foreignKeyActions: ["CASCADE", "SET NULL", "NO ACTION"],
+  movesColumns: true,
+  engines: [],
+  collations: new Map(),
+};
 
 const choicesCache = new Map<number, Promise<Choices>>();
 
@@ -55,6 +75,10 @@ function loadChoices(conn: number, driver: string): Promise<Choices> {
         types: lists.types,
         tableOptions: lists.tableOptions,
         comments: lists.comments,
+        counter: lists.counter,
+        indexKinds: lists.indexKinds,
+        foreignKeyActions: lists.foreignKeyActions,
+        movesColumns: lists.movesColumns,
         engines: engines.filter((e) => (e.support ?? "").toUpperCase() !== "NO").map((e) => e.engine).sort(),
         collations: new Map(collations.map((c): [string, string] => [c.collation, c.charset]).sort()),
       };
@@ -84,7 +108,8 @@ export function TableDesigner({ tab, conn, database, table, onSaved }: Props) {
   const connection = useConnections((s) => connectionOf(s.list, conn));
   const readOnly = connection?.session.read_only ?? false;
   const driver = connection?.session.driver;
-  const [choices, setChoices] = useState<Choices>({ types: [], tableOptions: false, comments: true, engines: [], collations: new Map() });
+  const end = useDriver(conn)?.statementEnd ?? ";";
+  const [choices, setChoices] = useState<Choices>(NO_CHOICES);
 
   useEffect(() => {
     useDesigner.getState().open(tab, conn, database, table);
@@ -208,12 +233,12 @@ export function TableDesigner({ tab, conn, database, table, onSaved }: Props) {
 
       <div className="min-h-0 flex-1 overflow-auto">
         {view.section === "columns" && <ColumnsSection tab={tab} draft={draft} original={view.original} choices={choices} readOnly={readOnly} />}
-        {view.section === "indexes" && <IndexesSection tab={tab} draft={draft} readOnly={readOnly} />}
+        {view.section === "indexes" && <IndexesSection tab={tab} draft={draft} kinds={choices.indexKinds} readOnly={readOnly} />}
         {view.section === "foreignKeys" && (
-          <ForeignKeysSection tab={tab} draft={draft} conn={conn} database={database} readOnly={readOnly} />
+          <ForeignKeysSection tab={tab} draft={draft} actions={choices.foreignKeyActions} conn={conn} database={database} readOnly={readOnly} />
         )}
         {view.section === "options" && <OptionsSection tab={tab} draft={draft} choices={choices} readOnly={readOnly} />}
-        {view.section === "sql" && <SqlSection createStatement={view.createStatement} pending={dirty ? (view.plan?.statements ?? []) : []} />}
+        {view.section === "sql" && <SqlSection createStatement={view.createStatement} pending={dirty ? (view.plan?.statements ?? []) : []} end={end} />}
       </div>
 
       <Dialog open={view.confirming !== null} onOpenChange={(open) => !open && !view.saving && store.cancelSave(tab)}>
@@ -223,7 +248,7 @@ export function TableDesigner({ tab, conn, database, table, onSaved }: Props) {
             <DialogDescription>{t("design.confirm_text")}</DialogDescription>
           </DialogHeader>
           <div className="h-80 overflow-hidden rounded-md border">
-            <SqlViewer text={(view.confirming ?? []).map((s) => `${s};`).join("\n\n")} />
+            <SqlViewer text={(view.confirming ?? []).map((s) => `${s}${end}`).join("\n\n")} />
           </div>
           <div className="flex justify-end gap-2">
             <Button variant="outline" onClick={() => store.cancelSave(tab)} disabled={view.saving}>
@@ -247,7 +272,7 @@ export function TableDesigner({ tab, conn, database, table, onSaved }: Props) {
   );
 }
 
-function SqlSection({ createStatement, pending }: { createStatement: string; pending: string[] }) {
+function SqlSection({ createStatement, pending, end }: { createStatement: string; pending: string[]; end: string }) {
   const { t } = useI18n();
   return (
     <div className="flex h-full flex-col">
@@ -255,7 +280,7 @@ function SqlSection({ createStatement, pending }: { createStatement: string; pen
         <div className="flex h-2/5 min-h-32 shrink-0 flex-col border-b">
           <p className="shrink-0 px-3 py-1 text-xs font-medium">{t("design.pending")}</p>
           <div className="min-h-0 flex-1">
-            <SqlViewer text={pending.map((s) => `${s};`).join("\n\n")} />
+            <SqlViewer text={pending.map((s) => `${s}${end}`).join("\n\n")} />
           </div>
         </div>
       )}

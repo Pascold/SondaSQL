@@ -44,6 +44,10 @@ export function ObjectEditor({ tab, conn, database, kind, name, table, onSaved, 
   const view = useObjectEditor((s) => s.views[tab]);
   const connection = useConnections((s) => connectionOf(s.list, conn));
   const readOnly = connection?.session.read_only ?? false;
+  const driver = useDriver(conn);
+  const end = driver?.statementEnd ?? ";";
+  // A trigger of SQL Server runs once, however many rows change.
+  const bodyLabel = t(kind === "trigger" && driver?.id === "mssql" ? "objects.body_trigger_once" : `objects.body_${kind}`);
 
   useEffect(() => {
     useObjectEditor.getState().open(tab, conn, database, kind, name, table);
@@ -187,7 +191,7 @@ export function ObjectEditor({ tab, conn, database, kind, name, table, onSaved, 
               <Fields tab={tab} kind={kind} draft={draft} conn={conn} database={database} disabled={disabled} edit={edit} />
             </div>
             <p className="shrink-0 border-b bg-sidebar px-3 py-1 text-[11px] font-medium text-muted-foreground">
-              {t(`objects.body_${kind}`)}
+              {bodyLabel}
             </p>
             <div className="min-h-0 flex-1">
               <SqlEditor
@@ -198,7 +202,7 @@ export function ObjectEditor({ tab, conn, database, kind, name, table, onSaved, 
                 onCancel={() => false}
                 complete={complete}
                 errorMark={null}
-                placeholder={t(`objects.body_${kind}`)}
+                placeholder={bodyLabel}
                 phrases={phrases}
               />
             </div>
@@ -206,7 +210,7 @@ export function ObjectEditor({ tab, conn, database, kind, name, table, onSaved, 
         )}
         {view.section === "columns" && columns}
         {view.section === "sql" && (
-          <SqlSection createStatement={view.createStatement} pending={dirty ? (view.plan?.statements ?? []) : []} />
+          <SqlSection createStatement={view.createStatement} pending={dirty ? (view.plan?.statements ?? []) : []} end={end} />
         )}
       </div>
 
@@ -223,7 +227,7 @@ export function ObjectEditor({ tab, conn, database, kind, name, table, onSaved, 
             </DialogDescription>
           </DialogHeader>
           <div className="h-80 overflow-hidden rounded-md border">
-            <SqlViewer text={(view.confirming?.statements ?? []).map((s) => `${s};`).join("\n\n")} />
+            <SqlViewer text={(view.confirming?.statements ?? []).map((s) => `${s}${end}`).join("\n\n")} />
           </div>
           <div className="flex justify-end gap-2">
             <Button variant="outline" onClick={() => store.cancelSave(tab)} disabled={view.saving}>
@@ -258,9 +262,9 @@ function Fields(props: {
 }) {
   const { tab, kind, draft, conn, database, disabled, edit } = props;
   const { t } = useI18n();
-  // MariaDB and MySQL have the most fields; PostgreSQL and SQLite their own.
+  // MariaDB and MySQL have the most fields; the other databases their own.
   const flavor = useDriver(conn)?.id ?? "mysql";
-  if (flavor === "postgres" || flavor === "sqlite") {
+  if (flavor === "postgres" || flavor === "sqlite" || flavor === "mssql") {
     return <OtherFields {...props} flavor={flavor} />;
   }
   const definer = (
@@ -417,9 +421,10 @@ function Fields(props: {
   );
 }
 
-/** The fields of PostgreSQL and SQLite. PostgreSQL routines keep the
+/** The fields of PostgreSQL, SQLite and SQL Server. PostgreSQL routines keep the
  *  attributes without a field of their own (`STRICT`, `COST`, `SET …`)
- *  in the definer field, shown as Options. */
+ *  in the definer field, shown as Options; so do all objects of SQL Server
+ *  (`WITH SCHEMABINDING`). */
 function OtherFields(props: {
   tab: string;
   kind: ObjectKind;
@@ -428,10 +433,26 @@ function OtherFields(props: {
   database: string;
   disabled: boolean;
   edit: (change: Partial<ObjectDesign>) => void;
-  flavor: "postgres" | "sqlite";
+  flavor: "postgres" | "sqlite" | "mssql";
 }) {
   const { tab, kind, draft, conn, database, disabled, edit, flavor } = props;
   const { t } = useI18n();
+  const mssql = flavor === "mssql";
+  const options = (
+    <Field label={t("objects.options")}>
+      <Input
+        className="h-7 w-72 font-mono text-xs"
+        value={draft.definer}
+        disabled={disabled}
+        placeholder={mssql ? "WITH SCHEMABINDING" : "STRICT COST 100"}
+        spellCheck={false}
+        onChange={(e) => edit({ definer: e.target.value })}
+      />
+    </Field>
+  );
+  if (kind === "view" && mssql) {
+    return <div className="flex flex-wrap items-end gap-x-5 gap-y-2 px-3 py-2.5">{options}</div>;
+  }
   if (kind === "view") {
     return (
       <div className="flex flex-wrap items-end gap-x-5 gap-y-2 px-3 py-2.5">
@@ -460,12 +481,12 @@ function OtherFields(props: {
     );
   }
   if (kind === "trigger") {
-    return <TriggerFields draft={draft} conn={conn} database={database} disabled={disabled} edit={edit} definer={null} free />;
+    return <TriggerFields draft={draft} conn={conn} database={database} disabled={disabled} edit={edit} definer={mssql ? options : null} free={mssql ? "mssql" : "sql"} />;
   }
   if (kind !== "procedure" && kind !== "function") return null;
   return (
     <div className="flex max-h-72 flex-col overflow-auto">
-      <ParametersGrid tab={tab} kind={kind} draft={draft} conn={conn} database={database} disabled={disabled} edit={edit} postgres />
+      <ParametersGrid tab={tab} kind={kind} draft={draft} conn={conn} database={database} disabled={disabled} edit={edit} modes={mssql ? (kind === "function" ? ["IN", "READONLY"] : ["IN", "OUTPUT", "READONLY"]) : ["IN", "OUT", "INOUT", "VARIADIC"]} type={mssql ? "int" : "integer"} />
       <div className="flex flex-wrap items-end gap-x-5 gap-y-2 border-t px-3 py-2.5">
         {kind === "function" && (
           <Field label={t("objects.returns")}>
@@ -479,44 +500,39 @@ function OtherFields(props: {
             />
           </Field>
         )}
-        <Field label={t("objects.language")}>
-          <Input
-            className="h-7 w-32 font-mono text-xs"
-            value={draft.language}
-            disabled={disabled}
-            list={`${tab}-languages`}
-            spellCheck={false}
-            onChange={(e) => edit({ language: e.target.value })}
-          />
-          <datalist id={`${tab}-languages`}>
-            {["plpgsql", "sql"].map((name) => (
-              <option key={name} value={name} />
-            ))}
-          </datalist>
-        </Field>
-        {kind === "function" && (
-          <Field label={t("objects.volatility")}>
-            <Choose
-              value={draft.dataAccess}
-              values={["VOLATILE", "STABLE", "IMMUTABLE"]}
-              disabled={disabled}
-              onChange={(dataAccess) => edit({ dataAccess, deterministic: dataAccess === "IMMUTABLE" })}
-            />
-          </Field>
+        {!mssql && (
+          <>
+            <Field label={t("objects.language")}>
+              <Input
+                className="h-7 w-32 font-mono text-xs"
+                value={draft.language}
+                disabled={disabled}
+                list={`${tab}-languages`}
+                spellCheck={false}
+                onChange={(e) => edit({ language: e.target.value })}
+              />
+              <datalist id={`${tab}-languages`}>
+                {["plpgsql", "sql"].map((name) => (
+                  <option key={name} value={name} />
+                ))}
+              </datalist>
+            </Field>
+            {kind === "function" && (
+              <Field label={t("objects.volatility")}>
+                <Choose
+                  value={draft.dataAccess}
+                  values={["VOLATILE", "STABLE", "IMMUTABLE"]}
+                  disabled={disabled}
+                  onChange={(dataAccess) => edit({ dataAccess, deterministic: dataAccess === "IMMUTABLE" })}
+                />
+              </Field>
+            )}
+            <Field label={t("objects.security")}>
+              <Choose value={draft.security} values={["DEFINER", "INVOKER"]} disabled={disabled} onChange={(security) => edit({ security })} />
+            </Field>
+          </>
         )}
-        <Field label={t("objects.security")}>
-          <Choose value={draft.security} values={["DEFINER", "INVOKER"]} disabled={disabled} onChange={(security) => edit({ security })} />
-        </Field>
-        <Field label={t("objects.options")}>
-          <Input
-            className="h-7 w-72 font-mono text-xs"
-            value={draft.definer}
-            disabled={disabled}
-            placeholder="STRICT COST 100"
-            spellCheck={false}
-            onChange={(e) => edit({ definer: e.target.value })}
-          />
-        </Field>
+        {options}
       </div>
     </div>
   );
@@ -531,7 +547,7 @@ function TriggerFields(props: {
   definer: ReactNode;
   /** The event as text (`UPDATE OF a, b`, `INSERT OR UPDATE`), and
    *  `INSTEAD OF` as a time. */
-  free?: boolean;
+  free?: "sql" | "mssql";
 }) {
   const { draft, conn, database, disabled, edit, definer, free } = props;
   const { t } = useI18n();
@@ -552,7 +568,7 @@ function TriggerFields(props: {
       <Field label={t("objects.timing")}>
         <Choose
           value={draft.timing}
-          values={free ? ["BEFORE", "AFTER", "INSTEAD OF"] : ["BEFORE", "AFTER"]}
+          values={free === "mssql" ? ["AFTER", "INSTEAD OF"] : free ? ["BEFORE", "AFTER", "INSTEAD OF"] : ["BEFORE", "AFTER"]}
           disabled={disabled}
           required
           onChange={(timing) => edit({ timing })}
@@ -578,7 +594,7 @@ function TriggerFields(props: {
           />
         )}
         <datalist id="trigger-events">
-          {["INSERT", "UPDATE", "DELETE", "INSERT OR UPDATE", "UPDATE OF"].map((e) => (
+          {["INSERT", "UPDATE", "DELETE", ...(free === "mssql" ? ["INSERT, UPDATE", "INSERT, UPDATE, DELETE"] : ["INSERT OR UPDATE", "UPDATE OF"])].map((e) => (
             <option key={e} value={e} />
           ))}
         </datalist>
@@ -613,10 +629,12 @@ function ParametersGrid(props: {
   database: string;
   disabled: boolean;
   edit: (change: Partial<ObjectDesign>) => void;
-  /** PostgreSQL: functions have modes too, and VARIADIC. */
-  postgres?: boolean;
+  /** The modes of a parameter, where functions have them too. */
+  modes?: string[];
+  /** The type of a new parameter. */
+  type?: string;
 }) {
-  const { tab, kind, draft, conn, disabled, edit, postgres } = props;
+  const { tab, kind, draft, conn, disabled, edit, modes, type = "int" } = props;
   const { t } = useI18n();
   const driver = useConnections((s) => connectionOf(s.list, conn)?.session.driver);
   const [typeList, setTypeList] = useState<string[]>([]);
@@ -631,7 +649,7 @@ function ParametersGrid(props: {
     found.then(setTypeList, () => {});
   }, [driver]);
 
-  const procedure = kind === "procedure" || !!postgres;
+  const procedure = kind === "procedure" || !!modes;
   const list = draft.parameters;
   const set = (parameters: Parameter[]) => edit({ parameters });
   const change = (k: number, part: Partial<Parameter>) => set(list.map((p, i) => (i === k ? { ...p, ...part } : p)));
@@ -661,7 +679,7 @@ function ParametersGrid(props: {
           className="h-6 gap-1 text-xs"
           disabled={disabled}
           onClick={() => {
-            set([...list, { mode: procedure ? "IN" : "", name: `p${list.length + 1}`, dataType: postgres ? "integer" : "int" }]);
+            set([...list, { mode: procedure ? "IN" : "", name: `p${list.length + 1}`, dataType: type }]);
             setSelected(list.length);
           }}
         >
@@ -716,7 +734,7 @@ function ParametersGrid(props: {
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
-                        {(postgres ? ["IN", "OUT", "INOUT", "VARIADIC"] : ["IN", "OUT", "INOUT"]).map((mode) => (
+                        {(modes ?? ["IN", "OUT", "INOUT"]).map((mode) => (
                           <SelectItem key={mode} value={mode} className="text-xs">
                             {mode}
                           </SelectItem>
@@ -802,7 +820,7 @@ function Choose(props: {
   );
 }
 
-function SqlSection({ createStatement, pending }: { createStatement: string; pending: string[] }) {
+function SqlSection({ createStatement, pending, end }: { createStatement: string; pending: string[]; end: string }) {
   const { t } = useI18n();
   return (
     <div className="flex h-full flex-col">
@@ -810,7 +828,7 @@ function SqlSection({ createStatement, pending }: { createStatement: string; pen
         <div className="flex h-2/5 min-h-32 shrink-0 flex-col border-b">
           <p className="shrink-0 px-3 py-1 text-xs font-medium">{t("design.pending")}</p>
           <div className="min-h-0 flex-1">
-            <SqlViewer text={pending.map((s) => `${s};`).join("\n\n")} />
+            <SqlViewer text={pending.map((s) => `${s}${end}`).join("\n\n")} />
           </div>
         </div>
       )}

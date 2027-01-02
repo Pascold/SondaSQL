@@ -11,7 +11,6 @@ import { connectionOf, useConnections, type DatabaseNode } from "@/stores/connec
 import { useDesigner } from "@/stores/designer";
 import { loadStructure } from "@/stores/tools";
 
-const KINDS: IndexKind[] = ["primary", "unique", "index", "fulltext", "spatial"];
 const KIND_LABELS: Record<IndexKind, string> = {
   primary: "PRIMARY KEY",
   unique: "UNIQUE",
@@ -19,8 +18,6 @@ const KIND_LABELS: Record<IndexKind, string> = {
   fulltext: "FULLTEXT",
   spatial: "SPATIAL",
 };
-/** `""` is the server's default (RESTRICT). */
-const ACTIONS = ["", "RESTRICT", "CASCADE", "SET NULL", "NO ACTION"];
 const DEFAULT_ACTION = "\u0000default";
 
 const field = "h-7 text-xs";
@@ -86,7 +83,7 @@ function Empty({ text }: { text: string }) {
 }
 
 /** The indexes of the table: kind, name and columns in order. */
-export function IndexesSection({ tab, draft, readOnly }: { tab: string; draft: TableDesign; readOnly: boolean }) {
+export function IndexesSection({ tab, draft, kinds, readOnly }: { tab: string; draft: TableDesign; kinds: IndexKind[]; readOnly: boolean }) {
   const { t } = useI18n();
   const edit = (change: (d: TableDesign) => TableDesign) => useDesigner.getState().edit(tab, change);
   const columns = draft.columns.map((c) => c.name).filter(Boolean);
@@ -125,7 +122,7 @@ export function IndexesSection({ tab, draft, readOnly }: { tab: string; draft: T
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                {KINDS.filter((kind) => kind !== "primary" || index.kind === "primary" || !draft.indexes.some((i) => i.kind === "primary")).map((kind) => (
+                {(kinds.includes(index.kind) ? kinds : [...kinds, index.kind]).filter((kind) => kind !== "primary" || index.kind === "primary" || !draft.indexes.some((i) => i.kind === "primary")).map((kind) => (
                   <SelectItem key={kind} value={kind} className="text-xs">
                     {KIND_LABELS[kind]}
                   </SelectItem>
@@ -209,7 +206,7 @@ function useRefColumns(conn: number, database: string, table: string): string[] 
 
 /** The foreign keys of the table: columns, the table and columns they
  *  refer to, and what happens on delete and update. */
-export function ForeignKeysSection(props: { tab: string; draft: TableDesign; conn: number; database: string; readOnly: boolean }) {
+export function ForeignKeysSection(props: { tab: string; draft: TableDesign; actions: string[]; conn: number; database: string; readOnly: boolean }) {
   const { tab, draft, conn, database, readOnly } = props;
   const { t } = useI18n();
   const edit = (change: (d: TableDesign) => TableDesign) => useDesigner.getState().edit(tab, change);
@@ -274,6 +271,7 @@ export function ForeignKeysSection(props: { tab: string; draft: TableDesign; con
             key={key.uid}
             value={key}
             columns={draft.columns.map((c) => c.name).filter(Boolean)}
+            actions={props.actions}
             tables={tables}
             sources={sources}
             conn={conn}
@@ -302,6 +300,7 @@ const refValue = (refDatabase: string, table: string) => `${refDatabase}\u0001${
 function ForeignKeyRow(props: {
   value: ForeignKeyDesign;
   columns: string[];
+  actions: string[];
   tables: RefTable[];
   sources: DatabaseNode[];
   conn: number;
@@ -333,7 +332,8 @@ function ForeignKeyRow(props: {
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
-        {ACTIONS.map((a) => (
+        {/* `""` is the server's default. */}
+        {["", ...props.actions].map((a) => (
           <SelectItem key={a || "default"} value={a || DEFAULT_ACTION} className="text-xs">
             {a || t("design.action_default")}
           </SelectItem>

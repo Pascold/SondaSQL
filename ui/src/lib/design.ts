@@ -94,6 +94,12 @@ export interface DesignChoices {
   tableOptions: boolean;
   /** Columns and tables keep a comment. */
   comments: boolean;
+  /** What a column that counts by itself is called. */
+  counter: string;
+  indexKinds: IndexKind[];
+  foreignKeyActions: string[];
+  /** The columns of a table that is there can change places. */
+  movesColumns: boolean;
 }
 
 export const designApi = {

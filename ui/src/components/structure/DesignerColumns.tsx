@@ -122,20 +122,24 @@ export function ColumnsSection({ tab, draft, original, choices, readOnly }: Prop
             <Trash2 className="size-3.5" />
             {t("design.remove")}
           </Button>
-          <div className="mx-1 h-4 w-px bg-border" />
-          <Button size="sm" variant="ghost" className="h-7" title={t("design.move_up")} onClick={() => move(-1)} disabled={at <= 0}>
-            <ArrowUp className="size-3.5" />
-          </Button>
-          <Button
-            size="sm"
-            variant="ghost"
-            className="h-7"
-            title={t("design.move_down")}
-            onClick={() => move(1)}
-            disabled={at < 0 || at >= draft.columns.length - 1}
-          >
-            <ArrowDown className="size-3.5" />
-          </Button>
+          {(choices.movesColumns || original === null) && (
+            <>
+              <div className="mx-1 h-4 w-px bg-border" />
+              <Button size="sm" variant="ghost" className="h-7" title={t("design.move_up")} onClick={() => move(-1)} disabled={at <= 0}>
+                <ArrowUp className="size-3.5" />
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                className="h-7"
+                title={t("design.move_down")}
+                onClick={() => move(1)}
+                disabled={at < 0 || at >= draft.columns.length - 1}
+              >
+                <ArrowDown className="size-3.5" />
+              </Button>
+            </>
+          )}
           <div className="mx-1 h-4 w-px bg-border" />
           <Button size="sm" variant="ghost" className="h-7 gap-1.5" onClick={togglePrimary} disabled={at < 0}>
             <KeyRound className="size-3.5" />
@@ -168,8 +172,8 @@ export function ColumnsSection({ tab, draft, original, choices, readOnly }: Prop
             <th className="w-12 border-b px-1 py-1 text-center font-medium" title={t("design.col_null_hint")}>
               NULL
             </th>
-            <th className="w-10 border-b px-1 py-1 text-center font-medium" title="AUTO_INCREMENT">
-              AI
+            <th className="w-10 border-b px-1 py-1 text-center font-medium" title={choices.counter}>
+              {choices.counter === "IDENTITY" ? "ID" : "AI"}
             </th>
             <th className="min-w-56 border-b px-1 py-1 font-medium">{t("design.col_default")}</th>
             <th className="w-44 border-b px-1 py-1 font-medium">{t("design.col_collation")}</th>
