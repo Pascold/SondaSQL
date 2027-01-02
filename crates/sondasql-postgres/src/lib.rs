@@ -6,7 +6,6 @@
 
 mod design;
 mod dump;
-mod namespace;
 mod objects;
 mod sql;
 mod tls;
@@ -19,6 +18,7 @@ use std::time::Duration;
 
 use futures_util::{pin_mut, TryStreamExt};
 use sondasql_core::diagram::TableParts;
+use sondasql_core::namespace;
 use sondasql_core::{
     BoxFuture, Column, ColumnInfo, ColumnSource, ConnectParams, Connection, DbObject, Driver,
     DumpExtras, Error, ForeignKeyInfo, IndexInfo, ObjectKind, Page, PageQuery, Product,
@@ -27,7 +27,7 @@ use sondasql_core::{
 use tokio_postgres::types::Type;
 use tokio_postgres::{Client, SimpleQueryMessage};
 
-pub use namespace::{join as namespace, split as split_namespace};
+pub use sondasql_core::namespace::{join as namespace, split as split_namespace};
 pub use sql::PostgresDialect;
 
 /// How long connecting may take before it is given up.

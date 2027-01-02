@@ -27,6 +27,7 @@ pub mod i18n;
 pub mod import;
 pub mod log;
 pub mod maintenance;
+pub mod namespace;
 pub mod objects;
 pub mod paths;
 pub mod private;

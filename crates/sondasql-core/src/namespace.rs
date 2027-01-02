@@ -1,6 +1,7 @@
 //! Namespaces: a schema of a database written as `database.schema`, where
 //! SondaSQL asks for a database. A part with a dot or a double quote is
-//! written in double quotes, as PostgreSQL writes names.
+//! written in double quotes. The drivers of databases with schemas use them
+//! (PostgreSQL and SQL Server).
 
 fn part(name: &str) -> String {
     if name.is_empty() || name.contains(['.', '"']) {
@@ -8,6 +9,11 @@ fn part(name: &str) -> String {
     } else {
         name.to_owned()
     }
+}
+
+/// A database alone.
+pub fn whole(database: &str) -> String {
+    part(database)
 }
 
 /// `database.schema`.
