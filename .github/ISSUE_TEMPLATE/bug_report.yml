@@ -52,6 +52,7 @@ body:
         - MariaDB
         - MySQL
         - PostgreSQL
+        - SQL Server
         - SQLite
         - Not database specific
     validations:
@@ -60,7 +61,7 @@ body:
     id: database-version
     attributes:
       label: Database version
-      description: Output of `SELECT VERSION();` (SQLite is built in).
+      description: Output of `SELECT VERSION();`, in SQL Server `SELECT @@VERSION;` (SQLite is built in).
       placeholder: "11.4.4-MariaDB"
   - type: textarea
     id: output

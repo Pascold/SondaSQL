@@ -7,6 +7,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Microsoft SQL Server** 2019, 2022 and 2025: data, query tabs, table
+  designer, editors for views, procedures, functions and triggers, users
+  and permissions, export, import, copying and comparing of tables,
+  diagrams and the rest, as for the other databases.
+- **Connections to SQL Server** by port or by instance (`HOST\INSTANCE`),
+  with a SQL Server login. Encryption is off, required or strict (TDS 8.0).
+  The certificate is checked unless **Trust the server certificate** is
+  on, and when it is refused, the message says what to change. Sessions of
+  SQL Server come over from HeidiSQL too.
+- **Batches of T-SQL:** `GO` and `GO 5` split a script in query tabs and
+  in imported files, but not inside texts and comments. `PRINT` lines and
+  warnings are shown, and the line of an error counts from the start of
+  the editor. `USE`, `#temp` tables and transactions last from one run to
+  the next. T-SQL has its own colors, completion, formatting and graphical
+  plans.
+- **Cancel in SQL Server** stops the query over the same connection, so it
+  needs no right to `KILL`, and the connection stays open.
+- **The types of SQL Server**, with `decimal` and `money` to the last
+  digit, `sql_variant`, `hierarchyid`, `geography` and `geometry`, and
+  `json` and `vector` of 2025. Identity and computed columns and
+  `rowversion` are read-only, and rows of tables with triggers are saved
+  too.
+- **Structure of SQL Server tables:** SondaSQL writes the `CREATE TABLE`
+  that the server does not have, with `INCLUDE` columns, filters, checks
+  and the names of defaults. Exports make tables, rows with
+  `IDENTITY_INSERT`, foreign keys and modules in an order that runs, with
+  `GO` between the batches.
+
+### Changed
+
+- curve25519-dalek 4.1.4, which comes with the MariaDB and MySQL library,
+  fixes RUSTSEC-2026-0620. The builds of SondaSQL were not affected.
+
 ## [0.5.2] - 2027-01-02
 
 The rows of two tables are compared, a CSV or Excel file becomes a new

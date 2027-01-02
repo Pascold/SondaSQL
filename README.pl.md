@@ -4,7 +4,7 @@
 
 # SondaSQL
 
-**Lekki, szybki klient baz danych MariaDB, MySQL, PostgreSQL i SQLite.**
+**Lekki, szybki klient baz danych MariaDB, MySQL, PostgreSQL, SQL Server i SQLite.**
 
 [English](README.md) | Polski
 
@@ -47,19 +47,21 @@ oglądasz jej dane albo piszesz SQL i go uruchamiasz.
   SSH (ssh-agent, agent OpenSSH w Windows, Pageant). Pierwsze połączenie
   pokazuje odcisk klucza serwera do zatwierdzenia; serwer, który później
   pokaże inny klucz, zostanie odrzucony.
-- **PostgreSQL i SQLite** obok MariaDB i MySQL. PostgreSQL pokazuje bazy
-  serwera razem z ich schematami, w jednej sesji; SQLite otwiera plik bazy
-  albo tworzy nowy. Menu pokazują tylko to, co dana baza ma (SQLite nie ma
-  menedżera użytkowników, PostgreSQL zdarzeń), a edytor koloruje, dzieli i
-  formatuje SQL każdej bazy, np. treści `$$` funkcji PostgreSQL.
-- **Drzewo obiektów**: serwer, bazy (w PostgreSQL także schematy), tabele,
+- **PostgreSQL, Microsoft SQL Server i SQLite** obok MariaDB i MySQL.
+  PostgreSQL i SQL Server pokazują bazy serwera razem z ich schematami, w
+  jednej sesji; SQLite otwiera plik bazy albo tworzy nowy. Menu pokazują
+  tylko to, co dana baza ma (SQLite nie ma menedżera użytkowników,
+  PostgreSQL i SQL Server zdarzeń), a edytor koloruje, dzieli i formatuje
+  SQL każdej bazy, np. treści `$$` funkcji PostgreSQL i batche między
+  liniami `GO` w SQL Serverze.
+- **Drzewo obiektów**: serwer, bazy (w PostgreSQL i SQL Serverze także schematy), tabele,
   widoki, procedury, funkcje, wyzwalacze i zdarzenia, a w PostgreSQL
   także sekwencje, typy i rozszerzenia, wczytywane przy otwarciu węzła.
   Funkcje PostgreSQL pokazują typy swoich argumentów, więc każde
   przeciążenie jest osobnym węzłem.
   **F5** odświeża zaznaczony węzeł. Można mieć otwartych kilka połączeń
   naraz, każde z ikoną swojego typu bazy. Po połączeniu widać serwer i jego
-  wersję (MariaDB, MySQL, PostgreSQL albo SQLite). Kliknięcie pokazuje węzeł w karcie
+  wersję (MariaDB, MySQL, PostgreSQL, SQL Server albo SQLite). Kliknięcie pokazuje węzeł w karcie
   podglądu, którą zastąpi następne kliknięcie; dwuklik ją zostawia.
 - **Karta Dane**: przeglądaj tabelę albo widok strona po stronie (domyślnie
   1000 wierszy, do zmiany w ustawieniach) w kolejności klucza głównego,
@@ -264,7 +266,7 @@ oglądasz jej dane albo piszesz SQL i go uruchamiasz.
 | MySQL | 8.0, 8.4, 9 | Obsługiwana |
 | PostgreSQL | 13–19, z PostGIS, pgvector i TimescaleDB | Obsługiwana |
 | SQLite | 3 (wbudowana) | Obsługiwana |
-| MS SQL Server | — | Planowana |
+| Microsoft SQL Server | 2019, 2022, 2025 | Obsługiwana |
 | Firebird / InterBase | — | Planowana |
 
 SondaSQL rozróżnia MariaDB i MySQL po wersji serwera i używa właściwych
@@ -280,6 +282,16 @@ SondaSQL. Ponieważ SQLite zmienia w tabeli niewiele na miejscu, projektant
 przy innych zmianach przebudowuje tabelę w jednej transakcji, zachowując
 jej wiersze.
 
+Z SQL Serverem łączysz się loginem SQL Server; logowania Windows i
+Microsoft Entra jeszcze nie ma. Sesja podaje port albo instancję
+(`HOST\INSTANCJA`, którą znajduje SQL Server Browser) i szyfruje połączenie
+przez TLS, także w trybie Strict z SQL Server 2022 i nowszych. SQL Server
+2016 i 2017 powinny działać, bo polecenia są dobierane do wersji serwera,
+ale nie są testowane. SQL Server nie ma polecenia, które pokazuje, jak
+powstała tabela, więc `CREATE TABLE` pisze sam SondaSQL. Nie ma w nim
+partycji, grup plików ani indeksów pełnotekstowych, JSON i wektorowych, a
+zaszyfrowane moduły i kod CLR nie trafiają do eksportu, który o tym mówi.
+
 ## Wymagania
 
 - Windows 10 lub nowszy z Microsoft Edge WebView2 Runtime (jest częścią
@@ -287,7 +299,7 @@ jej wiersze.
 - macOS 10.15 lub nowszy, na Apple Silicon albo Intelu.
 - Linux z WebKitGTK 4.1 (`libwebkit2gtk-4.1-0` na Debianie i Ubuntu,
   `webkit2gtk4.1` na Fedorze).
-- Serwer MariaDB, MySQL albo PostgreSQL dostępny przez sieć, albo plik
+- Serwer MariaDB, MySQL, PostgreSQL albo SQL Server dostępny przez sieć, albo plik
   bazy SQLite (SQLite jest wbudowane).
 
 ## Instalacja
@@ -454,7 +466,9 @@ nasłuchuje w sieci (`bind-address`) i czy zapora nie blokuje portu.
 **„invalid peer certificate”** — opcja **Sprawdzaj certyfikat serwera** jest
 włączona, ale serwer używa certyfikatu samopodpisanego, jak większość
 serwerów testowych. Wyłącz tę opcję, żeby zachować szyfrowanie bez
-sprawdzania, albo daj serwerowi certyfikat od zaufanego urzędu.
+sprawdzania, albo daj serwerowi certyfikat od zaufanego urzędu. SQL Server
+sam tworzy taki certyfikat, gdy nie ma innego: **Ufaj certyfikatowi
+serwera** na stronie TLS zachowuje szyfrowanie bez sprawdzania.
 
 **Linux: hasło się nie zapisuje** — SondaSQL trzyma hasła w Secret Service
 (GNOME Keyring, KWallet). Upewnij się, że działa i jest odblokowany. Bez
@@ -467,7 +481,8 @@ zapytania; zapytanie zatrzyma się w najbliższym miejscu, w którym serwer to
 sprawdza, a zapytania po nim zostaną pominięte.
 Jeśli zapytanie nie zatrzyma się w ciągu 5 sekund (serwer ignoruje
 anulowanie albo połączenie czeka na odpowiedź, która nie przychodzi),
-SondaSQL je porzuca i otwiera połączenie na nowo.
+SondaSQL je porzuca i otwiera połączenie na nowo. SQL Server nie potrzebuje
+drugiego połączenia ani prawa do `KILL`: dowiaduje się tym samym.
 
 **Drzewo albo struktura się nie wczytuje** — odczyt baz, tabel, struktury i
 nazw może trwać najwyżej 30 sekund. Potem żądanie kończy się błędem, a
@@ -535,6 +550,7 @@ Workspace ma takie crate'y:
 | `sondasql-core` | Wszystko poza interfejsem: interfejs `Driver`, ustawienia, sesje, hasła, historia, eksport, teksty i worker działający w tle |
 | `sondasql-mysql` | Sterownik MariaDB i MySQL |
 | `sondasql-postgres` | Sterownik PostgreSQL |
+| `sondasql-mssql` | Sterownik Microsoft SQL Server |
 | `sondasql-sqlite` | Sterownik SQLite z wbudowanym SQLite |
 | `sondasql` | Aplikacja desktopowa (`src-tauri/`): cienka warstwa komend [Tauri 2](https://tauri.app) nad `sondasql-core`; jej interfejs jest w `ui/` (React, TypeScript, Tailwind CSS) |
 
@@ -544,7 +560,7 @@ Aplikacja zna tylko `sondasql-core`. Nowa baza to nowy crate
 ## Rozwój
 
 Bazy testowe pochodzą z [DBDock](https://github.com/Pascold/DBDock), który
-uruchamia MariaDB, MySQL i PostgreSQL w Dockerze jednym kliknięciem. Przy
+uruchamia MariaDB, MySQL, PostgreSQL i SQL Server w Dockerze jednym kliknięciem. Przy
 jego domyślnych ustawieniach:
 
 | Baza | Port | Baza danych | Użytkownik / hasło |
@@ -552,12 +568,14 @@ jego domyślnych ustawieniach:
 | MariaDB | 3306 | `testdb` | `tester` / `tester123` |
 | MySQL | 3307 | `testdb` | `tester` / `tester123` |
 | PostgreSQL | 5432 | `testdb` | `tester` / `tester123` |
+| SQL Server | 1433 | `testdb` | `tester` / `tester123` |
 
 Testy jednostkowe działają bez bazy: `npm run build`, potem
 `cargo test --workspace`. Testy integracyjne `sondasql-mysql` potrzebują
 obu działających baz DBDock i uruchamia się je przez
 `cargo test -p sondasql-mysql -- --ignored`, a testy `sondasql-postgres`
-przez `cargo test -p sondasql-postgres -- --ignored`. Testy SQLite nie
+przez `cargo test -p sondasql-postgres -- --ignored`, a `sondasql-mssql`
+przez `cargo test -p sondasql-mssql -- --ignored`. Testy SQLite nie
 potrzebują serwera. Odczytują porty i dane
 logowania z `config.toml` DBDock, więc zmienione ustawienia DBDock też
 działają. Zobacz [CONTRIBUTING.md](CONTRIBUTING.md).
@@ -589,9 +607,9 @@ działają. Zobacz [CONTRIBUTING.md](CONTRIBUTING.md).
 - [x] Diagram relacji
 - [x] Import plików Excela
 - [x] Porównywanie wierszy tabel, nowe tabele z plików CSV i Excel
+- [x] Microsoft SQL Server
 
-Później: MS SQL Server, Firebird / InterBase, MongoDB,
-Redis.
+Później: Firebird / InterBase, MongoDB, Redis.
 
 ## Współtworzenie
 

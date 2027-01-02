@@ -4,7 +4,7 @@
 
 # SondaSQL
 
-**A lightweight, fast database client for MariaDB, MySQL, PostgreSQL and SQLite.**
+**A lightweight, fast database client for MariaDB, MySQL, PostgreSQL, SQL Server and SQLite.**
 
 English | [Polski](README.pl.md)
 
@@ -49,20 +49,23 @@ and run it.
   passphrase) or an SSH agent (ssh-agent, the OpenSSH agent of Windows,
   Pageant). The first connection shows the server's key fingerprint to
   trust; a server that later shows another key is refused.
-- **PostgreSQL and SQLite** next to MariaDB and MySQL. PostgreSQL shows
-  the databases of a server with their schemas, from one session; SQLite
-  opens a database file or makes a new one. Menus offer only what a
-  database has (no user manager for SQLite, no events in PostgreSQL), and
-  the editor colors, splits and formats each database's SQL, such as
-  `$$` bodies of PostgreSQL functions.
-- **Object tree**: server, databases (and schemas in PostgreSQL), tables,
+- **PostgreSQL, Microsoft SQL Server and SQLite** next to MariaDB and
+  MySQL. PostgreSQL and SQL Server show the databases of a server with
+  their schemas, from one session; SQLite opens a database file or makes a
+  new one. Menus offer only what a database has (no user manager for
+  SQLite, no events in PostgreSQL and SQL Server), and the editor colors,
+  splits and formats each database's SQL, such as `$$` bodies of
+  PostgreSQL functions and the batches between the `GO` lines of SQL
+  Server.
+- **Object tree**: server, databases (and schemas in PostgreSQL and SQL
+  Server), tables,
   views, procedures, functions, triggers and events, and in PostgreSQL
   sequences, types and extensions, loaded when a node is opened. PostgreSQL
   functions show the types of their arguments, so each overload is a node
   of its own. **F5**
   refreshes the selected node. Several connections can be open at once,
   each marked with the icon of its database type. The server and its
-  version (MariaDB, MySQL, PostgreSQL or SQLite) are shown on connect. A click shows a node in
+  version (MariaDB, MySQL, PostgreSQL, SQL Server or SQLite) are shown on connect. A click shows a node in
   a preview tab that the next click replaces; a double click keeps it.
 - **Data tab**: browse a table or view page by page (1000 rows by default,
   changeable in the settings) in the order of its primary key, sort by
@@ -75,7 +78,8 @@ and run it.
   statement under the cursor; statements run in the database chosen in the
   tab (the one selected in the tree to start with). Each result opens in
   its own tab, with row count and time; `DELIMITER` works as in the `mysql`
-  client. Errors point to the line and mark it in the editor. A running
+  client, `GO` and `GO 5` as in the tools of SQL Server, whose `PRINT`
+  lines are shown too. Errors point to the line and mark it in the editor. A running
   query can be cancelled. An `UPDATE` or `DELETE` without `WHERE` is asked
   about first (the settings can switch that off).
 - **SQL files**: open a script in a query tab (Ctrl+Shift+O) and save it
@@ -261,7 +265,7 @@ and run it.
 | MySQL | 8.0, 8.4, 9 | Supported |
 | PostgreSQL | 13 to 19, with PostGIS, pgvector and TimescaleDB | Supported |
 | SQLite | 3 (built in) | Supported |
-| MS SQL Server | — | Planned |
+| Microsoft SQL Server | 2019, 2022, 2025 | Supported |
 | Firebird / InterBase | — | Planned |
 
 SondaSQL tells MariaDB and MySQL apart by the server version and uses the
@@ -277,6 +281,16 @@ is built into SondaSQL. As SQLite changes little of a table in place, the
 table designer rebuilds the table for other changes, in one transaction,
 keeping its rows.
 
+SQL Server is reached with a SQL Server login; Windows and Microsoft Entra
+logins are not supported yet. A session names a port or an instance
+(`HOST\INSTANCE`, found by the SQL Server Browser) and encrypts the
+connection with TLS, also with the strict mode of SQL Server 2022 and
+later. SQL Server 2016 and 2017 should work, as the statements follow the
+version of the server, but are not tested. SQL Server has no statement that
+shows how a table was made, so SondaSQL writes the `CREATE TABLE` itself.
+Partitions, filegroups, full-text, JSON and vector indexes are not part of
+it, and encrypted modules and CLR code stay out of exports, which say so.
+
 ## Requirements
 
 - Windows 10 or newer with the Microsoft Edge WebView2 Runtime (part of
@@ -284,7 +298,7 @@ keeping its rows.
 - macOS 10.15 or newer, on Apple Silicon or Intel.
 - Linux with WebKitGTK 4.1 (`libwebkit2gtk-4.1-0` on Debian and Ubuntu,
   `webkit2gtk4.1` on Fedora).
-- A MariaDB, MySQL or PostgreSQL server you can reach over the network,
+- A MariaDB, MySQL, PostgreSQL or SQL Server you can reach over the network,
   or a SQLite database file (SQLite is built in).
 
 ## Installation
@@ -326,7 +340,7 @@ gh attestation verify sondasql-vX.Y.Z-windows-x86_64.exe --repo Pascold/SondaSQL
    then **Test connection**. Save the session. Sessions of HeidiSQL come
    over with the import button next to **New**.
 3. Click **Open** (or double-click the session). The tree on the left lists
-   the databases of the server (in PostgreSQL with their schemas); a click on a node shows its details in a
+   the databases of the server (in PostgreSQL and SQL Server with their schemas); a click on a node shows its details in a
    tab. **File > Disconnect** or the node's context menu closes
    the connection.
 4. Expand a database and click a table. **Data** shows its rows,
@@ -453,7 +467,9 @@ the network (`bind-address`) and that no firewall blocks the port.
 **"invalid peer certificate"** — **Verify the server certificate** is on,
 but the server uses a self-signed certificate, as most test servers do.
 Turn the option off to keep the encryption without the check, or give the
-server a certificate from a trusted authority.
+server a certificate from a trusted authority. SQL Server makes such a
+certificate for itself when it has none: **Trust the server certificate**
+on the TLS page keeps the encryption without the check.
 
 **Linux: the password is not saved** — SondaSQL keeps passwords in the
 Secret Service (GNOME Keyring, KWallet). Make sure one runs and is unlocked.
@@ -466,7 +482,8 @@ stops at the next point where the server checks for it, and the statements
 after it are skipped.
 If the statement does not stop within 5 seconds (the server ignores the
 cancel, or the connection waits for an answer that never comes), SondaSQL
-gives it up and opens the connection again.
+gives it up and opens the connection again. SQL Server needs no second
+connection and no right to `KILL`: it is told over the same one.
 
 **The tree or the structure does not load** — reading databases, tables,
 structure and names may take 30 seconds at most. After that the request
@@ -532,6 +549,7 @@ The workspace has these crates:
 | `sondasql-core` | Everything that is not user interface: the `Driver` interface, settings, sessions, passwords, history, export, texts and the background worker |
 | `sondasql-mysql` | MariaDB and MySQL driver |
 | `sondasql-postgres` | PostgreSQL driver |
+| `sondasql-mssql` | Microsoft SQL Server driver |
 | `sondasql-sqlite` | SQLite driver, with SQLite built in |
 | `sondasql` | The desktop application (`src-tauri/`): a thin layer of [Tauri 2](https://tauri.app) commands over `sondasql-core`; its user interface is in `ui/` (React, TypeScript, Tailwind CSS) |
 
@@ -541,7 +559,7 @@ The application only knows `sondasql-core`. A new database is a new crate
 ## Development
 
 Test databases come from [DBDock](https://github.com/Pascold/DBDock), which
-starts MariaDB, MySQL and PostgreSQL in Docker with one click. With its
+starts MariaDB, MySQL, PostgreSQL and SQL Server in Docker with one click. With its
 default settings:
 
 | Database | Port | Database | User / password |
@@ -549,13 +567,15 @@ default settings:
 | MariaDB | 3306 | `testdb` | `tester` / `tester123` |
 | MySQL | 3307 | `testdb` | `tester` / `tester123` |
 | PostgreSQL | 5432 | `testdb` | `tester` / `tester123` |
+| SQL Server | 1433 | `testdb` | `tester` / `tester123` |
 
 Unit tests run without a database: `npm run build`, then
 `cargo test --workspace`. The integration tests of
 `sondasql-mysql` need both DBDock databases running and are started with
 `cargo test -p sondasql-mysql -- --ignored`, those of `sondasql-postgres`
-with `cargo test -p sondasql-postgres -- --ignored`. The SQLite tests need
-no server. They read the ports and the
+with `cargo test -p sondasql-postgres -- --ignored` and those of
+`sondasql-mssql` with `cargo test -p sondasql-mssql -- --ignored`. The
+SQLite tests need no server. They read the ports and the
 credentials from DBDock's `config.toml`, so changed DBDock settings work
 too. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
@@ -586,9 +606,9 @@ too. See [CONTRIBUTING.md](CONTRIBUTING.md).
 - [x] Relation diagram
 - [x] Import of Excel files
 - [x] Comparing the rows of tables, new tables from CSV and Excel files
+- [x] Microsoft SQL Server
 
-Later: MS SQL Server, Firebird / InterBase, MongoDB,
-Redis.
+Later: Firebird / InterBase, MongoDB, Redis.
 
 ## Contributing
 

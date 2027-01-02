@@ -58,18 +58,21 @@ ships no license file: put the one of its repository into
 
 The integration tests and manual testing use databases started by
 [DBDock](https://github.com/Pascold/DBDock). Start its **MariaDB** (port
-3306), **MySQL** (port 3307) and **PostgreSQL** (port 5432) databases with
-the default settings (database `testdb`, user `tester`, password
+3306), **MySQL** (port 3307), **PostgreSQL** (port 5432) and **MS SQL
+Server** (port 1433) databases with the default settings (database `testdb`, user `tester`, password
 `tester123`), then:
 
 ```sh
 cargo test --workspace                       # unit tests, no database needed
 cargo test -p sondasql-mysql -- --ignored    # integration tests against DBDock
 cargo test -p sondasql-postgres -- --ignored # the same for PostgreSQL
+cargo test -p sondasql-mssql -- --ignored    # the same for SQL Server
 ```
 
 The integration tests read the ports and credentials from DBDock's
-`config.toml` (set `DBDOCK_HOME` if DBDock uses another folder).
+`config.toml` (set `DBDOCK_HOME` if DBDock uses another folder). Those of
+SQL Server run against another server, such as another version, with
+`SONDASQL_TEST_PORT` and `SONDASQL_TEST_ADMIN_PASSWORD`.
 `cargo test -p sondasql-core -- --ignored` also writes, reads and removes one
 test entry in your system password store.
 

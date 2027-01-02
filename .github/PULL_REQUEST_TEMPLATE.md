@@ -12,7 +12,7 @@
 
 ## How was it tested?
 
-<!-- Platforms and databases (MariaDB, MySQL, PostgreSQL, SQLite and their versions) you tried, new or updated tests. -->
+<!-- Platforms and databases (MariaDB, MySQL, PostgreSQL, SQL Server, SQLite and their versions) you tried, new or updated tests. -->
 
 ## Checklist
 
