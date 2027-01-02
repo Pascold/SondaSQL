@@ -10,15 +10,15 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useI18n } from "@/lib/i18n";
-import { releaseLists, resultsApi } from "@/lib/results";
+import { releaseLists, resultsApi, type TableStructure } from "@/lib/results";
 import { compareApi, type Comparison } from "@/lib/tools";
 import { onWorkerEvent, requestId, type ConnId, type DbObject } from "@/lib/worker";
 import { showError, useApp } from "@/stores/app";
 import { connectionOf, useConnections } from "@/stores/connections";
 import { useTabs } from "@/stores/tabs";
 
-/** The `CREATE` statement of a table, or `null` when it cannot be read. */
-function createOf(conn: ConnId, database: string, table: string): Promise<string | null> {
+/** The structure of a table, or `null` when it cannot be read. */
+export function structureOf(conn: ConnId, database: string, table: string): Promise<TableStructure | null> {
   const request = requestId();
   return new Promise((resolve) => {
     const stop = onWorkerEvent((event) => {
@@ -26,7 +26,7 @@ function createOf(conn: ConnId, database: string, table: string): Promise<string
       stop();
       if ("Ok" in event.result) {
         releaseLists(event.result.Ok);
-        resolve(event.result.Ok.structure.createStatement);
+        resolve(event.result.Ok.structure);
       } else {
         resolve(null);
       }
@@ -37,6 +37,10 @@ function createOf(conn: ConnId, database: string, table: string): Promise<string
     });
   });
 }
+
+/** The `CREATE` statement of a table, or `null` when it cannot be read. */
+const createOf = (conn: ConnId, database: string, table: string): Promise<string | null> =>
+  structureOf(conn, database, table).then((structure) => structure?.createStatement ?? null);
 
 /** The tables of a database, loaded into the tree if they are not yet. */
 export function tablesOf(conn: ConnId, database: string): Promise<string[]> {

@@ -132,6 +132,10 @@ export interface RowDifference {
  *  same. */
 export interface DataComparison {
   key: string[];
+  /** `key` is the primary key. */
+  primary: boolean;
+  /** Columns left out, as the server numbers them. */
+  numbered: string[];
   /** The other columns, with the number of rows where each differs. */
   columns: { name: string; rows: number }[];
   onlyHere: string[];

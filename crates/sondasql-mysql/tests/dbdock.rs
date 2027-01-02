@@ -4554,6 +4554,7 @@ async fn rows_are_compared(engine: &str) {
             table: "rows_a".into(),
             to_database: database.into(),
             to_table: "rows_b".into(),
+            key: Vec::new(),
             ignore: Vec::new(),
             delete_extra: true,
         };

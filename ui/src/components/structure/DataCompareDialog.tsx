@@ -1,4 +1,5 @@
-import { Copy, Diff, Loader2, Save, Square, SquareTerminal, TriangleAlert } from "lucide-react";
+import { Check, ChevronDown, Copy, Diff, Loader2, Save, Square, SquareTerminal, TriangleAlert } from "lucide-react";
+import { DropdownMenu } from "radix-ui";
 import { useEffect, useRef, useState } from "react";
 
 import { TransactionNote } from "@/components/export/TransactionNote";
@@ -18,7 +19,7 @@ import { showError, useApp } from "@/stores/app";
 import { connectionOf, useConnections } from "@/stores/connections";
 import { useTabs } from "@/stores/tabs";
 
-import { tablesOf } from "./CompareDialog";
+import { structureOf, tablesOf } from "./CompareDialog";
 
 /** `path`: the statements go to this file. */
 type Running = { request: number; path: string | null; rows: number };
@@ -45,6 +46,8 @@ export function DataCompareDialog() {
   const [database, setDatabase] = useState("");
   const [table, setTable] = useState("");
   const [tables, setTables] = useState<string[] | null>(null);
+  const [columns, setColumns] = useState<string[]>([]);
+  const [key, setKey] = useState<string[]>([]);
   const [ignore, setIgnore] = useState<string[]>([]);
   const [deleteExtra, setDeleteExtra] = useState(false);
   const [running, setRunning] = useState<Running | null>(null);
@@ -68,7 +71,18 @@ export function DataCompareDialog() {
     setDeleteExtra(false);
     setRunning(null);
     setView("rows");
+    setColumns([]);
+    setKey([]);
     forget();
+    let live = true;
+    structureOf(source.conn, source.database, source.table).then((structure) => {
+      // Generated columns take no values.
+      const taken = structure?.columns.filter((c) => !/\bGENERATED\b/i.test(c.extra) || /IDENTITY|DEFAULT_GENERATED/i.test(c.extra));
+      if (live) setColumns(taken?.map((c) => c.name) ?? []);
+    });
+    return () => {
+      live = false;
+    };
   }, [source]);
 
   // The table of the same name is chosen at once.
@@ -133,6 +147,7 @@ export function DataCompareDialog() {
       table: source.table,
       toDatabase: database,
       toTable: table,
+      key,
       ignore,
       deleteExtra,
     };
@@ -231,6 +246,16 @@ export function DataCompareDialog() {
               ))}
             </SelectContent>
           </Select>
+          <Label>{t("compare_data.match")}</Label>
+          <KeySelect
+            columns={columns}
+            value={key}
+            onChange={(columns) => {
+              setKey(columns);
+              forget();
+            }}
+          />
+          {key.length > 0 && <p className="col-start-2 text-xs text-muted-foreground">{t("compare_data.match_hint")}</p>}
           <span />
           <label className="flex items-center gap-2 text-xs">
             <Checkbox
@@ -267,6 +292,10 @@ export function DataCompareDialog() {
                 </div>
               ))}
             </div>
+            {!result.primary && (
+              <p className="text-xs text-muted-foreground">{tf("compare_data.matched", { columns: result.key.join(", ") })}</p>
+            )}
+            {result.numbered.length > 0 && <Note text={tf("compare_data.numbered", { columns: result.numbered.join(", ") })} />}
             {result.onlyHere.length > 0 && (
               <Note text={tf("compare_data.only_here", { columns: result.onlyHere.join(", ") })} />
             )}
@@ -370,6 +399,58 @@ export function DataCompareDialog() {
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  );
+}
+
+/** The columns that match the rows; with none, the key of the tables. The
+ *  list stays open while columns are ticked. */
+function KeySelect(props: { columns: string[]; value: string[]; onChange: (value: string[]) => void }) {
+  const { columns, value, onChange } = props;
+  const { t } = useI18n();
+  const item =
+    "flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-none select-none data-highlighted:bg-accent data-highlighted:text-accent-foreground";
+  const tick = (on: boolean) => <Check className={cn("size-3.5 shrink-0", !on && "opacity-0")} />;
+  return (
+    <DropdownMenu.Root>
+      <DropdownMenu.Trigger asChild>
+        <Button
+          variant="outline"
+          className="h-8 w-full min-w-0 justify-between px-3 font-normal"
+          disabled={columns.length === 0}
+          aria-label={t("compare_data.match")}
+        >
+          <span className={cn("truncate", value.length > 0 && "font-mono")}>
+            {value.length > 0 ? value.join(", ") : t("compare_data.match_auto")}
+          </span>
+          <ChevronDown className="size-4 opacity-50" />
+        </Button>
+      </DropdownMenu.Trigger>
+      <DropdownMenu.Portal>
+        <DropdownMenu.Content
+          align="start"
+          sideOffset={4}
+          className="z-50 max-h-72 w-(--radix-dropdown-menu-trigger-width) overflow-y-auto rounded-md border bg-popover p-1 text-popover-foreground shadow-md"
+        >
+          <DropdownMenu.Item className={item} onSelect={() => onChange([])}>
+            {tick(value.length === 0)}
+            {t("compare_data.match_auto")}
+          </DropdownMenu.Item>
+          <DropdownMenu.Separator className="-mx-1 my-1 h-px bg-border" />
+          {columns.map((name) => (
+            <DropdownMenu.CheckboxItem
+              key={name}
+              className={cn(item, "font-mono")}
+              checked={value.includes(name)}
+              onCheckedChange={(on) => onChange(on ? [...value, name] : value.filter((v) => v !== name))}
+              onSelect={(event) => event.preventDefault()}
+            >
+              {tick(value.includes(name))}
+              <span className="truncate">{name}</span>
+            </DropdownMenu.CheckboxItem>
+          ))}
+        </DropdownMenu.Content>
+      </DropdownMenu.Portal>
+    </DropdownMenu.Root>
   );
 }
 

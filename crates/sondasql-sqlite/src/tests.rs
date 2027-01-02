@@ -1320,6 +1320,7 @@ async fn rows_of_two_tables_are_compared() {
         table: "stock".into(),
         to_database: "main".into(),
         to_table: "stock".into(),
+        key: Vec::new(),
         ignore: vec!["seen".into()],
         delete_extra: false,
     };
@@ -1379,10 +1380,111 @@ async fn rows_of_two_tables_are_compared() {
     .await;
     job.table = "plain".into();
     let error = compared(a.as_mut(), b.as_mut(), &job).await.unwrap_err();
-    assert_eq!(error, "the table plain has no primary key");
+    assert!(
+        error.starts_with("the tables have no primary key"),
+        "{error}"
+    );
     job.table = "odd".into();
     let error = compared(a.as_mut(), b.as_mut(), &job).await.unwrap_err();
-    assert_eq!(error, "the primary keys differ: item and shop, item");
+    assert!(
+        error.starts_with("the tables have no primary key"),
+        "{error}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rows_are_matched_by_other_columns() {
+    let (one, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (mut a, mut b) = (open(&one).await, open(&two).await);
+    let table =
+        "CREATE TABLE people (id INTEGER PRIMARY KEY, email TEXT NOT NULL, name TEXT, code TEXT);
+        CREATE TABLE plain (email TEXT, name TEXT);";
+    for c in [a.as_mut(), b.as_mut()] {
+        run_script(c, table).await;
+    }
+    run_script(
+        a.as_mut(),
+        "INSERT INTO people (email, name) VALUES ('a@x', 'Ada'), ('b@x', 'Bob'), ('c@x', 'Cyd');
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1500)
+         INSERT INTO plain SELECT 'm' || i, 'n' || i FROM n;",
+    )
+    .await;
+    run_script(
+        b.as_mut(),
+        "INSERT INTO people (email, name) VALUES ('z@x', 'Zoe'), ('b@x', 'Rob'), ('a@x', 'Ada');
+         INSERT INTO plain VALUES ('m7', 'other'), ('gone', 'x');",
+    )
+    .await;
+    let mut job = CompareJob {
+        database: "main".into(),
+        table: "people".into(),
+        to_database: "main".into(),
+        to_table: "people".into(),
+        key: vec!["email".into()],
+        ignore: Vec::new(),
+        delete_extra: true,
+    };
+    let result = compared(a.as_mut(), b.as_mut(), &job).await.unwrap();
+    assert_eq!(
+        (result.added, result.changed, result.removed, result.same),
+        (1, 1, 1, 1)
+    );
+    // The numbers of the rows are not the same ones there.
+    assert_eq!(
+        (result.primary, result.numbered),
+        (false, vec!["id".into()])
+    );
+    assert!(!result.script.contains("\"id\""), "{}", result.script);
+    run_script(b.as_mut(), &result.script).await;
+    let result = compared(a.as_mut(), b.as_mut(), &job).await.unwrap();
+    assert_eq!((result.same, result.statements), (3, 0));
+
+    job.key = vec!["id".into()];
+    assert!(
+        compared(a.as_mut(), b.as_mut(), &job)
+            .await
+            .unwrap()
+            .primary
+    );
+
+    // Without any key, over more than one piece.
+    (job.table, job.to_table) = ("plain".into(), "plain".into());
+    job.key = vec!["email".into()];
+    let result = compared(a.as_mut(), b.as_mut(), &job).await.unwrap();
+    assert_eq!((result.added, result.changed, result.removed), (1499, 1, 1));
+    // A unique index is found, unless it is only for some of the rows.
+    job.key.clear();
+    for c in [a.as_mut(), b.as_mut()] {
+        run_script(
+            c,
+            "CREATE TABLE some (v TEXT NOT NULL, k TEXT NOT NULL);
+             INSERT INTO some VALUES ('x', 'one'), ('x', 'two');
+             CREATE UNIQUE INDEX a_part ON some (v) WHERE k = 'one';",
+        )
+        .await;
+    }
+    (job.table, job.to_table) = ("some".into(), "some".into());
+    assert!(compared(a.as_mut(), b.as_mut(), &job).await.is_err());
+    for c in [a.as_mut(), b.as_mut()] {
+        run_script(c, "CREATE UNIQUE INDEX whole ON some (k);").await;
+    }
+    let result = compared(a.as_mut(), b.as_mut(), &job).await.unwrap();
+    assert_eq!((result.key, result.same), (vec!["k".to_owned()], 2));
+
+    job.key = vec!["v".into()];
+    let error = compared(a.as_mut(), b.as_mut(), &job).await.unwrap_err();
+    assert_eq!(error, "several rows of the table some have the same v");
+    job.key = vec!["nothing".into()];
+    let error = compared(a.as_mut(), b.as_mut(), &job).await.unwrap_err();
+    assert_eq!(
+        error,
+        "the table some has no column nothing to match rows by"
+    );
+    run_script(a.as_mut(), "INSERT INTO plain VALUES (NULL, 'n');").await;
+    (job.table, job.to_table) = ("plain".into(), "plain".into());
+    job.key = vec!["email".into()];
+    let error = compared(a.as_mut(), b.as_mut(), &job).await.unwrap_err();
+    assert!(error.starts_with("a row has NULL"), "{error}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

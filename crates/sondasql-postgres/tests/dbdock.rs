@@ -3111,6 +3111,7 @@ async fn rows_are_compared() {
         table: "things".into(),
         to_database: namespace(&target.database, two),
         to_table: "things".into(),
+        key: Vec::new(),
         ignore: Vec::new(),
         delete_extra: true,
     };

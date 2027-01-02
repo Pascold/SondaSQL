@@ -319,6 +319,9 @@ export interface CompareJob {
   table: string;
   toDatabase: string;
   toTable: string;
+  /** The columns that match the rows; empty for the primary key or a
+   *  unique index. */
+  key: string[];
   /** Columns whose changes do not count. */
   ignore: string[];
   deleteExtra: boolean;

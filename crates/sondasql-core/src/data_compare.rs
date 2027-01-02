@@ -1,7 +1,8 @@
 //! Compares the rows of two tables, of one server or of two, and writes the
 //! statements that make the second table hold what the first one does.
 //!
-//! Rows are found by their primary key. A piece of one table is read in the
+//! Rows are found by their primary key, a unique index or columns that the
+//! user chose. A piece of one table is read in the
 //! order of its key, and the other one is asked for the same keys, so the
 //! servers need not sort alike and neither table sits in memory.
 
@@ -14,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::dump::{after_last, ExportProgress};
 use crate::edit::{primary_key, statement, Dialect, RowEdit};
 use crate::sql::SqlSyntax;
-use crate::{ColumnInfo, Connection, PageQuery, ResultSet, TableStructure, Value};
+use crate::{ColumnInfo, Connection, PageQuery, QueryOutcome, ResultSet, TableStructure, Value};
 
 /// Rows read at once.
 const CHUNK: u64 = 1000;
@@ -25,6 +26,8 @@ const SHOWN_CHARS: usize = 200;
 /// Bytes of statements handed over; a file gets all of them.
 const SCRIPT_BYTES: usize = 1024 * 1024;
 
+const NULL_KEY: &str = "a row has NULL in the columns that match the rows";
+
 /// What is compared, and which differences count.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -34,6 +37,10 @@ pub struct CompareJob {
     /// The table that the statements change.
     pub to_database: String,
     pub to_table: String,
+    /// The columns that say which rows belong together; with none, the
+    /// primary key or a unique index that both tables have.
+    #[serde(default)]
+    pub key: Vec<String>,
     /// Columns whose changes do not count, such as the time of the last
     /// change.
     #[serde(default)]
@@ -85,6 +92,11 @@ pub struct ColumnChanges {
 #[serde(rename_all = "camelCase")]
 pub struct DataComparison {
     pub key: Vec<String>,
+    /// The key is the primary key of the changed table.
+    pub primary: bool,
+    /// Columns of its primary key that are left out, as the server numbers
+    /// them and the rows are found by others.
+    pub numbered: Vec<String>,
     /// The other columns that both tables have.
     pub columns: Vec<ColumnChanges>,
     /// Columns that only one of the tables has: the first, the second.
@@ -155,10 +167,8 @@ fn key_of(row: &[Value], length: usize) -> Result<Key, String> {
     row[..length]
         .iter()
         .map(|value| match value {
-            Value::Float(_) => {
-                Err("a primary key of floating point numbers cannot be compared".to_owned())
-            }
-            _ => plain(value).ok_or_else(|| "a row has NULL in its primary key".to_owned()),
+            Value::Float(_) => Err("rows cannot be matched by floating point numbers".to_owned()),
+            _ => plain(value).ok_or_else(|| NULL_KEY.to_owned()),
         })
         .collect()
 }
@@ -561,15 +571,27 @@ impl Comparer<'_> {
     }
 }
 
-/// The columns of a table that take values, and those of its primary key.
-async fn columns_of(
+/// What a comparison needs to know of a table.
+struct Known {
+    /// The columns that take values.
+    columns: Vec<ColumnInfo>,
+    primary: Vec<String>,
+    /// The primary key and the unique indexes without NULL.
+    unique: Vec<Vec<String>>,
+}
+
+async fn known(
     connection: &mut dyn Connection,
+    dialect: &dyn Dialect,
     database: &str,
     table: &str,
-) -> Result<(Vec<ColumnInfo>, Vec<String>), String> {
+) -> Result<Known, String> {
     let text = |e: crate::Error| e.to_string();
     connection.use_database(database).await.map_err(text)?;
-    let columns = connection
+    for sql in dialect.compare_session() {
+        connection.execute(sql, 0).await.map_err(text)?;
+    }
+    let mut columns = connection
         .table_columns(database, table)
         .await
         .map_err(text)?;
@@ -577,15 +599,99 @@ async fn columns_of(
         .table_indexes(database, table)
         .await
         .map_err(text)?;
+    columns.retain(|c| !c.is_generated());
     let structure = TableStructure {
         indexes,
         ..TableStructure::default()
     };
-    let key = primary_key(&structure)
+    let primary = primary_key(&structure).unwrap_or_default();
+    // An index of expressions, or of the start of a text, names no column.
+    let filled = |name: &String| columns.iter().any(|c| c.name == *name && !c.nullable);
+    let others = structure
+        .indexes
+        .iter()
+        .filter(|i| i.unique && !i.primary && i.columns.iter().all(filled))
+        .map(|i| i.columns.clone());
+    let unique = std::iter::once(primary.clone())
+        .chain(others)
         .filter(|key| !key.is_empty())
-        .ok_or_else(|| format!("the table {table} has no primary key"))?;
-    let taken = columns.into_iter().filter(|c| !c.is_generated()).collect();
-    Ok((taken, key))
+        .collect();
+    Ok(Known {
+        columns,
+        primary,
+        unique,
+    })
+}
+
+/// Whether the table has a row that `condition` finds.
+async fn has(
+    connection: &mut dyn Connection,
+    dialect: &dyn Dialect,
+    (database, table): (&str, &str),
+    condition: &str,
+) -> Result<bool, String> {
+    let sql = format!(
+        "SELECT count(*) FROM {} {condition} LIMIT 1",
+        dialect.qualify(database, table)
+    );
+    let outcomes = connection.execute(&sql, 1).await;
+    let outcomes = outcomes.map_err(|e| e.to_string())?;
+    let rows = outcomes.iter().filter_map(|o| match o {
+        QueryOutcome::Rows { rows, .. } => rows.rows.first(),
+        _ => None,
+    });
+    Ok(rows.flatten().any(|v| v.to_text() != "0"))
+}
+
+/// Whether two rows have the same `key`. Of an index that is only for some
+/// of the rows, as of columns that the user chose, nobody knows.
+async fn repeats(
+    connection: &mut dyn Connection,
+    dialect: &dyn Dialect,
+    place: (&str, &str),
+    key: &[String],
+) -> Result<bool, String> {
+    let names: Vec<String> = key.iter().map(|k| dialect.quote_identifier(k)).collect();
+    let twice = format!("GROUP BY {} HAVING count(*) > 1", names.join(", "));
+    has(connection, dialect, place, &twice).await
+}
+
+/// Refuses columns that the user chose if they do not tell the rows apart.
+async fn check_key(
+    connection: &mut dyn Connection,
+    dialect: &dyn Dialect,
+    place: (&str, &str),
+    key: &[String],
+) -> Result<(), String> {
+    let empty: Vec<String> = key
+        .iter()
+        .map(|k| format!("{} IS NULL", dialect.quote_identifier(k)))
+        .collect();
+    let empty = format!("WHERE {}", empty.join(" OR "));
+    if has(connection, dialect, place, &empty).await? {
+        return Err(NULL_KEY.to_owned());
+    }
+    if repeats(connection, dialect, place, key).await? {
+        return Err(format!(
+            "several rows of the table {} have the same {}",
+            place.1,
+            key.join(", ")
+        ));
+    }
+    Ok(())
+}
+
+/// The server numbers the rows by this column of the primary key.
+fn numbered(dialect: &dyn Dialect, primary: &[String], column: &ColumnInfo) -> bool {
+    let extra = column.extra.to_ascii_uppercase();
+    let default = column.default.as_deref().unwrap_or_default();
+    primary.contains(&column.name)
+        && (extra.contains("AUTO_INCREMENT")
+            || extra.contains("IDENTITY")
+            || default.starts_with("nextval(")
+            || dialect.syntax() == SqlSyntax::Sqlite
+                && primary.len() == 1
+                && column.data_type.eq_ignore_ascii_case("INTEGER"))
 }
 
 /// Compares the table of `job` in `from` with the one in `to`. The
@@ -608,25 +714,75 @@ pub async fn run(
             a.to_lowercase() == b.to_lowercase()
         }
     };
-    let (ours, key) = columns_of(from, &job.database, &job.table).await?;
-    let (theirs, their_key) = columns_of(to, &job.to_database, &job.to_table).await?;
-    let one_key = key.len() == their_key.len()
-        && key
-            .iter()
-            .all(|k| their_key.iter().any(|other| alike(k, other)));
-    if !one_key {
-        return Err(format!(
-            "the primary keys differ: {} and {}",
-            key.join(", "),
-            their_key.join(", ")
-        ));
+    let here = known(from, dialect, &job.database, &job.table).await?;
+    let there = known(to, dialect, &job.to_database, &job.to_table).await?;
+    let (ours, theirs) = (here.columns, there.columns);
+    // The names of a key in the second table.
+    let in_theirs = |key: &[String]| -> Option<Vec<String>> {
+        let name = |k: &String| theirs.iter().find(|c| alike(k, &c.name));
+        key.iter()
+            .map(|k| name(k).map(|c| c.name.clone()))
+            .collect()
+    };
+    let one_key = |a: &[String], b: &[String]| {
+        a.len() == b.len() && a.iter().all(|k| b.iter().any(|other| alike(k, other)))
+    };
+    let places = (
+        (job.database.as_str(), job.table.as_str()),
+        (job.to_database.as_str(), job.to_table.as_str()),
+    );
+    let mut found = None;
+    if job.key.is_empty() {
+        for key in here.unique {
+            let Some(other) = in_theirs(&key) else {
+                continue;
+            };
+            if !there.unique.iter().any(|k| one_key(k, &key)) {
+                continue;
+            }
+            let sure = one_key(&key, &here.primary) && one_key(&key, &there.primary);
+            if sure
+                || !(repeats(from, dialect, places.0, &key).await?
+                    || repeats(to, dialect, places.1, &other).await?)
+            {
+                found = Some((key, other));
+                break;
+            }
+        }
+    } else {
+        for name in &job.key {
+            for (columns, table) in [(&ours, &job.table), (&theirs, &job.to_table)] {
+                if !columns.iter().any(|c| alike(name, &c.name)) {
+                    return Err(format!(
+                        "the table {table} has no column {name} to match rows by"
+                    ));
+                }
+            }
+        }
+        let other = in_theirs(&job.key).unwrap_or_default();
+        check_key(from, dialect, places.0, &job.key).await?;
+        check_key(to, dialect, places.1, &other).await?;
+        found = Some((job.key.clone(), other));
     }
+    let Some((key, their_key)) = found else {
+        return Err(
+            "the tables have no primary key or unique index in common: choose the columns to match the rows by"
+                .into(),
+        );
+    };
+    let primary = one_key(&their_key, &there.primary);
+    // A row is another one there, so its number means nothing.
+    let left_out = |c: &ColumnInfo| {
+        !primary && !their_key.contains(&c.name) && numbered(dialect, &there.primary, c)
+    };
     let of_key = |c: &ColumnInfo| key.iter().position(|k| alike(k, &c.name));
     let (mut here, mut there, mut only_here) = (Vec::new(), Vec::new(), Vec::new());
+    let mut numbers = Vec::new();
     let mut ordered: Vec<&ColumnInfo> = ours.iter().collect();
     ordered.sort_by_key(|c| of_key(c).unwrap_or(usize::MAX));
     for column in ordered {
         match theirs.iter().find(|c| alike(&c.name, &column.name)) {
+            Some(other) if left_out(other) => numbers.push(other.name.clone()),
             Some(other) => {
                 here.push(column.clone());
                 there.push(other.clone());
@@ -654,6 +810,8 @@ pub async fn run(
     };
     let result = DataComparison {
         key: there[..length].iter().map(|c| c.name.clone()).collect(),
+        primary,
+        numbered: numbers,
         columns: there[length..].iter().map(named).collect(),
         only_here,
         only_there,
@@ -662,8 +820,8 @@ pub async fn run(
     let counters = dialect.count_on(&job.to_database, &job.to_table, &there);
 
     let opened = [
-        begin(from, dialect, &job.database).await?,
-        begin(to, dialect, &job.to_database).await?,
+        begin(from, &job.database).await,
+        begin(to, &job.to_database).await,
     ];
     let mut comparer = Comparer {
         from: Side {
@@ -729,22 +887,14 @@ pub async fn run(
     done.map(|()| result)
 }
 
-/// Prepares a connection for reading; `false` if rows that others change
+/// Starts a snapshot; `false` if there is none, so rows that others change
 /// meanwhile may show twice or never.
-async fn begin(
-    connection: &mut dyn Connection,
-    dialect: &dyn Dialect,
-    database: &str,
-) -> Result<bool, String> {
-    for sql in dialect.compare_session() {
-        let set = connection.execute(sql, 0).await;
-        set.map_err(|e| e.to_string())?;
-    }
+async fn begin(connection: &mut dyn Connection, database: &str) -> bool {
     let snapshot = connection.begin_snapshot(database).await;
     if let Err(error) = &snapshot {
         tracing::warn!("the comparison reads without a snapshot: {error}");
     }
-    Ok(snapshot.is_ok())
+    snapshot.is_ok()
 }
 
 async fn end(connection: &mut dyn Connection, database: &str) {
